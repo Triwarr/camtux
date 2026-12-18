@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-18
 
 **New look ("Midnight" theme)**
 - Branded header with grouped actions, icon tool rail, uppercase section headings
