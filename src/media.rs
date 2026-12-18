@@ -218,6 +218,10 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
     );
     let cache = cache_dir().join(format!("{key}.v2.peaks"));
     if let Ok(bytes) = std::fs::read(&cache) {
+        // mark it as used so the 90-day prune keeps caches in active use
+        if let Ok(f) = std::fs::File::options().write(true).open(&cache) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
         return Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect());
     }
     let rate = 8000u32;

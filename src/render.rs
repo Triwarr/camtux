@@ -340,6 +340,46 @@ pub fn clip_transform_fx(c: &Clip, t: f64, k: f32, size: (f32, f32), fx: &transi
     (ts, (c.opacity * fx.opacity).clamp(0.0, 1.0))
 }
 
+/// Build the visible-area mask for a clip's reveals into `buf`. With an in
+/// and an out reveal at once the two masks intersect. Returns false when the
+/// clip has no reveal (draw unmasked).
+pub(crate) fn reveal_mask(buf: &mut Option<tiny_skia::Mask>, reveals: &[transitions::Reveal], out_w: u32, out_h: u32, size: (f32, f32), ts: Transform) -> bool {
+    let mut have_mask = false;
+    for rv in reveals {
+        if buf.as_ref().map(|m| m.width() != out_w || m.height() != out_h).unwrap_or(true) {
+            *buf = tiny_skia::Mask::new(out_w, out_h);
+        }
+        let Some(m) = buf.as_mut() else { return false };
+        let piece = match rv {
+            transitions::Reveal::Path(path, rule) => {
+                if !have_mask {
+                    m.clear();
+                    m.fill_path(path, *rule, true, ts);
+                    None
+                } else {
+                    let mut extra = tiny_skia::Mask::new(out_w, out_h);
+                    if let Some(e) = extra.as_mut() {
+                        e.fill_path(path, *rule, true, ts);
+                    }
+                    extra
+                }
+            }
+            transitions::Reveal::Soft { from, to } => soft_mask(out_w, out_h, *from, *to, size, ts),
+        };
+        match piece {
+            Some(pm) if have_mask => {
+                for (a, b) in m.data_mut().iter_mut().zip(pm.data()) {
+                    *a = ((*a as u16 * *b as u16 + 127) / 255) as u8;
+                }
+            }
+            Some(pm) => m.data_mut().copy_from_slice(pm.data()),
+            None => {}
+        }
+        have_mask = true;
+    }
+    have_mask
+}
+
 fn soft_mask(w: u32, h: u32, from: (f32, f32), to: (f32, f32), size: (f32, f32), ts: Transform) -> Option<tiny_skia::Mask> {
     let mut pm = Pixmap::new(w, h)?;
     let paint = Paint {
@@ -534,55 +574,14 @@ impl Renderer {
                         };
                         self.draw_clip(&mut layer, p, clip, t, ts, size, opacity, k, z, &mut used);
                         transitions::apply_layer(&mut layer, &fx.layer, k * z);
-                        // one mask; an in and an out reveal at once intersect
-                        let mut have_mask = false;
-                        for rv in &fx.reveal {
-                            if self.mask_buf.as_ref().map(|m| m.width() != out_w || m.height() != out_h).unwrap_or(true) {
-                                self.mask_buf = tiny_skia::Mask::new(out_w, out_h);
-                            }
-                            let Some(m) = self.mask_buf.as_mut() else { break };
-                            let piece = match rv {
-                                transitions::Reveal::Path(path, rule) => {
-                                    if !have_mask {
-                                        m.clear();
-                                        m.fill_path(path, *rule, true, ts);
-                                        None
-                                    } else {
-                                        let mut extra = tiny_skia::Mask::new(out_w, out_h);
-                                        if let Some(e) = extra.as_mut() {
-                                            e.fill_path(path, *rule, true, ts);
-                                        }
-                                        extra
-                                    }
-                                }
-                                transitions::Reveal::Soft { from, to } => soft_mask(out_w, out_h, *from, *to, size, ts),
-                            };
-                            match piece {
-                                Some(pm) if have_mask => {
-                                    for (a, b) in m.data_mut().iter_mut().zip(pm.data()) {
-                                        *a = ((*a as u16 * *b as u16 + 127) / 255) as u8;
-                                    }
-                                }
-                                Some(pm) => m.data_mut().copy_from_slice(pm.data()),
-                                None => {}
-                            }
-                            have_mask = true;
-                        }
+                        // dips tint only the pixels the clip itself draws
+                        transitions::apply_overlays(&mut layer, &fx.overlay);
+                        let have_mask = reveal_mask(&mut self.mask_buf, &fx.reveal, out_w, out_h, size, ts);
                         let mask = if have_mask { self.mask_buf.as_ref() } else { None };
                         out.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask);
                         self.scratch = Some(layer);
                     } else {
                         self.draw_clip(&mut out, p, clip, t, ts, size, opacity, k, z, &mut used);
-                    }
-                }
-                // colour dips cover the clip's own area, not the whole frame
-                for (c, a, mode) in &fx.overlay {
-                    if *a > 0.001 {
-                        let mut paint = paint_rgba([c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8]);
-                        paint.blend_mode = *mode;
-                        if let Some(r) = Rect::from_xywh(0.0, 0.0, size.0.max(1.0), size.1.max(1.0)) {
-                            out.fill_rect(r, &paint, ts, None);
-                        }
                     }
                 }
             }

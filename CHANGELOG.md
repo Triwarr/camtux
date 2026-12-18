@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2 — 2026-12-18
+
+**Fixes from re-review #4 (#1)**
+- T7: colour dips (fade through black/white, flash, light burn, TV switch, snapshot)
+  now tint the clip's own pixels instead of painting a box over its whole area, so
+  transparent text padding, shapes, crops, rounded corners, keyed-out areas and PNG
+  alpha stay see-through; new test `dips_keep_transparency`
+- N1: reading a waveform cache marks it as used, so the 90-day prune only removes
+  caches that really went unused
+- N2: the mask-intersection code is its own function (`reveal_mask`) with a direct test
+
 ## 0.4.1 — 2026-12-18
 
 **Fixes from re-review #3 (#1)**

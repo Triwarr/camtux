@@ -65,7 +65,7 @@ impl Default for Fx {
 
 impl Fx {
     pub fn needs_layer(&self) -> bool {
-        !self.reveal.is_empty() || !self.layer.is_empty()
+        !self.reveal.is_empty() || !self.layer.is_empty() || self.overlay.iter().any(|o| o.1 > 0.001)
     }
 }
 
@@ -683,6 +683,31 @@ fn pie(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<Path> {
 
 // ---------------------------------------------------------------- pixel fx
 
+/// Tint a premultiplied layer by the colour dips, touching only the pixels
+/// the clip draws (alpha is kept, so transparent text boxes, shapes, crops,
+/// rounded corners and keyed areas stay transparent).
+pub fn apply_overlays(pm: &mut Pixmap, overlays: &[([u8; 3], f32, BlendMode)]) {
+    for &(c, k, mode) in overlays {
+        let k = k.clamp(0.0, 1.0);
+        if k <= 0.001 {
+            continue;
+        }
+        let o = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+        let screen = mode == BlendMode::Screen;
+        for px in pm.data_mut().chunks_exact_mut(4) {
+            let a = px[3] as f32;
+            if a == 0.0 {
+                continue;
+            }
+            for (ch, oc) in px[..3].iter_mut().zip(o) {
+                let v = *ch as f32;
+                let t = if screen { v + (oc * a - v * oc) } else { oc * a };
+                *ch = (v + (t - v) * k).round().clamp(0.0, a) as u8;
+            }
+        }
+    }
+}
+
 /// Apply layer effects to a premultiplied RGBA layer. `k` converts canvas
 /// pixels to layer pixels.
 pub fn apply_layer(pm: &mut Pixmap, fx: &[LayerFx], k: f32) {
@@ -969,6 +994,51 @@ mod tests {
         p.tracks[ti].clips.push(a);
         let pm2 = r.render(&p, 0.1, 160);
         assert!(pm2.pixel(5, 5).unwrap().blue() > 100, "audio clip dipped the picture");
+    }
+
+    /// Dips tint only what the clip draws: a text box's transparent padding
+    /// and a shape's empty bounding box stay see-through.
+    #[test]
+    fn dips_keep_transparency() {
+        use crate::model::*;
+        let mut r = preview_renderer().unwrap();
+        let mut p = demo_project(TransitionKind::Fade);
+        p.tracks[1].clips.clear();
+        let text = TextAnn { text: "Hi".into(), background: [0, 0, 0, 0], padding: 60.0, ..Default::default() };
+        let mut c = p.make_clip(ClipContent::Text(text), PREVIEW_LEAD, 5.0);
+        c.trans_in = Some(Transition { kind: TransitionKind::FadeBlack, duration: 1.0 });
+        let mut s = p.make_clip(ClipContent::Shape(ShapeAnn::new(ShapeKind::Ellipse)), PREVIEW_LEAD, 5.0);
+        s.xform.cx = 60.0;
+        s.xform.cy = 40.0;
+        s.xform.scale = 0.2;
+        s.trans_in = Some(Transition { kind: TransitionKind::FadeWhite, duration: 1.0 });
+        p.tracks[1].clips.push(c);
+        let ti = p.add_track();
+        p.tracks[ti].clips.push(s);
+        let before = r.render(&p, 0.1, 320);
+        let during = r.render(&p, PREVIEW_LEAD + 0.1, 320);
+        // a padding pixel just inside the text box, left of the glyphs
+        let (x, y) = (160 - 50, 90);
+        assert_eq!(before.pixel(x, y), during.pixel(x, y), "transparent text padding was tinted");
+        // the shape's bounding-box corner (outside the ellipse) stays untouched
+        assert_eq!(before.pixel(60 - 34, 40 - 22), during.pixel(60 - 34, 40 - 22), "shape bounding box was tinted");
+    }
+
+    /// Two reveals at once intersect (direct test of the mask code).
+    #[test]
+    fn reveals_intersect() {
+        let mut buf = None;
+        let left = Reveal::Path(PathBuilder::from_rect(Rect::from_xywh(0.0, 0.0, 50.0, 100.0).unwrap()), FillRule::Winding);
+        let top = Reveal::Path(PathBuilder::from_rect(Rect::from_xywh(0.0, 0.0, 100.0, 50.0).unwrap()), FillRule::Winding);
+        assert!(crate::render::reveal_mask(&mut buf, &[left, top], 100, 100, (100.0, 100.0), Transform::identity()));
+        let m = buf.unwrap();
+        let at = |x: usize, y: usize| m.data()[y * 100 + x];
+        assert_eq!(at(10, 10), 255);
+        assert_eq!(at(90, 10), 0);
+        assert_eq!(at(10, 90), 0);
+        assert_eq!(at(90, 90), 0);
+        let mut none = None;
+        assert!(!crate::render::reveal_mask(&mut none, &[], 10, 10, (10.0, 10.0), Transform::identity()));
     }
 
     /// A leaving heart keeps its point at the bottom; in + out reveals combine.
