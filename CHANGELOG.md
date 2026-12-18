@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-18
 
 **89 transitions with live previews**
 - Eight groups: fade & dip (fade through black/white, flash, blur dissolve, ghost,
