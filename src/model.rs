@@ -1193,6 +1193,19 @@ impl Project {
             max_dur = max_dur.min(md);
         }
         cm.duration = cm.duration.min(max_dur).max(min.min(max_dur.max(0.0)));
+        // transitions in + out must fit in the clip (trims, splits, speed)
+        let d = cm.duration as f32;
+        let tin = cm.trans_in.map(|t| t.duration).unwrap_or(0.0);
+        let tout = cm.trans_out.map(|t| t.duration).unwrap_or(0.0);
+        if tin + tout > d && tin + tout > 0.0 {
+            let k = d / (tin + tout);
+            if let Some(t) = &mut cm.trans_in {
+                t.duration *= k;
+            }
+            if let Some(t) = &mut cm.trans_out {
+                t.duration *= k;
+            }
+        }
         self.tracks[ti].sort();
     }
 }

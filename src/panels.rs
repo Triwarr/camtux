@@ -202,11 +202,10 @@ impl App {
     /// Render one preview frame of `kind` at preview time `t`.
     fn trans_frame(&mut self, kind: TransitionKind, t: f64) -> Option<egui::ColorImage> {
         if self.trans_prev.is_none() {
-            let cards = crate::transitions::ensure_preview_cards()?;
-            self.trans_prev = Some((crate::render::Renderer::new(false), cards));
+            self.trans_prev = crate::transitions::preview_renderer();
         }
-        let (r, cards) = self.trans_prev.as_mut()?;
-        let p = crate::transitions::demo_project(kind, cards);
+        let r = self.trans_prev.as_mut()?;
+        let p = crate::transitions::demo_project(kind);
         let pm = r.render(&p, t, 224);
         Some(egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data()))
     }
@@ -281,11 +280,25 @@ impl App {
             self.trans_kind = k;
             self.apply_transition(true, true);
         }
-        resp.on_hover_text(format!("{} — click to pick, double-click to add to both ends of the selected clip", k.label()));
+        let warn = if matches!(k, TransitionKind::Strobe | TransitionKind::Flash | TransitionKind::Glitch | TransitionKind::Vhs) {
+            "\n⚠ Flashing: may affect photosensitive viewers."
+        } else {
+            ""
+        };
+        resp.on_hover_text(format!("{} — click to pick, double-click to add to both ends of the selected clip{warn}", k.label()));
     }
 
     fn apply_transition(&mut self, inn: bool, out: bool) {
         let (kind, dur) = (self.trans_kind, self.trans_dur);
+        let audio = self
+            .selected
+            .and_then(|id| self.project.clip(id))
+            .and_then(|c| c.media_id())
+            .and_then(|m| self.project.media(m))
+            .is_some_and(|m| m.kind == MediaKind::Audio);
+        if audio {
+            return;
+        }
         if let Some(c) = self.selected.and_then(|id| self.project.clip_mut(id)) {
             let tr = Transition { kind, duration: dur.min(c.duration as f32 / 2.0) };
             if inn {
@@ -321,7 +334,12 @@ impl App {
             ui.add(egui::Slider::new(&mut self.trans_dur, 0.1..=3.0).suffix(" s"));
         });
         let sel = self.selected;
-        ui.add_enabled_ui(sel.is_some(), |ui| {
+        let audio_sel = sel
+            .and_then(|id| self.project.clip(id))
+            .and_then(|c| c.media_id())
+            .and_then(|m| self.project.media(m))
+            .is_some_and(|m| m.kind == MediaKind::Audio);
+        ui.add_enabled_ui(sel.is_some() && !audio_sel, |ui| {
             ui.label(RichText::new(self.trans_kind.label()).color(ACCENT).strong());
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Apply in").clicked() {
@@ -343,6 +361,8 @@ impl App {
         });
         if sel.is_none() {
             ui.label(RichText::new("Select a clip on the timeline to apply one.").weak().small());
+        } else if audio_sel {
+            ui.label(RichText::new("Audio clips have no picture: use Fade in / Fade out in Properties instead.").weak().small());
         }
         ui.add_space(6.0);
         let q = self.trans_search.trim().to_lowercase();

@@ -47,6 +47,7 @@ fn add_user_bin_to_path() {
 
 fn main() -> eframe::Result {
     add_user_bin_to_path();
+    std::thread::spawn(media::prune_peaks_cache);
     let mut open: Option<PathBuf> = None;
     for a in std::env::args().skip(1) {
         let cmd = match a.as_str() {

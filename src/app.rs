@@ -118,7 +118,8 @@ pub struct App {
     pub preview: PreviewWorker,
     pub preview_tex: Option<egui::TextureHandle>,
     preview_serial: u64,
-    last_sent: Option<(Project, f64, u32, bool)>,
+    /// What the preview was last asked to draw (shared, never deep-copied per frame).
+    last_sent: Option<(Arc<Project>, f64, u32, bool)>,
     pub preview_width: u32,
     audio: AudioPreview,
 
@@ -142,7 +143,7 @@ pub struct App {
     pub trans_search: String,
     /// Preview tiles: renderer + sample cards, still thumbnails, and the
     /// animated tile under the pointer.
-    pub trans_prev: Option<(crate::render::Renderer, (PathBuf, PathBuf))>,
+    pub trans_prev: Option<crate::render::Renderer>,
     pub trans_thumbs: HashMap<TransitionKind, egui::TextureHandle>,
     pub trans_anim: Option<(TransitionKind, f64, egui::TextureHandle)>,
 
@@ -825,14 +826,22 @@ impl App {
         }
         if self.playing.is_none() {
             let editing_zoom = self.selected_zoom.is_some() && self.left_tab == LeftTab::Effects;
-            let key = (self.project.clone(), self.playhead, self.preview_width, editing_zoom);
-            if self.last_sent.as_ref() != Some(&key) {
-                let mut p = self.project.clone();
-                if editing_zoom {
-                    p.zooms.clear();
-                }
-                self.preview.still(Arc::new(p), self.playhead, self.preview_width);
-                self.last_sent = Some(key);
+            // compare in place; only clone the project when it actually changed
+            let stale = match &self.last_sent {
+                Some((p, t, w, z)) => *t != self.playhead || *w != self.preview_width || *z != editing_zoom || **p != self.project,
+                None => true,
+            };
+            if stale {
+                let sent = Arc::new(self.project.clone());
+                let p = if editing_zoom {
+                    let mut q = (*sent).clone();
+                    q.zooms.clear();
+                    Arc::new(q)
+                } else {
+                    sent.clone()
+                };
+                self.preview.still(p, self.playhead, self.preview_width);
+                self.last_sent = Some((sent, self.playhead, self.preview_width, editing_zoom));
             }
         } else if self.project != self.frame_base {
             // edits during playback: restart from the current position
@@ -1734,11 +1743,13 @@ impl App {
     }
 
     fn track_undo(&mut self, ctx: &egui::Context) {
-        if self.project != self.frame_base {
+        // one comparison per frame; clone only when something changed
+        let changed = self.project != self.frame_base;
+        if changed {
             self.edit_gen += 1;
-        }
-        if self.project != self.frame_base && self.edit_base.is_none() {
-            self.edit_base = Some(self.frame_base.clone());
+            if self.edit_base.is_none() {
+                self.edit_base = Some(self.frame_base.clone());
+            }
         }
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
         if !busy
@@ -1746,7 +1757,9 @@ impl App {
                 && b != self.project {
                     self.history.push(b);
                 }
-        self.frame_base = self.project.clone();
+        if changed {
+            self.frame_base = self.project.clone();
+        }
     }
 }
 

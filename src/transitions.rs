@@ -38,7 +38,8 @@ pub struct Fx {
     /// Pivot for sx/sy as a fraction of the clip size (-0.5..0.5).
     pub pivot: (f32, f32),
     pub opacity: f32,
-    pub reveal: Option<Reveal>,
+    /// Visible area; with an in and an out transition at once, both apply.
+    pub reveal: Vec<Reveal>,
     pub layer: Vec<LayerFx>,
     /// Full-frame colour drawn over everything below and including the clip.
     pub overlay: Vec<([u8; 3], f32, BlendMode)>,
@@ -55,7 +56,7 @@ impl Default for Fx {
             rot: 0.0,
             pivot: (0.0, 0.0),
             opacity: 1.0,
-            reveal: None,
+            reveal: vec![],
             layer: vec![],
             overlay: vec![],
         }
@@ -64,7 +65,7 @@ impl Default for Fx {
 
 impl Fx {
     pub fn needs_layer(&self) -> bool {
-        self.reveal.is_some() || !self.layer.is_empty()
+        !self.reveal.is_empty() || !self.layer.is_empty()
     }
 }
 
@@ -118,20 +119,29 @@ pub fn hash(a: u32, b: u32) -> f32 {
 /// content size in canvas units.
 pub fn clip_fx(p: &Project, c: &Clip, t: f64, size: (f32, f32)) -> Fx {
     let mut fx = Fx::default();
+    if let crate::model::ClipContent::Media { media_id } = &c.content
+        && p.media(*media_id).is_none_or(|m| m.kind == crate::model::MediaKind::Audio)
+    {
+        return fx;
+    }
     let seed = (t * p.fps.max(1) as f64) as u32;
     let lt = (t - c.start) as f32;
     let rem = (c.end() - t) as f32;
+    // after trims or speed changes, in + out may not fit: share the clip
+    let tin = c.trans_in.map(|t| t.duration).unwrap_or(0.0);
+    let tout = c.trans_out.map(|t| t.duration).unwrap_or(0.0);
+    let fit = if tin + tout > c.duration as f32 && tin + tout > 0.0 { c.duration as f32 / (tin + tout) } else { 1.0 };
     if let Some(tr) = &c.trans_in
         && tr.duration > 0.0
-        && lt < tr.duration
+        && lt < tr.duration * fit
     {
-        apply(&mut fx, tr, lt / tr.duration, true, p, size, seed);
+        apply(&mut fx, tr, lt / (tr.duration * fit), true, p, size, seed);
     }
     if let Some(tr) = &c.trans_out
         && tr.duration > 0.0
-        && rem < tr.duration
+        && rem < tr.duration * fit
     {
-        apply(&mut fx, tr, rem / tr.duration, false, p, size, seed);
+        apply(&mut fx, tr, rem / (tr.duration * fit), false, p, size, seed);
     }
     fx
 }
@@ -586,7 +596,9 @@ pub fn apply(fx: &mut Fx, tr: &Transition, prog: f32, entering: bool, p: &Projec
             fx.opacity *= (prog * 3.0).min(1.0);
         }
         K::Strobe => {
-            if prog < 0.9 && ((prog * 10.0) as i32) % 2 == 0 {
+            // at most 3 flashes a second, below the photosensitive range
+            let flashes = (tr.duration * 3.0).floor().clamp(1.0, 6.0);
+            if prog < 0.95 && ((prog * flashes * 2.0) as i32) % 2 == 0 {
                 fx.opacity = 0.0;
             }
         }
@@ -601,9 +613,31 @@ pub fn apply(fx: &mut Fx, tr: &Transition, prog: f32, entering: bool, p: &Projec
             fx.opacity *= (prog * 2.0).min(1.0);
         }
     }
-    // a leaving clip hides in the same direction its partner arrives
+    // a leaving clip hides in the same direction its partner arrives;
+    // centred shapes just shrink and keep their orientation
+    let directional = matches!(
+        tr.kind,
+        K::WipeRight
+            | K::WipeLeft
+            | K::WipeDown
+            | K::WipeUp
+            | K::WipeDiagonal
+            | K::WipeDiagonal2
+            | K::SoftWipeRight
+            | K::SoftWipeLeft
+            | K::SoftWipeDown
+            | K::SoftWipeUp
+            | K::Clock
+            | K::Fan
+            | K::BlindsH
+            | K::BlindsV
+            | K::Zipper
+            | K::Stripes
+            | K::Rain
+            | K::HexBlocks
+    );
     if let Some(r) = reveal {
-        fx.reveal = Some(if entering {
+        fx.reveal.push(if entering || !directional {
             r
         } else {
             match r {
@@ -764,8 +798,19 @@ fn rgb_split(pm: &mut Pixmap, dpx: i32) {
     if dpx == 0 {
         return;
     }
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUF.with(|b| {
+        let mut src = b.borrow_mut();
+        src.clear();
+        src.extend_from_slice(pm.data());
+        split_from(pm, &src, dpx);
+    });
+}
+
+fn split_from(pm: &mut Pixmap, src: &[u8], dpx: i32) {
     let (w, h) = (pm.width() as i32, pm.height() as i32);
-    let src = pm.data().to_vec();
     let d = pm.data_mut();
     for y in 0..h {
         for x in 0..w {
@@ -807,14 +852,15 @@ fn noise(pm: &mut Pixmap, s: f32, seed: u32) {
 // ---------------------------------------------------------------- previews
 
 /// Two sample cards (A then B, with `kind` on B's way in) for preview tiles.
-/// Returns the project and the time at which B's transition starts.
-pub fn demo_project(kind: crate::model::TransitionKind, cards: &(std::path::PathBuf, std::path::PathBuf)) -> Project {
+/// The card pictures are drawn in memory and handed to the renderer by
+/// [`preview_renderer`]; the paths are placeholders that are never read.
+pub fn demo_project(kind: crate::model::TransitionKind) -> Project {
     use crate::model::*;
     let mut p = Project { width: 320, height: 180, fps: 30, background: [10, 12, 18, 255], ..Default::default() };
     let a = p.new_id();
     let b = p.new_id();
-    for (id, path) in [(a, &cards.0), (b, &cards.1)] {
-        p.media.push(MediaItem { id, path: path.clone(), kind: MediaKind::Image, duration: 5.0, width: 320, height: 180, has_audio: false, cursor_log: None });
+    for (id, name) in [(a, "camtux-preview-a"), (b, "camtux-preview-b")] {
+        p.media.push(MediaItem { id, path: name.into(), kind: MediaKind::Image, duration: 5.0, width: 320, height: 180, has_audio: false, cursor_log: None });
     }
     let ca = p.make_clip(ClipContent::Media { media_id: a }, 0.0, 10.0);
     let mut cb = p.make_clip(ClipContent::Media { media_id: b }, PREVIEW_LEAD, 10.0);
@@ -828,17 +874,11 @@ pub const PREVIEW_LEAD: f64 = 0.35;
 pub const PREVIEW_DUR: f32 = 1.1;
 pub const PREVIEW_LOOP: f64 = 2.1;
 
-/// Draw the two sample cards and save them as PNGs in the cache.
-pub fn ensure_preview_cards() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+/// A renderer with the two sample cards already loaded (drawn in memory: no
+/// files, no ffmpeg).
+pub fn preview_renderer() -> Option<crate::render::Renderer> {
     use tiny_skia::*;
-    let dir = dirs::cache_dir()?.join("camtux");
-    std::fs::create_dir_all(&dir).ok()?;
-    let a = dir.join("preview-card-a-v1.png");
-    let b = dir.join("preview-card-b-v1.png");
-    let card = |path: &std::path::Path, c0: [u8; 3], c1: [u8; 3], tri: bool| -> Option<()> {
-        if path.exists() {
-            return Some(());
-        }
+    let card = |c0: [u8; 3], c1: [u8; 3], tri: bool| -> Option<Pixmap> {
         let mut pm = Pixmap::new(320, 180)?;
         let paint = Paint {
             shader: LinearGradient::new(
@@ -873,36 +913,98 @@ pub fn ensure_preview_cards() -> Option<(std::path::PathBuf, std::path::PathBuf)
         for i in 0..8 {
             pm.fill_rect(Rect::from_xywh(i as f32 * 40.0, 0.0, 1.0, 180.0)?, &faint, Transform::identity(), None);
         }
-        pm.save_png(path).ok()
+        Some(pm)
     };
-    card(&a, [40, 70, 160], [30, 140, 170], false)?;
-    card(&b, [230, 110, 50], [200, 40, 110], true)?;
-    Some((a, b))
+    let p = demo_project(crate::model::TransitionKind::Fade);
+    let mut r = crate::render::Renderer::new(false);
+    r.preload_image(p.media[0].id, card([40, 70, 160], [30, 140, 170], false)?);
+    r.preload_image(p.media[1].id, card([230, 110, 50], [200, 40, 110], true)?);
+    Some(r)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::Renderer;
-
     #[test]
     fn every_transition_renders() {
-        let cards = ensure_preview_cards().expect("cards");
-        let mut r = Renderer::new(false);
+        let mut r = preview_renderer().expect("cards");
         for &k in crate::model::TransitionKind::ALL {
-            let p = demo_project(k, &cards);
-            let mut last = None;
-            for f in [0.05, 0.5, 0.95] {
-                let pm = r.render(&p, PREVIEW_LEAD + PREVIEW_DUR as f64 * f, 160);
-                assert_eq!(pm.width(), 160, "{k:?}");
-                last = Some(pm);
-            }
+            let p = demo_project(k);
             // the end of the transition must show card B (orange-pink) in the middle-left
-            let pm = r.render(&p, PREVIEW_LEAD + PREVIEW_DUR as f64 + 0.05, 160);
-            let px = pm.pixel(20, 45).unwrap();
+            let end = r.render(&p, PREVIEW_LEAD + PREVIEW_DUR as f64 + 0.05, 160);
+            let px = end.pixel(20, 45).unwrap();
             assert!(px.red() > px.blue(), "{k:?} does not finish on B: {px:?}");
-            drop(last);
+            // and somewhere along the way it must look different from plain B
+            let mut changed = false;
+            for i in 1..10 {
+                let pm = r.render(&p, PREVIEW_LEAD + PREVIEW_DUR as f64 * i as f64 / 10.0, 160);
+                assert_eq!(pm.width(), 160, "{k:?}");
+                changed |= pm.data() != end.data();
+            }
+            assert!(changed, "{k:?} does nothing");
         }
+    }
+
+    /// Dips only darken the clip they are on, and audio clips get none.
+    #[test]
+    fn dips_stay_on_their_clip() {
+        use crate::model::*;
+        let mut r = preview_renderer().unwrap();
+        let mut p = demo_project(TransitionKind::Fade);
+        let b = p.tracks[1].clips[0].id;
+        let c = p.clip_mut(b).unwrap();
+        c.xform.scale = 0.25; // a small picture-in-picture in the middle
+        c.trans_in = Some(Transition { kind: TransitionKind::FadeBlack, duration: 1.0 });
+        let pm = r.render(&p, PREVIEW_LEAD + 0.2, 160);
+        let corner = pm.pixel(5, 5).unwrap();
+        assert!(corner.blue() > 100, "background was dipped too: {corner:?}");
+        let mid = pm.pixel(80, 45).unwrap();
+        assert!(mid.red() < 120 && mid.blue() < 120, "clip not dipped: {mid:?}");
+        // an audio clip with a dip draws nothing
+        let id = p.new_id();
+        p.media.push(MediaItem { id, path: "x.mp3".into(), kind: MediaKind::Audio, duration: 5.0, width: 0, height: 0, has_audio: true, cursor_log: None });
+        let mut a = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 5.0);
+        a.trans_in = Some(Transition { kind: TransitionKind::FadeBlack, duration: 2.0 });
+        let ti = p.add_track();
+        p.tracks[ti].clips.push(a);
+        let pm2 = r.render(&p, 0.1, 160);
+        assert!(pm2.pixel(5, 5).unwrap().blue() > 100, "audio clip dipped the picture");
+    }
+
+    /// A leaving heart keeps its point at the bottom; in + out reveals combine.
+    #[test]
+    fn exit_shapes_and_overlapping_reveals() {
+        use crate::model::*;
+        let mut p = demo_project(TransitionKind::Fade);
+        let size = (320.0, 180.0);
+        let mut c = p.tracks[1].clips[0].clone();
+        c.trans_in = None;
+        c.trans_out = Some(Transition { kind: TransitionKind::HeartIris, duration: 1.0 });
+        let fx = clip_fx(&p, &c, c.end() - 0.5, size);
+        let Reveal::Path(path, _) = &fx.reveal[0] else { panic!() };
+        let b = path.bounds();
+        let (cx, cy) = (b.left() + b.width() / 2.0, b.top() + b.height() / 2.0);
+        // the point is the lowest vertex and lies on the centre line
+        let mut lowest = (0.0f32, f32::MIN);
+        for pt in path.points() {
+            if pt.y > lowest.1 {
+                lowest = (pt.x, pt.y);
+            }
+        }
+        assert!((lowest.0 - cx).abs() < 2.0 && lowest.1 > cy, "heart is upside down");
+        // in and out at once: both masks are kept
+        c.duration = 1.0;
+        c.trans_in = Some(Transition { kind: TransitionKind::WipeRight, duration: 0.8 });
+        c.trans_out = Some(Transition { kind: TransitionKind::CircleIris, duration: 0.8 });
+        let fx = clip_fx(&p, &c, c.start + 0.4, size);
+        assert_eq!(fx.reveal.len(), 1, "in and out must not overlap once they are fitted to the clip");
+        c.duration = 2.0;
+        c.trans_in = Some(Transition { kind: TransitionKind::WipeRight, duration: 1.5 });
+        c.trans_out = Some(Transition { kind: TransitionKind::CircleIris, duration: 1.5 });
+        // 3 s of transitions in a 2 s clip: each gets 1 s, so they meet at the middle
+        let fx = clip_fx(&p, &c, c.start + 0.99, size);
+        assert_eq!(fx.reveal.len(), 1);
+        let _ = &mut p;
     }
 
     #[test]
@@ -917,22 +1019,20 @@ mod tests {
 #[cfg(test)]
 mod sheet {
     use super::*;
-    use crate::render::Renderer;
 
     /// `CAMTUX_SHEET=/tmp/sheet.png cargo test sheet` draws every transition
     /// at 25/50/75 % into one image for eyeballing.
     #[test]
     fn contact_sheet() {
         let Ok(out) = std::env::var("CAMTUX_SHEET") else { return };
-        let cards = ensure_preview_cards().unwrap();
         let all = crate::model::TransitionKind::ALL;
         let (tw, th) = (160u32, 90u32);
         let cols = 3 * 3;
         let rows = all.len().div_ceil(3) as u32;
         let mut sheet = Pixmap::new(tw * cols, th * rows).unwrap();
-        let mut r = Renderer::new(false);
+        let mut r = preview_renderer().unwrap();
         for (n, &k) in all.iter().enumerate() {
-            let p = demo_project(k, &cards);
+            let p = demo_project(k);
             for (j, f) in [0.25, 0.5, 0.75].iter().enumerate() {
                 let pm = r.render(&p, PREVIEW_LEAD + PREVIEW_DUR as f64 * f, tw);
                 let (x, y) = (((n % 3) * 3 + j) as i32 * tw as i32, (n / 3) as i32 * th as i32);

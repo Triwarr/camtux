@@ -61,6 +61,22 @@ pub fn cache_dir() -> PathBuf {
     d
 }
 
+/// Remove waveform caches from older naming schemes and ones unused for 90 days.
+pub fn prune_peaks_cache() {
+    let Ok(rd) = std::fs::read_dir(cache_dir()) else { return };
+    let old = std::time::Duration::from_secs(90 * 24 * 3600);
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".peaks") {
+            continue;
+        }
+        let stale = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|a| a > old).unwrap_or(false);
+        if !name.ends_with(".v2.peaks") || stale {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
     let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     if !is_safe_media_path(path) {
@@ -200,7 +216,7 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
             meta.modified().ok()
         ))
     );
-    let cache = cache_dir().join(format!("{key}.peaks"));
+    let cache = cache_dir().join(format!("{key}.v2.peaks"));
     if let Ok(bytes) = std::fs::read(&cache) {
         return Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect());
     }
@@ -261,11 +277,15 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
     Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect())
 }
 
+/// FNV-1a: a fixed hash, so on-disk cache names survive toolchain updates
+/// (std's DefaultHasher makes no such promise).
 pub fn hash_str(s: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish()
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 /// Cursor samples recorded on X11: (seconds, x, y) in screen pixels.

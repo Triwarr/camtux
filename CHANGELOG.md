@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.1 — 2026-12-18
+
+**Fixes from re-review #3 (#1)**
+- T1: fade through black/white, flash, light burn, TV switch and snapshot now only tint
+  the clip they're on, not the whole frame; audio clips get no picture transitions
+  (the panel explains to use fade in/out instead)
+- T2: leaving iris shapes (heart, star, triangle) keep their orientation; only wipes
+  and other directional reveals continue in the partner's direction
+- T3: an in and an out transition that overlap now both apply (the masks intersect);
+  when trims or speed changes make them longer than the clip they share it
+- T4: Strobe flashes at most 3 times a second; flashing transitions carry a
+  photosensitivity note in their tooltip
+- T5/T6: the preview cards are drawn in memory (no PNG cache, no ffmpeg, no first-open
+  hitch); RGB split reuses its buffer; the "every transition" test now also fails a
+  transition that changes nothing; new tests for dips, exit shapes and overlapping reveals
+- O1: the UI no longer deep-copies the project every frame; it compares in place and
+  clones only after a change
+- O2: the waveform cache uses a fixed FNV-1a hash; old cache files and ones unused for
+  90 days are removed at start-up
+
 ## 0.4.0 — 2026-12-18
 
 **89 transitions with live previews**

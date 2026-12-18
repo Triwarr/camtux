@@ -372,6 +372,11 @@ impl Renderer {
         Self { realtime, ..Default::default() }
     }
 
+    /// Use `pm` (premultiplied) as the picture for image media `id`.
+    pub fn preload_image(&mut self, id: Id, pm: Pixmap) {
+        self.images.insert(id, pm);
+    }
+
     fn lut(&mut self, look: &Look) -> Option<std::sync::Arc<crate::color::Cube>> {
         let p = look.lut.as_ref()?;
         self.luts
@@ -529,36 +534,54 @@ impl Renderer {
                         };
                         self.draw_clip(&mut layer, p, clip, t, ts, size, opacity, k, z, &mut used);
                         transitions::apply_layer(&mut layer, &fx.layer, k * z);
-                        let soft;
-                        let mask: Option<&tiny_skia::Mask> = match &fx.reveal {
-                            Some(transitions::Reveal::Path(path, rule)) => {
-                                if self.mask_buf.as_ref().map(|m| m.width() != out_w || m.height() != out_h).unwrap_or(true) {
-                                    self.mask_buf = tiny_skia::Mask::new(out_w, out_h);
+                        // one mask; an in and an out reveal at once intersect
+                        let mut have_mask = false;
+                        for rv in &fx.reveal {
+                            if self.mask_buf.as_ref().map(|m| m.width() != out_w || m.height() != out_h).unwrap_or(true) {
+                                self.mask_buf = tiny_skia::Mask::new(out_w, out_h);
+                            }
+                            let Some(m) = self.mask_buf.as_mut() else { break };
+                            let piece = match rv {
+                                transitions::Reveal::Path(path, rule) => {
+                                    if !have_mask {
+                                        m.clear();
+                                        m.fill_path(path, *rule, true, ts);
+                                        None
+                                    } else {
+                                        let mut extra = tiny_skia::Mask::new(out_w, out_h);
+                                        if let Some(e) = extra.as_mut() {
+                                            e.fill_path(path, *rule, true, ts);
+                                        }
+                                        extra
+                                    }
                                 }
-                                self.mask_buf.as_mut().map(|m| {
-                                    m.clear();
-                                    m.fill_path(path, *rule, true, ts);
-                                    &*m
-                                })
+                                transitions::Reveal::Soft { from, to } => soft_mask(out_w, out_h, *from, *to, size, ts),
+                            };
+                            match piece {
+                                Some(pm) if have_mask => {
+                                    for (a, b) in m.data_mut().iter_mut().zip(pm.data()) {
+                                        *a = ((*a as u16 * *b as u16 + 127) / 255) as u8;
+                                    }
+                                }
+                                Some(pm) => m.data_mut().copy_from_slice(pm.data()),
+                                None => {}
                             }
-                            Some(transitions::Reveal::Soft { from, to }) => {
-                                soft = soft_mask(out_w, out_h, *from, *to, size, ts);
-                                soft.as_ref()
-                            }
-                            None => None,
-                        };
+                            have_mask = true;
+                        }
+                        let mask = if have_mask { self.mask_buf.as_ref() } else { None };
                         out.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask);
                         self.scratch = Some(layer);
                     } else {
                         self.draw_clip(&mut out, p, clip, t, ts, size, opacity, k, z, &mut used);
                     }
                 }
+                // colour dips cover the clip's own area, not the whole frame
                 for (c, a, mode) in &fx.overlay {
                     if *a > 0.001 {
                         let mut paint = paint_rgba([c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8]);
                         paint.blend_mode = *mode;
-                        if let Some(r) = Rect::from_xywh(0.0, 0.0, out_w as f32, out_h as f32) {
-                            out.fill_rect(r, &paint, Transform::identity(), None);
+                        if let Some(r) = Rect::from_xywh(0.0, 0.0, size.0.max(1.0), size.1.max(1.0)) {
+                            out.fill_rect(r, &paint, ts, None);
                         }
                     }
                 }
