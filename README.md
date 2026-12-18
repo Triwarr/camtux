@@ -35,7 +35,7 @@ formats are used (.cube LUTs, SRT, ffmpeg filters).
 - Crop, rounded corners, border, drop shadow ("picture-in-picture look")
 - Green-screen / colour removal, blurred background fill for vertical video
 - Annotations: text, titles, typewriter text, lower thirds, captions, arrows, lines, rectangles, ellipses, highlight, spotlight, blur
-- Transitions in/out: fade, slide ×4, zoom, pop
+- 89 transitions in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live preview tiles
 - Zoom-n-pan keyframes with a draggable frame on the canvas
 - Video scopes: luma waveform + RGB histogram
 
@@ -113,7 +113,8 @@ double-click a point to remove it.
 | Module | Role |
 | --- | --- |
 | `model.rs` | Project, tracks, clips, annotations, zoom keys; split / ripple-cut; undo history |
-| `render.rs` | Compositor (tiny-skia): video frames, text (ab_glyph + fontconfig), shapes, blur, transitions, zoom |
+| `render.rs` | Compositor (tiny-skia): video frames, text (ab_glyph + fontconfig), shapes, blur, zoom |
+| `transitions.rs` | Transition engine: motion, reveal masks, layer effects, colour dips, preview tiles |
 | `preview.rs` | Background thread rendering preview frames for scrubbing and playback |
 | `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), all exports, silence detection, audio preview |
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |

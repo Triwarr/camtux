@@ -55,7 +55,7 @@ pub enum RecState {
     Idle,
     Countdown(Instant),
     Starting,
-    Recording(Recording),
+    Recording(Box<Recording>),
     Stopping,
 }
 
@@ -113,7 +113,7 @@ pub struct App {
     pub sil_db: f32,
     pub sil_len: f32,
     pub sil_busy: bool,
-    sil_rx: Option<Receiver<Result<Vec<(f64, f64)>, String>>>,
+    sil_rx: Option<Receiver<crate::extras::RangesResult>>,
 
     pub preview: PreviewWorker,
     pub preview_tex: Option<egui::TextureHandle>,
@@ -125,6 +125,8 @@ pub struct App {
     pub thumbs: HashMap<Id, egui::TextureHandle>,
     pub peaks: HashMap<Id, Arc<Vec<f32>>>,
     import_tx: Sender<ImportResult>,
+    /// Two background workers handle all imports (probe, thumbnail, waveform).
+    import_jobs: Sender<Box<dyn FnOnce() + Send>>,
     import_rx: Receiver<ImportResult>,
     pub importing: usize,
 
@@ -136,6 +138,13 @@ pub struct App {
     pub text: TextEngine,
     pub trans_kind: TransitionKind,
     pub trans_dur: f32,
+    pub trans_cat: Option<TransitionCat>,
+    pub trans_search: String,
+    /// Preview tiles: renderer + sample cards, still thumbnails, and the
+    /// animated tile under the pointer.
+    pub trans_prev: Option<(crate::render::Renderer, (PathBuf, PathBuf))>,
+    pub trans_thumbs: HashMap<TransitionKind, egui::TextureHandle>,
+    pub trans_anim: Option<(TransitionKind, f64, egui::TextureHandle)>,
 
     pub rec_settings: RecordSettings,
     pub rec_dialog: bool,
@@ -160,6 +169,8 @@ pub struct App {
     pub last_autosave: Instant,
     pub recents: Vec<PathBuf>,
     pub recover: Option<PathBuf>,
+    /// Lock of the orphaned autosave being offered, held until it's decided.
+    recover_lock: Option<std::fs::File>,
     /// Bumped when a different project is loaded or created.
     generation: u64,
     /// Bumped on every edit; background jobs refuse to apply stale results.
@@ -175,13 +186,29 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
-        App::hold_session_lock();
         let ctx = cc.egui_ctx.clone();
         let preview = PreviewWorker::new(move || ctx.request_repaint());
         let ctx2 = cc.egui_ctx.clone();
         let ipc_rx = record::ipc_listen(move || ctx2.request_repaint());
         let (import_tx, import_rx) = channel();
+        let (import_jobs, job_rx) = channel::<Box<dyn FnOnce() + Send>>();
+        let job_rx = Arc::new(std::sync::Mutex::new(job_rx));
+        for _ in 0..2 {
+            let rx = job_rx.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let job = match rx.lock() {
+                        Ok(r) => r.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(job) = job else { return };
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            });
+        }
         let project = Project::default();
+        App::hold_session_lock();
+        let orphan = App::find_orphan_autosave();
         let mut app = Self {
             saved: project.clone(),
             frame_base: project.clone(),
@@ -209,6 +236,7 @@ impl App {
             peaks: HashMap::new(),
             import_tx,
             import_rx,
+            import_jobs,
             importing: 0,
             left_tab: LeftTab::Media,
             pps: 60.0,
@@ -218,6 +246,11 @@ impl App {
             text: TextEngine::default(),
             trans_kind: TransitionKind::Fade,
             trans_dur: 0.6,
+            trans_cat: None,
+            trans_search: String::new(),
+            trans_prev: None,
+            trans_thumbs: HashMap::new(),
+            trans_anim: None,
             rec_settings: RecordSettings::default(),
             rec_dialog: false,
             rec_state: RecState::Idle,
@@ -239,7 +272,8 @@ impl App {
             snapping: true,
             last_autosave: Instant::now(),
             recents: App::load_recents(),
-            recover: App::find_orphan_autosave(),
+            recover: orphan.as_ref().map(|o| o.0.clone()),
+            recover_lock: orphan.map(|o| o.1),
             generation: 0,
             edit_gen: 0,
             sil_gen: 0,
@@ -295,7 +329,7 @@ impl App {
         let tx = self.import_tx.clone();
         let generation = self.generation;
         self.importing += 1;
-        std::thread::spawn(move || {
+        let _ = self.import_jobs.send(Box::new(move || {
             let thumb = if m.has_video() {
                 media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
             } else {
@@ -304,12 +338,12 @@ impl App {
             let peaks = if m.has_audio { media::peaks(&m.path).ok() } else { None };
             let path = m.path.clone();
             let _ = tx.send(ImportResult { media: Ok(m), path, thumb, peaks, place: None, generation, fresh: false });
-        });
+        }));
     }
 
     pub fn open_path(&mut self, p: &Path) {
-        match Project::load(p) {
-            Ok(proj) => {
+        match Project::load_with_notes(p) {
+            Ok((proj, notes)) => {
                 let missing: Vec<String> = proj
                     .media
                     .iter()
@@ -318,8 +352,15 @@ impl App {
                     .collect();
                 self.reset_with(proj, Some(p.to_path_buf()));
                 self.remember_recent(p);
+                let mut msg = notes.join("\n");
                 if !missing.is_empty() {
-                    self.error = Some(format!("Some media files are missing or not allowed (only local media files are used):\n{}", missing.join("\n")));
+                    if !msg.is_empty() {
+                        msg.push_str("\n\n");
+                    }
+                    msg.push_str(&format!("Some media files are missing or not allowed (only local media files are used):\n{}", missing.join("\n")));
+                }
+                if !msg.is_empty() {
+                    self.error = Some(msg);
                 }
                 self.status = format!("Opened {}", p.display());
             }
@@ -371,7 +412,7 @@ impl App {
                 }
             }
             Pending::Quit => {
-                App::clear_autosave();
+                App::end_session();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -409,7 +450,7 @@ impl App {
         let generation = self.generation;
         let tx = self.import_tx.clone();
         self.importing += 1;
-        std::thread::spawn(move || {
+        let _ = self.import_jobs.send(Box::new(move || {
             let m = media::probe(&path, id).map_err(|e| e.to_string());
             let (thumb, peaks) = match &m {
                 Ok(m) => (
@@ -423,7 +464,7 @@ impl App {
                 Err(_) => (None, None),
             };
             let _ = tx.send(ImportResult { media: m, path, thumb, peaks, place, generation, fresh: true });
-        });
+        }));
     }
 
     fn poll_imports(&mut self, ctx: &egui::Context) {
@@ -883,14 +924,14 @@ impl App {
                 self.rec_rx = None;
                 match r {
                     Ok(rec) if self.close_after_stop => {
-                        self.rec_state = RecState::Recording(rec);
+                        self.rec_state = RecState::Recording(Box::new(rec));
                         self.stop_recording();
                     }
                     Ok(rec) => {
                         if !rec.warnings.is_empty() {
                             self.status = rec.warnings.join(" ");
                         }
-                        self.rec_state = RecState::Recording(rec);
+                        self.rec_state = RecState::Recording(Box::new(rec));
                         if self.rec_settings.minimize {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
@@ -1363,6 +1404,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Recover").clicked() {
                         self.recover = None;
+                        let _held = self.recover_lock.take();
                         match Project::load(&file) {
                             Ok(p) => {
                                 let origin = std::fs::read_to_string(file.with_extension("origin")).ok().map(PathBuf::from);
@@ -1380,6 +1422,7 @@ impl App {
                     if ui.button("Discard").clicked() {
                         self.recover = None;
                         App::remove_autosave_files(&file);
+                        self.recover_lock = None;
                     }
                 });
             });
@@ -1442,14 +1485,14 @@ impl App {
                 let d = self.export_dialog.as_mut().unwrap();
                 ui.label(RichText::new("Video").weak().small());
                 ui.horizontal(|ui| {
-                    for i in 0..3 {
-                        ui.selectable_value(&mut d.kind, i, EXPORT_KINDS[i]);
+                    for (i, name) in EXPORT_KINDS.iter().enumerate().take(3) {
+                        ui.selectable_value(&mut d.kind, i, *name);
                     }
                 });
                 ui.label(RichText::new("Audio only").weak().small());
                 ui.horizontal(|ui| {
-                    for i in 3..EXPORT_KINDS.len() {
-                        ui.selectable_value(&mut d.kind, i, EXPORT_KINDS[i]);
+                    for (i, name) in EXPORT_KINDS.iter().enumerate().skip(3) {
+                        ui.selectable_value(&mut d.kind, i, *name);
                     }
                 });
                 ui.separator();
@@ -1732,7 +1775,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending = Some(Pending::Quit);
             } else {
-                App::clear_autosave();
+                App::end_session();
             }
         }
         // close only once the recording has been stopped *and* imported
@@ -1741,7 +1784,7 @@ impl eframe::App for App {
             if self.dirty() {
                 self.pending = Some(Pending::Quit);
             } else {
-                App::clear_autosave();
+                App::end_session();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

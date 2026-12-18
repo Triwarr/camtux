@@ -2,6 +2,7 @@
 //! size) and the final export (at full size), so what you see is what you get.
 
 use crate::media;
+use crate::transitions;
 use crate::model::*;
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use std::collections::HashMap;
@@ -272,6 +273,10 @@ pub struct Renderer {
     images: HashMap<Id, Pixmap>,
     cursor_logs: HashMap<Id, Vec<(f32, f32, f32)>>,
     luts: HashMap<PathBuf, Option<std::sync::Arc<crate::color::Cube>>>,
+    /// Reused clip mask (crop / rounded corners), cleared per use.
+    mask_buf: Option<tiny_skia::Mask>,
+    /// Reused full-frame layer for clips with masked or filtered transitions.
+    scratch: Option<Pixmap>,
     pub text: TextEngine,
     /// Decoders pace themselves at real time (preview playback).
     pub realtime: bool,
@@ -288,50 +293,6 @@ pub fn content_size(p: &Project, clip: &Clip, text: &mut TextEngine) -> (f32, f3
         ClipContent::Text(t) => text.measure(t),
         ClipContent::Shape(s) => (s.w, s.h),
     }
-}
-
-/// Transition-adjusted (dx, dy, scale multiplier, opacity multiplier).
-fn transition_mods(p: &Project, c: &Clip, t: f64) -> (f32, f32, f32, f32) {
-    let (mut dx, mut dy, mut sm, mut om) = (0.0, 0.0, 1.0, 1.0);
-    let w = p.width as f32;
-    let h = p.height as f32;
-    let mut apply = |tr: &Transition, prog: f32, entering: bool| {
-        let q = 1.0 - prog;
-        let sign = if entering { 1.0 } else { -1.0 };
-        match tr.kind {
-            TransitionKind::Fade => om *= prog,
-            TransitionKind::SlideLeft => dx += sign * q * w,
-            TransitionKind::SlideRight => dx -= sign * q * w,
-            TransitionKind::SlideUp => dy += sign * q * h,
-            TransitionKind::SlideDown => dy -= sign * q * h,
-            TransitionKind::Zoom => {
-                sm *= prog.max(0.01);
-                om *= prog;
-            }
-            TransitionKind::Pop => {
-                // overshoot ("ease out back") then settle
-                let x = prog - 1.0;
-                sm *= (1.0 + 2.70158 * x * x * x + 1.70158 * x * x).max(0.01);
-                om *= (prog * 3.0).min(1.0);
-            }
-        }
-    };
-    let lt = (t - c.start) as f32;
-    let rem = (c.end() - t) as f32;
-    if let Some(tr) = &c.trans_in
-        && tr.duration > 0.0 && lt < tr.duration {
-            apply(tr, ease(lt / tr.duration), true);
-        }
-    if let Some(tr) = &c.trans_out
-        && tr.duration > 0.0 && rem < tr.duration {
-            apply(tr, ease(rem / tr.duration), false);
-        }
-    (dx, dy, sm, om)
-}
-
-fn ease(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
 }
 
 /// Zoom-n-pan view transform for an output `out_w` pixels wide, and the
@@ -361,14 +322,38 @@ pub fn clamp_zoom_centre(p: &Project, z: f32, cx: f32, cy: f32) -> (f32, f32) {
 
 /// Clip-local -> output-device transform.
 pub fn clip_transform(p: &Project, c: &Clip, t: f64, k: f32, size: (f32, f32)) -> (Transform, f32) {
-    let (dx, dy, sm, om) = transition_mods(p, c, t);
+    let fx = transitions::clip_fx(p, c, t, size);
+    clip_transform_fx(c, t, k, size, &fx)
+}
+
+pub fn clip_transform_fx(c: &Clip, t: f64, k: f32, size: (f32, f32), fx: &transitions::Fx) -> (Transform, f32) {
     let x = c.xform_at(t);
-    let s = x.scale * sm * k;
-    let ts = Transform::from_translate((x.cx + dx) * k, (x.cy + dy) * k)
-        .pre_rotate(x.rotation)
+    let s = x.scale * fx.scale * k;
+    let (px, py) = (fx.pivot.0 * size.0, fx.pivot.1 * size.1);
+    let ts = Transform::from_translate((x.cx + fx.dx) * k, (x.cy + fx.dy) * k)
+        .pre_rotate(x.rotation + fx.rot)
         .pre_scale(s, s)
+        .pre_translate(px, py)
+        .pre_scale(fx.sx, fx.sy)
+        .pre_translate(-px, -py)
         .pre_translate(-size.0 / 2.0, -size.1 / 2.0);
-    (ts, (c.opacity * om).clamp(0.0, 1.0))
+    (ts, (c.opacity * fx.opacity).clamp(0.0, 1.0))
+}
+
+fn soft_mask(w: u32, h: u32, from: (f32, f32), to: (f32, f32), size: (f32, f32), ts: Transform) -> Option<tiny_skia::Mask> {
+    let mut pm = Pixmap::new(w, h)?;
+    let paint = Paint {
+        shader: tiny_skia::LinearGradient::new(
+        tiny_skia::Point::from_xy(from.0, from.1),
+        tiny_skia::Point::from_xy(to.0 + 0.01, to.1 + 0.01),
+        vec![tiny_skia::GradientStop::new(0.0, Color::BLACK), tiny_skia::GradientStop::new(1.0, Color::TRANSPARENT)],
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+        )?,
+        ..Default::default()
+    };
+    pm.fill_rect(Rect::from_xywh(0.0, 0.0, size.0.max(1.0), size.1.max(1.0))?, &paint, ts, None);
+    Some(tiny_skia::Mask::from_pixmap(pm.as_ref(), tiny_skia::MaskType::Alpha))
 }
 
 fn paint_rgba(c: [u8; 4]) -> Paint<'static> {
@@ -426,6 +411,87 @@ impl Renderer {
         self.decoders.get_mut(&clip_id)?.frame_at(src_t)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_clip(&mut self, out: &mut Pixmap, p: &Project, clip: &Clip, t: f64, ts: Transform, size: (f32, f32), opacity: f32, k: f32, z: f32, used: &mut Vec<Id>) {
+        match &clip.content {
+            ClipContent::Media { media_id } => {
+                let Some(m) = p.media(*media_id) else { return };
+                let src_t = clip.src_at(t);
+                let ppaint = PixmapPaint {
+                    opacity,
+                    blend_mode: BlendMode::SourceOver,
+                    quality: FilterQuality::Bilinear,
+                };
+                match m.kind {
+                    MediaKind::Audio => {}
+                    MediaKind::Image => {
+                        let cube = self.lut(&clip.look);
+                        let xs = clip.xform_at(t).scale;
+                        let mut mask_buf = self.mask_buf.take();
+                        if let Some(img) = self.image(m) {
+                            draw_media(out, &mut mask_buf, img, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
+                        }
+                        self.mask_buf = mask_buf;
+                    }
+                    MediaKind::Video => {
+                        let ds = (clip.xform_at(t).scale * k * z).min(1.0);
+                        let dw = (((m.width as f32 * ds) as u32).max(2)) & !1;
+                        let dh = (((m.height as f32 * ds) as u32).max(2)) & !1;
+                        used.push(clip.id);
+                        let xs = clip.xform_at(t).scale;
+                        let cube = self.lut(&clip.look);
+                        let mut mask_buf = self.mask_buf.take();
+                        if let Some(fr) = self.video_frame(clip.id, m, src_t, dw, dh, p.fps as f64) {
+                            draw_media(out, &mut mask_buf, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
+                        }
+                        self.mask_buf = mask_buf;
+                        if clip.cursor.highlight
+                            && let Some(log_path) = &m.cursor_log {
+                                let log = self
+                                    .cursor_logs
+                                    .entry(m.id)
+                                    .or_insert_with(|| media::load_cursor_log(log_path));
+                                if let Some((cx, cy)) = media::cursor_at(log, src_t as f32) {
+                                    let mut pt = [tiny_skia::Point::from_xy(cx, cy)];
+                                    ts.map_points(&mut pt);
+                                    let r = clip.cursor.radius * k * z;
+                                    if let Some(c) = PathBuilder::from_circle(pt[0].x, pt[0].y, r) {
+                                        out.fill_path(
+                                            &c,
+                                            &paint_rgba(with_alpha(clip.cursor.color, opacity)),
+                                            FillRule::Winding,
+                                            Transform::identity(),
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                    }
+                }
+            }
+            ClipContent::Text(ann) => {
+                // rasterise at device resolution, then place
+                let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
+                let visible = if ann.typewriter > 0.0 {
+                    let n = ann.text.chars().filter(|c| *c != '\n').count() as f64;
+                    ((t - clip.start) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
+                } else {
+                    usize::MAX
+                };
+                if let Some(pm) = self.text.render(ann, dev_scale, visible) {
+                    let ts2 = ts.pre_scale(size.0 / pm.width() as f32, size.1 / pm.height() as f32);
+                    let pp = PixmapPaint {
+                        opacity,
+                        blend_mode: BlendMode::SourceOver,
+                        quality: FilterQuality::Bilinear,
+                    };
+                    out.draw_pixmap(0, 0, pm.as_ref(), &pp, ts2, None);
+                }
+            }
+            ClipContent::Shape(s) => draw_shape(out, s, ts, opacity, k * z * clip.xform_at(t).scale),
+        }
+    }
+
     pub fn render(&mut self, p: &Project, t: f64, out_w: u32) -> Pixmap {
         let out_w = out_w.max(2);
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
@@ -447,83 +513,54 @@ impl Renderer {
             }
             for clip in track.clips.iter().filter(|c| c.active_at(t) && !c.hide_video) {
                 let size = content_size(p, clip, &mut self.text);
-                let (ts, opacity) = clip_transform(p, clip, t, k, size);
+                let fx = transitions::clip_fx(p, clip, t, size);
+                let (ts, opacity) = clip_transform_fx(clip, t, k, size, &fx);
                 let ts = view.pre_concat(ts);
-                if opacity <= 0.001 {
-                    continue;
+                if opacity > 0.001 {
+                    if fx.needs_layer() {
+                        // draw into a scratch layer, run pixel effects, then
+                        // composite through the reveal mask
+                        let mut layer = match self.scratch.take() {
+                            Some(mut l) if l.width() == out_w && l.height() == out_h => {
+                                l.fill(Color::TRANSPARENT);
+                                l
+                            }
+                            _ => Pixmap::new(out_w, out_h).unwrap_or_else(|| Pixmap::new(2, 2).unwrap()),
+                        };
+                        self.draw_clip(&mut layer, p, clip, t, ts, size, opacity, k, z, &mut used);
+                        transitions::apply_layer(&mut layer, &fx.layer, k * z);
+                        let soft;
+                        let mask: Option<&tiny_skia::Mask> = match &fx.reveal {
+                            Some(transitions::Reveal::Path(path, rule)) => {
+                                if self.mask_buf.as_ref().map(|m| m.width() != out_w || m.height() != out_h).unwrap_or(true) {
+                                    self.mask_buf = tiny_skia::Mask::new(out_w, out_h);
+                                }
+                                self.mask_buf.as_mut().map(|m| {
+                                    m.clear();
+                                    m.fill_path(path, *rule, true, ts);
+                                    &*m
+                                })
+                            }
+                            Some(transitions::Reveal::Soft { from, to }) => {
+                                soft = soft_mask(out_w, out_h, *from, *to, size, ts);
+                                soft.as_ref()
+                            }
+                            None => None,
+                        };
+                        out.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask);
+                        self.scratch = Some(layer);
+                    } else {
+                        self.draw_clip(&mut out, p, clip, t, ts, size, opacity, k, z, &mut used);
+                    }
                 }
-                match &clip.content {
-                    ClipContent::Media { media_id } => {
-                        let Some(m) = p.media(*media_id) else { continue };
-                        let src_t = clip.src_at(t);
-                        let ppaint = PixmapPaint {
-                            opacity,
-                            blend_mode: BlendMode::SourceOver,
-                            quality: FilterQuality::Bilinear,
-                        };
-                        match m.kind {
-                            MediaKind::Audio => {}
-                            MediaKind::Image => {
-                                let cube = self.lut(&clip.look);
-                                let xs = clip.xform_at(t).scale;
-                                if let Some(img) = self.image(m) {
-                                    draw_media(&mut out, img, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
-                                }
-                            }
-                            MediaKind::Video => {
-                                let ds = (clip.xform_at(t).scale * k * z).min(1.0);
-                                let dw = (((m.width as f32 * ds) as u32).max(2)) & !1;
-                                let dh = (((m.height as f32 * ds) as u32).max(2)) & !1;
-                                used.push(clip.id);
-                                let xs = clip.xform_at(t).scale;
-                                let cube = self.lut(&clip.look);
-                                if let Some(fr) = self.video_frame(clip.id, m, src_t, dw, dh, p.fps as f64) {
-                                    draw_media(&mut out, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
-                                }
-                                if clip.cursor.highlight
-                                    && let Some(log_path) = &m.cursor_log {
-                                        let log = self
-                                            .cursor_logs
-                                            .entry(m.id)
-                                            .or_insert_with(|| media::load_cursor_log(log_path));
-                                        if let Some((cx, cy)) = media::cursor_at(log, src_t as f32) {
-                                            let mut pt = [tiny_skia::Point::from_xy(cx, cy)];
-                                            ts.map_points(&mut pt);
-                                            let r = clip.cursor.radius * k * z;
-                                            if let Some(c) = PathBuilder::from_circle(pt[0].x, pt[0].y, r) {
-                                                out.fill_path(
-                                                    &c,
-                                                    &paint_rgba(with_alpha(clip.cursor.color, opacity)),
-                                                    FillRule::Winding,
-                                                    Transform::identity(),
-                                                    None,
-                                                );
-                                            }
-                                        }
-                                    }
-                            }
+                for (c, a, mode) in &fx.overlay {
+                    if *a > 0.001 {
+                        let mut paint = paint_rgba([c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8]);
+                        paint.blend_mode = *mode;
+                        if let Some(r) = Rect::from_xywh(0.0, 0.0, out_w as f32, out_h as f32) {
+                            out.fill_rect(r, &paint, Transform::identity(), None);
                         }
                     }
-                    ClipContent::Text(ann) => {
-                        // rasterise at device resolution, then place
-                        let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
-                        let visible = if ann.typewriter > 0.0 {
-                            let n = ann.text.chars().filter(|c| *c != '\n').count() as f64;
-                            ((t - clip.start) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
-                        } else {
-                            usize::MAX
-                        };
-                        if let Some(pm) = self.text.render(ann, dev_scale, visible) {
-                            let ts2 = ts.pre_scale(size.0 / pm.width() as f32, size.1 / pm.height() as f32);
-                            let pp = PixmapPaint {
-                                opacity,
-                                blend_mode: BlendMode::SourceOver,
-                                quality: FilterQuality::Bilinear,
-                            };
-                            out.draw_pixmap(0, 0, pm.as_ref(), &pp, ts2, None);
-                        }
-                    }
-                    ClipContent::Shape(s) => draw_shape(&mut out, s, ts, opacity, k * z * clip.xform_at(t).scale),
                 }
             }
         }
@@ -536,7 +573,7 @@ impl Renderer {
 /// Draw a media frame with its Look: colour adjustments, colour key,
 /// crop/rounded corners (as a mask), drop shadow and border.
 #[allow(clippy::too_many_arguments)]
-fn draw_media(out: &mut Pixmap, fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>, ts: Transform, size: (f32, f32), ppaint: &PixmapPaint, dev: f32, xscale: f32) {
+fn draw_media(out: &mut Pixmap, mask_buf: &mut Option<tiny_skia::Mask>, fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>, ts: Transform, size: (f32, f32), ppaint: &PixmapPaint, dev: f32, xscale: f32) {
     let (fw, fh) = (fr.width() as f32, fr.height() as f32);
     let ts2 = ts.pre_scale(size.0 / fw, size.1 / fh);
     let processed;
@@ -585,14 +622,19 @@ fn draw_media(out: &mut Pixmap, fr: &Pixmap, look: &Look, cube: Option<&crate::c
             }
     }
     let mask = if look.needs_mask() {
-        tiny_skia::Mask::new(ow, oh).map(|mut m| {
+        // reuse one frame-sized mask instead of allocating per clip per frame
+        if mask_buf.as_ref().map(|m| m.width() != ow || m.height() != oh).unwrap_or(true) {
+            *mask_buf = tiny_skia::Mask::new(ow, oh);
+        }
+        mask_buf.as_mut().map(|m| {
+            m.clear();
             m.fill_path(&path, FillRule::Winding, true, ts);
-            m
+            &*m
         })
     } else {
         None
     };
-    out.draw_pixmap(0, 0, src.as_ref(), ppaint, ts2, mask.as_ref());
+    out.draw_pixmap(0, 0, src.as_ref(), ppaint, ts2, mask);
     if look.vignette > 0.0 {
         let c = tiny_skia::Point::from_xy(x0 + w / 2.0, y0 + h / 2.0);
         let r = (w * w + h * h).sqrt() / 2.0;

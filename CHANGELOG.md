@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+**89 transitions with live previews**
+- Eight groups: fade & dip (fade through black/white, flash, blur dissolve, ghost,
+  light burn), slide & whip (whip pans with motion blur, drop, rise, swap, card swipe,
+  elastic), zoom & spin (zoom in/out, pop, zoom blur, spin, twirl, zoom spin, spiral,
+  roll, bounce, stretch, squeeze, TV switch), 3D & flip (flips, card flip, four cubes,
+  door, swing, fold), wipes (hard and gradient wipes, diagonal, barn doors, clock, fan),
+  shapes (circle grow/close, box, diamond, star, heart, plus, triangle, circle sides,
+  diamond spin), patterns (blinds, checkerboard, stripes, pixel dissolve, hex blocks,
+  diamonds, dots, zipper, mosaic, rain) and stylized (glitch, RGB split, pixelate,
+  pixel storm, snapshot, shake, strobe, static noise, VHS)
+- Transitions panel: search, category filter, preview tiles rendered by CamTux's own
+  compositor (hover to play, click to pick, double-click to apply to both ends)
+- Works on video, images, text and shapes; the preview and the export use the same code
+- Older projects open unchanged
+
+**Fixes from re-review #2 (#1)**
+- L1: stray autosave lock files are cleaned up; each session removes its own files on exit
+- L2: long volume envelopes become a balanced expression tree (~30x faster to evaluate)
+- L3: the orphan autosave stays locked while the recover prompt is open
+- L4: the autosave test uses its own directory (`CAMTUX_STATE_DIR`)
+- L5: opening a project lists anything it had to repair (overlaps moved, missing media dropped)
+- L6: clippy is clean (all targets)
+- Older items: one reused mask buffer instead of a full-frame allocation per masked clip,
+  imports run on two worker threads instead of one thread each, and "Export frame as PNG"
+  renders in the background
+- Whisper model download is pinned to a fixed revision and checked with SHA-256
+
 ## 0.3.0 — 2026-12-18
 
 **New look ("Midnight" theme)**

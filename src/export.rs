@@ -181,22 +181,45 @@ pub fn simplify_envelope(pts: &[(f64, f32)]) -> Vec<(f64, f32)> {
 }
 
 /// Piecewise-linear ffmpeg expression for envelope points over variable `x`.
-/// Written as a flat sum of segment terms (not nested `if`s), because the
-/// expression parser limits nesting depth.
+/// Built as a balanced tree of `if(lt(x, t), left, right)`, so ffmpeg only
+/// evaluates about log2(points) comparisons per audio frame (a flat sum
+/// costs one term per point, a linear `if` chain hits the parser's nesting
+/// limit).
 pub fn envelope_expr(pts: &[(f64, f32)], x: &str) -> String {
     let pts = simplify_envelope(pts);
     let n = pts.len();
     if n == 0 {
         return "1".into();
     }
-    let mut terms = vec![format!("lt({x},{:.4})*{:.4}", pts[0].0, pts[0].1)];
-    for w in pts.windows(2) {
-        let ((t0, g0), (t1, g1)) = (w[0], w[1]);
-        let span = (t1 - t0).max(1e-6);
-        terms.push(format!("gte({x},{t0:.4})*lt({x},{t1:.4})*({g0:.4}+({:.4})*({x}-{t0:.4})/{span:.4})", g1 - g0));
+    // segment i: -1 = before the first point, n-1 = after the last,
+    // otherwise the ramp from point i to point i+1
+    let seg = |i: isize| -> String {
+        if i < 0 {
+            format!("{:.4}", pts[0].1)
+        } else if i as usize >= n - 1 {
+            format!("{:.4}", pts[n - 1].1)
+        } else {
+            let ((t0, g0), (t1, g1)) = (pts[i as usize], pts[i as usize + 1]);
+            format!("({g0:.4}+({:.4})*({x}-{t0:.4})/{:.6})", g1 - g0, (t1 - t0).max(1e-6))
+        }
+    };
+    fn build(lo: isize, hi: isize, pts: &[(f64, f32)], x: &str, seg: &dyn Fn(isize) -> String, out: &mut String) {
+        if lo == hi {
+            out.push_str(&seg(lo));
+            return;
+        }
+        let mid = lo + (hi - lo) / 2;
+        // boundary between segment `mid` and `mid + 1` is point mid+1
+        let t = pts[(mid + 1) as usize].0;
+        out.push_str(&format!("if(lt({x},{t:.4}),"));
+        build(lo, mid, pts, x, seg, out);
+        out.push(',');
+        build(mid + 1, hi, pts, x, seg, out);
+        out.push(')');
     }
-    terms.push(format!("gte({x},{:.4})*{:.4}", pts[n - 1].0, pts[n - 1].1));
-    terms.join("+")
+    let mut out = String::with_capacity(n * 64);
+    build(-1, n as isize - 1, &pts, x, &seg, &mut out);
+    out
 }
 
 /// Arguments that pass a filter graph to ffmpeg. Long graphs go through a
@@ -642,15 +665,13 @@ mod tests {
         })
         .clone()
     }
-    use crate::model::*;
+    
 
     /// End-to-end: needs ffmpeg and the media in $CAMTUX_TESTMEDIA.
     #[test]
     fn export_everything() {
         let Some(dir) = test_media() else { return };
-        let mut p = Project::default();
-        p.width = 1280;
-        p.height = 720;
+        let mut p = Project { width: 1280, height: 720, ..Default::default() };
         let mut ids = vec![];
         for f in ["clip.mp4", "song.mp3", "logo.png"] {
             let id = p.new_id();
@@ -763,9 +784,7 @@ mod tests {
     #[test]
     fn video_looks() {
         let Some(dir) = test_media() else { return };
-        let mut p = Project::default();
-        p.width = 1280;
-        p.height = 720;
+        let mut p = Project { width: 1280, height: 720, ..Default::default() };
         let id = p.new_id();
         p.media.push(crate::media::probe(&dir.join("clip.mp4"), id).unwrap());
         // background clip: warm, vignette, lift/gain
@@ -804,9 +823,7 @@ mod tests {
         let mut txt = String::from("LUT_3D_SIZE 2\n");
         for bb in 0..2 { for g in 0..2 { for rr in 0..2 { txt.push_str(&format!("{} {} {}\n", 1 - rr, 1 - g, 1 - bb)); } } }
         std::fs::write(&lut, txt).unwrap();
-        let mut q = Project::default();
-        q.width = 720;
-        q.height = 1280;
+        let mut q = Project { width: 720, height: 1280, ..Default::default() };
         let id = q.new_id();
         q.media.push(crate::media::probe(&dir.join("clip.mp4"), id).unwrap());
         let mut c = q.make_clip(ClipContent::Media { media_id: id }, 0.0, 6.0);
@@ -856,5 +873,29 @@ mod tests {
         assert!(s.len() <= MAX_ENVELOPE_POINTS);
         assert_eq!(s.first(), noisy.first());
         assert_eq!(s.last(), noisy.last());
+    }
+
+    #[test]
+    fn envelope_tree_matches_model() {
+        if !crate::media::tool_available("ffmpeg") {
+            return;
+        }
+        let mut c = Project::default().make_clip(ClipContent::Text(TextAnn::default()), 0.0, 10.0);
+        c.envelope = (0..500).map(|i| (i as f64 * 0.017, ((i * 37) % 21) as f32 / 10.0)).collect();
+        c.sort_envelope();
+        let expr = envelope_expr(&c.envelope, "t");
+        // feed a constant 1.0 signal through the envelope and read it back
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "aevalsrc=1:s=8000:d=10:n=1"])
+            .args(["-af", &format!("volume='{expr}':eval=frame"), "-f", "f32le", "-ac", "1", "-"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let samples: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        for i in (0..samples.len()).step_by(97) {
+            let t = i as f64 / 8000.0;
+            let want = c.env_gain(t);
+            assert!((samples[i] - want).abs() < 0.01, "t={t}: ffmpeg {} vs model {want}", samples[i]);
+        }
     }
 }

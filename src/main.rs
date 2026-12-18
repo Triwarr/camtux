@@ -13,6 +13,7 @@ mod record;
 mod render;
 mod theme;
 mod timeline;
+mod transitions;
 
 use std::path::PathBuf;
 

@@ -58,38 +58,147 @@ impl Default for Xform {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TransitionKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TransitionCat {
     Fade,
-    SlideLeft,
-    SlideRight,
-    SlideUp,
-    SlideDown,
+    Slide,
     Zoom,
-    Pop,
+    Flip,
+    Wipe,
+    Shape,
+    Pattern,
+    Stylized,
 }
 
-impl TransitionKind {
-    pub const ALL: [TransitionKind; 7] = [
-        TransitionKind::Fade,
-        TransitionKind::SlideLeft,
-        TransitionKind::SlideRight,
-        TransitionKind::SlideUp,
-        TransitionKind::SlideDown,
-        TransitionKind::Zoom,
-        TransitionKind::Pop,
+impl TransitionCat {
+    pub const ALL: [TransitionCat; 8] = [
+        TransitionCat::Fade,
+        TransitionCat::Slide,
+        TransitionCat::Zoom,
+        TransitionCat::Flip,
+        TransitionCat::Wipe,
+        TransitionCat::Shape,
+        TransitionCat::Pattern,
+        TransitionCat::Stylized,
     ];
     pub fn label(self) -> &'static str {
         match self {
-            TransitionKind::Fade => "Fade",
-            TransitionKind::SlideLeft => "Slide left",
-            TransitionKind::SlideRight => "Slide right",
-            TransitionKind::SlideUp => "Slide up",
-            TransitionKind::SlideDown => "Slide down",
-            TransitionKind::Zoom => "Zoom",
-            TransitionKind::Pop => "Pop",
+            TransitionCat::Fade => "Fade & dip",
+            TransitionCat::Slide => "Slide & whip",
+            TransitionCat::Zoom => "Zoom & spin",
+            TransitionCat::Flip => "3D & flip",
+            TransitionCat::Wipe => "Wipes",
+            TransitionCat::Shape => "Shapes",
+            TransitionCat::Pattern => "Patterns",
+            TransitionCat::Stylized => "Stylized",
         }
     }
+}
+
+macro_rules! transitions {
+    ($($v:ident => $label:expr, $cat:ident;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum TransitionKind { $($v),* }
+        impl TransitionKind {
+            pub const ALL: &'static [TransitionKind] = &[$(TransitionKind::$v),*];
+            pub fn label(self) -> &'static str {
+                match self { $(TransitionKind::$v => $label),* }
+            }
+            pub fn category(self) -> TransitionCat {
+                match self { $(TransitionKind::$v => TransitionCat::$cat),* }
+            }
+        }
+    };
+}
+
+transitions! {
+    Fade => "Fade", Fade;
+    FadeBlack => "Fade through black", Fade;
+    FadeWhite => "Fade through white", Fade;
+    Flash => "Flash", Fade;
+    BlurFade => "Blur dissolve", Fade;
+    Ghost => "Ghost", Fade;
+    Burn => "Light burn", Fade;
+    SlideLeft => "Slide left", Slide;
+    SlideRight => "Slide right", Slide;
+    SlideUp => "Slide up", Slide;
+    SlideDown => "Slide down", Slide;
+    WhipLeft => "Whip pan left", Slide;
+    WhipRight => "Whip pan right", Slide;
+    WhipUp => "Whip pan up", Slide;
+    WhipDown => "Whip pan down", Slide;
+    Drop => "Drop in", Slide;
+    Rise => "Rise up", Slide;
+    Swap => "Swap", Slide;
+    CardSwipe => "Card swipe", Slide;
+    Elastic => "Elastic slide", Slide;
+    Zoom => "Zoom in", Zoom;
+    ZoomOut => "Zoom out", Zoom;
+    Pop => "Pop", Zoom;
+    ZoomBlur => "Zoom blur", Zoom;
+    Spin => "Spin", Zoom;
+    Twirl => "Twirl", Zoom;
+    ZoomSpin => "Zoom spin", Zoom;
+    Spiral => "Spiral", Zoom;
+    Roll => "Roll in", Zoom;
+    Bounce => "Bounce", Zoom;
+    Stretch => "Stretch", Zoom;
+    Squeeze => "Squeeze", Zoom;
+    Tv => "TV switch", Zoom;
+    FlipH => "Flip horizontal", Flip;
+    FlipV => "Flip vertical", Flip;
+    CardFlip => "Card flip", Flip;
+    CubeLeft => "Cube left", Flip;
+    CubeRight => "Cube right", Flip;
+    CubeUp => "Cube up", Flip;
+    CubeDown => "Cube down", Flip;
+    Door => "Door", Flip;
+    Swing => "Swing", Flip;
+    Fold => "Fold up", Flip;
+    WipeRight => "Wipe right", Wipe;
+    WipeLeft => "Wipe left", Wipe;
+    WipeDown => "Wipe down", Wipe;
+    WipeUp => "Wipe up", Wipe;
+    WipeDiagonal => "Diagonal wipe", Wipe;
+    WipeDiagonal2 => "Diagonal wipe (reverse)", Wipe;
+    SoftWipeRight => "Gradient wipe right", Wipe;
+    SoftWipeLeft => "Gradient wipe left", Wipe;
+    SoftWipeDown => "Gradient wipe down", Wipe;
+    SoftWipeUp => "Gradient wipe up", Wipe;
+    BarnH => "Barn doors", Wipe;
+    BarnV => "Barn doors (horizontal)", Wipe;
+    Clock => "Clock wipe", Wipe;
+    Fan => "Fan", Wipe;
+    CircleIris => "Circle grow", Shape;
+    CircleClose => "Circle close", Shape;
+    BoxIris => "Box", Shape;
+    DiamondIris => "Diamond", Shape;
+    StarIris => "Star", Shape;
+    HeartIris => "Heart", Shape;
+    CrossIris => "Plus", Shape;
+    TriangleIris => "Triangle", Shape;
+    CircleSides => "Circle sides", Shape;
+    DiamondSpin => "Diamond spin", Shape;
+    BlindsH => "Blinds", Pattern;
+    BlindsV => "Blinds (vertical)", Pattern;
+    Checker => "Checkerboard", Pattern;
+    Stripes => "Diagonal stripes", Pattern;
+    Dissolve => "Pixel dissolve", Pattern;
+    HexBlocks => "Hex blocks", Pattern;
+    Diamonds => "Diamonds", Pattern;
+    Dots => "Dots", Pattern;
+    Zipper => "Zipper", Pattern;
+    Mosaic => "Mosaic", Pattern;
+    Rain => "Rain", Pattern;
+    Glitch => "Glitch", Stylized;
+    RgbSplit => "RGB split", Stylized;
+    Pixelate => "Pixelate", Stylized;
+    PixelStorm => "Pixel storm", Stylized;
+    Snapshot => "Snapshot", Stylized;
+    Shake => "Shake", Stylized;
+    Strobe => "Strobe", Stylized;
+    Static => "Static noise", Stylized;
+    Vhs => "VHS", Stylized;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -842,6 +951,12 @@ impl Project {
     }
 
     pub fn load(path: &std::path::Path) -> anyhow::Result<Project> {
+        Self::load_with_notes(path).map(|(p, _)| p)
+    }
+
+    /// Load and validate, returning human-readable notes about anything
+    /// that had to be repaired.
+    pub fn load_with_notes(path: &std::path::Path) -> anyhow::Result<(Project, Vec<String>)> {
         let meta = std::fs::metadata(path)?;
         if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
             anyhow::bail!("not a CamTux project file");
@@ -851,8 +966,8 @@ impl Project {
         if p.version > 1 {
             anyhow::bail!("this project was made by a newer CamTux (format {})", p.version);
         }
-        p.validate();
-        Ok(p)
+        let notes = p.validate();
+        Ok((p, notes))
     }
 
     /// Shortest allowed clip: one frame.
@@ -863,7 +978,8 @@ impl Project {
     /// Make a loaded (possibly hand-edited or hostile) project safe to use:
     /// clamp every number into range, drop unsafe media paths, give every
     /// object a unique id and remove overlapping clips from their track.
-    pub fn validate(&mut self) {
+    pub fn validate(&mut self) -> Vec<String> {
+        let mut notes = vec![];
         fn fin(v: f64, lo: f64, hi: f64, d: f64) -> f64 {
             if v.is_finite() { v.clamp(lo, hi) } else { d }
         }
@@ -917,9 +1033,15 @@ impl Project {
         }
         let media_info: std::collections::HashMap<Id, (MediaKind, f64)> = self.media.iter().map(|m| (m.id, (m.kind, m.duration))).collect();
         let min_len = self.min_len();
+        let mut dangling = 0;
         for t in &mut self.tracks {
             // clips pointing at media that isn't in the project are dropped
+            let before = t.clips.len();
             t.clips.retain(|c| c.media_id().map(|id| media_info.contains_key(&id)).unwrap_or(true));
+            dangling += before - t.clips.len();
+        }
+        if dangling > 0 {
+            notes.push(format!("{dangling} clip(s) referred to media that isn't in the project and were removed."));
         }
         let mut clip_ids = std::collections::HashSet::new();
         let mut stray: Vec<Clip> = vec![];
@@ -1027,6 +1149,9 @@ impl Project {
             self.add_track();
         }
         // overlapping clips move to a free track instead of being lost
+        if !stray.is_empty() {
+            notes.push(format!("{} overlapping clip(s) were moved to another track.", stray.len()));
+        }
         for c in stray {
             let n = self.tracks.len();
             self.place_clip(c, n);
@@ -1041,6 +1166,7 @@ impl Project {
         for m in &mut self.markers {
             m.time = fin(m.time, 0.0, 1e7, 0.0);
         }
+        notes
     }
 
     /// Clamp a clip's start/duration so it doesn't overlap its neighbours
@@ -1173,7 +1299,8 @@ mod tests {
         let mut dup = p.clip(id).unwrap().clone();
         dup.start = 1.0;
         p.tracks[0].clips.push(dup);
-        p.validate();
+        let notes = p.validate();
+        assert!(notes.iter().any(|n| n.contains("overlapping")), "{notes:?}");
         assert!(p.width >= 16 && p.fps >= 1 && p.next_id < u64::MAX / 2);
         assert!(!crate::media::is_safe_media_path(&p.media[0].path), "URL media must never be considered readable");
         assert!(p.clip(id).unwrap().speed >= 0.1);

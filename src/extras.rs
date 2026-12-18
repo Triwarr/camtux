@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 
-pub const WHISPER_MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
-/// SHA-1 of ggml-base.bin as published in whisper.cpp's model table; the
-/// download is only accepted if it matches.
-pub const WHISPER_MODEL_SHA1: &str = "465707469ff3a37a2b9b8d8f89f2f99de7299dac";
+/// Pinned to a fixed revision so an upstream update can't change the file.
+pub const WHISPER_MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin";
+/// SHA-256 of that file (Hugging Face LFS object id); the download is only
+/// accepted if it matches.
+pub const WHISPER_MODEL_SHA256: &str = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
 
 /// Run a background job, turning a panic into an error result.
 fn guarded<T: Send + 'static>(tx: std::sync::mpsc::Sender<Result<T, String>>, f: impl FnOnce() -> Result<T, String> + Send + 'static) {
@@ -24,16 +26,22 @@ fn guarded<T: Send + 'static>(tx: std::sync::mpsc::Sender<Result<T, String>>, f:
     });
 }
 
+/// Time ranges (start, end) from a background job.
+pub type RangesResult = Result<Vec<(f64, f64)>, String>;
+/// Timed caption lines from a background job.
+pub type CaptionsResult = Result<Vec<(f64, f64, String)>, String>;
+
 #[derive(Default)]
 pub struct Jobs {
-    pub captions: Option<(u64, Receiver<Result<Vec<(f64, f64, String)>, String>>)>,
-    pub duck: Option<(Id, u64, Receiver<Result<Vec<(f64, f64)>, String>>)>,
+    pub captions: Option<(u64, Receiver<CaptionsResult>)>,
+    pub duck: Option<(Id, u64, Receiver<RangesResult>)>,
     pub model_dl: Option<Receiver<Result<PathBuf, String>>>,
+    pub png: Option<Receiver<Result<PathBuf, String>>>,
 }
 
 impl Jobs {
     pub fn busy(&self) -> bool {
-        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some()
+        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some() || self.png.is_some()
     }
 }
 
@@ -315,8 +323,8 @@ impl App {
             let r = Command::new("curl").args(["-L", "--fail", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
             let r = match r {
                 Ok(s) if s.success() => {
-                    let sum = Command::new("sha1sum").arg(&tmp).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string());
-                    if sum.as_deref() == Some(WHISPER_MODEL_SHA1) {
+                    let sum = Command::new("sha256sum").arg(&tmp).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string());
+                    if sum.as_deref() == Some(WHISPER_MODEL_SHA256) {
                         std::fs::rename(&tmp, &path).map(|_| path.clone()).map_err(|e| e.to_string())
                     } else {
                         Err("the downloaded model doesn't match the expected checksum, so it was discarded.\nYou can download a whisper.cpp model yourself and point CAMTUX_WHISPER_MODEL at it.".to_string())
@@ -395,11 +403,15 @@ impl App {
         else {
             return;
         };
-        let mut r = Renderer::new(false);
-        match r.render(&self.project, self.playhead, self.project.width).save_png(&path) {
-            Ok(()) => self.status = format!("Saved {}", path.display()),
-            Err(e) => self.error = Some(format!("Could not save: {e}")),
-        }
+        // render at full size in the background (it can take a moment)
+        let (p, t) = (self.project.clone(), self.playhead);
+        let (tx, rx) = channel();
+        guarded(tx, move || {
+            let mut r = Renderer::new(false);
+            r.render(&p, t, p.width).save_png(&path).map(|_| path.clone()).map_err(|e| format!("Could not save: {e}"))
+        });
+        self.jobs.png = Some(rx);
+        self.status = "Saving frame…".into();
     }
 
     /// Hold the current frame of the selected video clip for `secs` seconds.
@@ -524,6 +536,15 @@ impl App {
                     Err(e) => self.error = Some(format!("Ducking failed:\n{e}")),
                 }
             }
+        if let Some(rx) = &self.jobs.png
+            && let Ok(r) = rx.try_recv()
+        {
+            self.jobs.png = None;
+            match r {
+                Ok(p) => self.status = format!("Saved {}", p.display()),
+                Err(e) => self.error = Some(e),
+            }
+        }
         if let Some(rx) = &self.jobs.model_dl
             && let Ok(r) = rx.try_recv() {
                 self.jobs.model_dl = None;
@@ -539,7 +560,11 @@ impl App {
     /// Recovery data lives in the data dir (cache cleaners don't touch it),
     /// one file per running instance.
     pub fn autosave_dir() -> PathBuf {
-        let d = dirs::state_dir().or_else(dirs::data_dir).unwrap_or_else(std::env::temp_dir).join("camtux").join("autosave");
+        let base = std::env::var_os("CAMTUX_STATE_DIR")
+            .map(PathBuf::from)
+            .or_else(|| dirs::state_dir().or_else(dirs::data_dir).map(|d| d.join("camtux")))
+            .unwrap_or_else(|| std::env::temp_dir().join("camtux"));
+        let d = base.join("autosave");
         let _ = std::fs::create_dir_all(&d);
         d
     }
@@ -568,28 +593,47 @@ impl App {
         });
     }
 
-    /// An autosave whose session lock nobody holds (its instance is gone).
-    pub fn find_orphan_autosave() -> Option<PathBuf> {
+    /// The newest autosave whose session lock nobody holds (its instance is
+    /// gone), together with that lock, which the caller keeps until the user
+    /// chooses Recover or Discard, so two instances can't both claim it.
+    /// Lock files left over from clean sessions are tidied up on the way.
+    pub fn find_orphan_autosave() -> Option<(PathBuf, std::fs::File)> {
+        use std::os::fd::AsRawFd;
         let mine = Self::autosave_path();
         let rd = std::fs::read_dir(Self::autosave_dir()).ok()?;
-        let mut found: Vec<(std::time::SystemTime, PathBuf)> = vec![];
+        let try_lock = |f: &std::fs::File| unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        let open = |p: &std::path::Path| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p);
+        let mut found: Vec<(std::time::SystemTime, PathBuf, std::fs::File)> = vec![];
         for e in rd.flatten() {
             let p = e.path();
             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if !(name.starts_with("autosave-") && name.ends_with(".camtux")) || p == mine {
+            if !name.starts_with("autosave-") || p.with_extension("camtux") == mine {
                 continue;
             }
-            let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p.with_extension("lock")) else { continue };
-            use std::os::fd::AsRawFd;
-            // SAFETY: plain flock on a file descriptor we own.
-            let free = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-            if free {
-                unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
-                found.push((e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p));
+            if name.ends_with(".lock") {
+                // stray lock of a session that ended without an autosave
+                if !p.with_extension("camtux").exists()
+                    && let Ok(l) = std::fs::OpenOptions::new().write(true).open(&p)
+                        && try_lock(&l) {
+                            let _ = std::fs::remove_file(&p);
+                        }
+                continue;
+            }
+            if !name.ends_with(".camtux") {
+                continue;
+            }
+            let Ok(lock) = open(&p.with_extension("lock")) else { continue };
+            if try_lock(&lock) {
+                found.push((e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p, lock));
             }
         }
-        found.sort();
-        found.pop().map(|f| f.1)
+        found.sort_by_key(|a| a.0);
+        found.pop().map(|f| (f.1, f.2))
+    }
+
+    /// End of a clean session: remove our autosave and our lock file.
+    pub fn end_session() {
+        Self::remove_autosave_files(&Self::autosave_path());
     }
 
     /// Remove an autosave and its sidecar files.
@@ -658,21 +702,29 @@ mod tests {
 
     #[test]
     fn autosave_orphans_use_locks_not_pids() {
+        // never touch the real recovery folder
+        let tmp = std::env::temp_dir().join(format!("camtux-state-test-{}", std::process::id()));
+        // SAFETY: only this test reads CAMTUX_STATE_DIR.
+        unsafe { std::env::set_var("CAMTUX_STATE_DIR", &tmp) };
         let dir = App::autosave_dir();
+        assert!(dir.starts_with(&tmp));
+        // a stray lock without an autosave is cleaned up
+        let stray = dir.join("autosave-1-2.lock");
+        std::fs::write(&stray, "").unwrap();
         // a file from a dead session (nobody holds its lock) is an orphan,
         // even if its name carries *our* PID (PID reuse)
         let dead = dir.join(format!("autosave-{}-1.camtux", std::process::id()));
         std::fs::write(&dead, "{}").unwrap();
-        assert_eq!(App::find_orphan_autosave().as_deref(), Some(dead.as_path()));
-        // while someone holds the lock it is alive
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dead.with_extension("lock")).unwrap();
-        use std::os::fd::AsRawFd;
-        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
-        // flock locks belong to the open file description: a second open in
-        // this process must see it as taken
-        assert!(App::find_orphan_autosave().as_deref() != Some(dead.as_path()));
-        drop(lock);
+        let (found, held) = App::find_orphan_autosave().expect("orphan");
+        assert_eq!(found, dead);
+        assert!(!stray.exists(), "stray lock should be removed");
+        // while the finder holds the orphan's lock nobody else can claim it
+        // (flock locks belong to the open file description)
+        assert!(App::find_orphan_autosave().is_none());
+        drop(held);
+        assert!(App::find_orphan_autosave().is_some());
         App::remove_autosave_files(&dead);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

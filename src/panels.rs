@@ -199,50 +199,175 @@ impl App {
         }
     }
 
-    fn transitions_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Pick a transition, then apply it to the selected clip.").weak());
-        ui.add_space(4.0);
-        for k in TransitionKind::ALL {
-            ui.radio_value(&mut self.trans_kind, k, k.label());
+    /// Render one preview frame of `kind` at preview time `t`.
+    fn trans_frame(&mut self, kind: TransitionKind, t: f64) -> Option<egui::ColorImage> {
+        if self.trans_prev.is_none() {
+            let cards = crate::transitions::ensure_preview_cards()?;
+            self.trans_prev = Some((crate::render::Renderer::new(false), cards));
         }
+        let (r, cards) = self.trans_prev.as_mut()?;
+        let p = crate::transitions::demo_project(kind, cards);
+        let pm = r.render(&p, t, 224);
+        Some(egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data()))
+    }
+
+    fn transition_tile(&mut self, ui: &mut egui::Ui, k: TransitionKind, budget: &mut u32) {
+        use crate::transitions::{PREVIEW_DUR, PREVIEW_LEAD, PREVIEW_LOOP};
+        // two (or more) tiles per row, whatever the panel width
+        let avail = ui.available_width().max(120.0);
+        let cols = ((avail + 6.0) / 136.0).floor().max(2.0);
+        let tw = ((avail - 6.0 * (cols - 1.0)) / cols - 0.5).clamp(60.0, 160.0);
+        let tile = vec2(tw, tw * 9.0 / 16.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(tile.x, tile.y + 17.0), Sense::click());
+        let img_rect = egui::Rect::from_min_size(rect.min, tile);
+        let painter = ui.painter_at(rect);
+        let now = ui.input(|i| i.time);
+        let mut tex = None;
+        if resp.hovered() {
+            // loop the transition while the pointer is on the tile
+            let start = match &self.trans_anim {
+                Some((ak, st, _)) if *ak == k => *st,
+                _ => now,
+            };
+            let lt = (now - start) % PREVIEW_LOOP;
+            if let Some(img) = self.trans_frame(k, lt) {
+                match &mut self.trans_anim {
+                    Some((ak, _, t)) if *ak == k => t.set(img, egui::TextureOptions::LINEAR),
+                    _ => self.trans_anim = Some((k, start, ui.ctx().load_texture("trans-anim", img, egui::TextureOptions::LINEAR))),
+                }
+            }
+            tex = self.trans_anim.as_ref().map(|a| a.2.id());
+            ui.ctx().request_repaint();
+        } else if let Some(t) = self.trans_thumbs.get(&k) {
+            tex = Some(t.id());
+        } else if *budget > 0 {
+            *budget -= 1;
+            if let Some(img) = self.trans_frame(k, PREVIEW_LEAD + PREVIEW_DUR as f64 * 0.5) {
+                let t = ui.ctx().load_texture(format!("trans-{k:?}"), img, egui::TextureOptions::LINEAR);
+                tex = Some(t.id());
+                self.trans_thumbs.insert(k, t);
+            }
+        } else {
+            ui.ctx().request_repaint();
+        }
+        match tex {
+            Some(id) => {
+                painter.image(id, img_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                painter.rect_filled(img_rect, 4.0, crate::theme::BG2);
+            }
+        }
+        let sel = self.trans_kind == k;
+        let stroke = if sel {
+            egui::Stroke::new(2.0, ACCENT)
+        } else if resp.hovered() {
+            egui::Stroke::new(1.0, crate::theme::TEXT)
+        } else {
+            egui::Stroke::new(1.0, crate::theme::LINE)
+        };
+        painter.rect_stroke(img_rect, 4.0, stroke, egui::StrokeKind::Inside);
+        painter.text(
+            egui::pos2(rect.center().x, img_rect.bottom() + 2.0),
+            egui::Align2::CENTER_TOP,
+            k.label(),
+            egui::FontId::proportional(11.0),
+            if sel { ACCENT } else { crate::theme::MUTED },
+        );
+        if resp.clicked() {
+            self.trans_kind = k;
+        }
+        if resp.double_clicked() {
+            self.trans_kind = k;
+            self.apply_transition(true, true);
+        }
+        resp.on_hover_text(format!("{} — click to pick, double-click to add to both ends of the selected clip", k.label()));
+    }
+
+    fn apply_transition(&mut self, inn: bool, out: bool) {
+        let (kind, dur) = (self.trans_kind, self.trans_dur);
+        if let Some(c) = self.selected.and_then(|id| self.project.clip_mut(id)) {
+            let tr = Transition { kind, duration: dur.min(c.duration as f32 / 2.0) };
+            if inn {
+                c.trans_in = Some(tr);
+            }
+            if out {
+                c.trans_out = Some(tr);
+            }
+        }
+    }
+
+    fn transitions_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Hover a tile to preview it. Click to pick, double-click to add it to the selected clip.").weak().small());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("🔍");
+            ui.add(egui::TextEdit::singleline(&mut self.trans_search).hint_text("Search transitions").desired_width(ui.available_width()));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            if ui.selectable_label(self.trans_cat.is_none(), "All").clicked() {
+                self.trans_cat = None;
+            }
+            for c in TransitionCat::ALL {
+                if ui.selectable_label(self.trans_cat == Some(c), c.label()).clicked() {
+                    self.trans_cat = Some(c);
+                }
+            }
+        });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Duration");
             ui.add(egui::Slider::new(&mut self.trans_dur, 0.1..=3.0).suffix(" s"));
         });
-        let kind = self.trans_kind;
-        let dur = self.trans_dur;
         let sel = self.selected;
         ui.add_enabled_ui(sel.is_some(), |ui| {
-            ui.horizontal(|ui| {
-                let mut set = |inn: bool, out: bool| {
-                    if let Some(c) = sel.and_then(|id| self.project.clip_mut(id)) {
-                        let tr = Transition { kind, duration: dur.min(c.duration as f32 / 2.0) };
-                        if inn {
-                            c.trans_in = Some(tr);
-                        }
-                        if out {
-                            c.trans_out = Some(tr);
-                        }
-                    }
-                };
+            ui.label(RichText::new(self.trans_kind.label()).color(ACCENT).strong());
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Apply in").clicked() {
-                    set(true, false);
+                    self.apply_transition(true, false);
                 }
                 if ui.button("Apply out").clicked() {
-                    set(false, true);
+                    self.apply_transition(false, true);
                 }
                 if ui.button("Both").clicked() {
-                    set(true, true);
+                    self.apply_transition(true, true);
                 }
-            });
-            if ui.button("Remove transitions").clicked()
-                && let Some(c) = sel.and_then(|id| self.project.clip_mut(id)) {
+                if ui.button("Remove").clicked()
+                    && let Some(c) = sel.and_then(|id| self.project.clip_mut(id))
+                {
                     c.trans_in = None;
                     c.trans_out = None;
                 }
+            });
         });
         if sel.is_none() {
-            ui.label(RichText::new("Select a clip on the timeline first.").weak().small());
+            ui.label(RichText::new("Select a clip on the timeline to apply one.").weak().small());
+        }
+        ui.add_space(6.0);
+        let q = self.trans_search.trim().to_lowercase();
+        let mut budget = 8;
+        for cat in TransitionCat::ALL {
+            if self.trans_cat.is_some_and(|c| c != cat) {
+                continue;
+            }
+            let list: Vec<TransitionKind> = TransitionKind::ALL
+                .iter()
+                .copied()
+                .filter(|k| k.category() == cat && (q.is_empty() || k.label().to_lowercase().contains(&q)))
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            section(ui, cat.label());
+            let avail = ui.available_width();
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(avail);
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for k in list {
+                    self.transition_tile(ui, k, &mut budget);
+                }
+            });
         }
     }
 
@@ -604,7 +729,11 @@ impl App {
                 ui.label(RichText::new(format!("Animated — editing the {which} position (move the playhead to the other half of the clip to edit the other end)")).small().color(ACCENT));
             }
             let opacity = &mut c.opacity;
-            let x = if c.end_xform.is_some() && tnow >= c.start + c.duration / 2.0 { c.end_xform.as_mut().unwrap() } else { &mut c.xform };
+            let second_half = tnow >= c.start + c.duration / 2.0;
+            let x = match c.end_xform.as_mut() {
+                Some(e) if second_half => e,
+                _ => &mut c.xform,
+            };
             egui::Grid::new("xf").num_columns(2).show(ui, |ui| {
                 drag_f32(ui, "X", &mut x.cx, 1.0, -10000.0..=20000.0, " px");
                 drag_f32(ui, "Y", &mut x.cy, 1.0, -10000.0..=20000.0, " px");
@@ -874,9 +1003,12 @@ impl App {
                     if ui.selectable_label(slot.is_none(), "None").clicked() {
                         *slot = None;
                     }
-                    for k in TransitionKind::ALL {
-                        if ui.selectable_label(slot.map(|t| t.kind) == Some(k), k.label()).clicked() {
-                            *slot = Some(Transition { kind: k, duration: slot.map(|t| t.duration).unwrap_or(0.6) });
+                    for cat in TransitionCat::ALL {
+                        ui.label(RichText::new(cat.label()).weak().small());
+                        for &k in TransitionKind::ALL.iter().filter(|k| k.category() == cat) {
+                            if ui.selectable_label(slot.map(|t| t.kind) == Some(k), k.label()).clicked() {
+                                *slot = Some(Transition { kind: k, duration: slot.map(|t| t.duration).unwrap_or(0.6) });
+                            }
                         }
                     }
                 });

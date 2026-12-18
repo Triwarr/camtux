@@ -109,8 +109,8 @@ pub fn scopes(rgba: &[u8], w: usize, h: usize, cols: usize) -> Scopes {
         let y = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) as usize;
         let col = x * cols / w;
         s.waveform[(255 - y.min(255)) * cols + col] += 1;
-        for c in 0..3 {
-            s.hist[c][p[c] as usize] += 1;
+        for (h, v) in s.hist.iter_mut().zip(p) {
+            h[*v as usize] += 1;
         }
         i += step;
     }

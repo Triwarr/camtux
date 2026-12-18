@@ -181,11 +181,10 @@ fn watch_first_sample(child: &mut Child) -> FirstSample {
                     continue;
                 }
                 let Some(est) = Instant::now().checked_sub(Duration::from_micros(us)) else { continue };
-                if let Ok(mut g) = f.lock() {
-                    if g.map(|old| est < old).unwrap_or(true) {
+                if let Ok(mut g) = f.lock()
+                    && g.map(|old| est < old).unwrap_or(true) {
                         *g = Some(est);
                     }
-                }
             }
         });
     }
@@ -234,7 +233,11 @@ fn token_path() -> PathBuf {
 
 /// Ask the portal for a screencast. Returns (pipewire fd, node id, size) and
 /// a sender that ends the portal session when the recording stops.
-fn open_portal() -> Result<(OwnedFd, u32, Option<(i32, i32)>, Sender<()>)> {
+/// Screencast stream fd, PipeWire node, optional stream size and a sender
+/// that closes the portal session when dropped.
+type PortalStream = (OwnedFd, u32, Option<(i32, i32)>, Sender<()>);
+
+fn open_portal() -> Result<PortalStream> {
     let (tx, rx) = channel::<Result<(OwnedFd, u32, Option<(i32, i32)>)>>();
     let (stop_tx, stop_rx) = channel::<()>();
     std::thread::spawn(move || {
