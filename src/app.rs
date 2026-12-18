@@ -44,6 +44,10 @@ pub struct ImportResult {
     pub thumb: Option<(u32, u32, Vec<u8>)>,
     pub peaks: Option<Vec<f32>>,
     pub place: Option<Placement>,
+    /// Project generation the import was started for (stale results are ignored).
+    pub generation: u64,
+    /// A new import (gets its id when merged) vs. assets for existing media.
+    pub fresh: bool,
 }
 
 pub enum RecState {
@@ -83,10 +87,11 @@ impl ExportDialog {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Pending {
     New,
     Open,
+    OpenPath(PathBuf),
     Quit,
 }
 
@@ -153,7 +158,13 @@ pub struct App {
     pub snapping: bool,
     pub last_autosave: Instant,
     pub recents: Vec<PathBuf>,
-    recover: bool,
+    pub recover: Option<PathBuf>,
+    /// Bumped when a different project is loaded or created.
+    generation: u64,
+    /// Bumped on every edit; background jobs refuse to apply stale results.
+    pub edit_gen: u64,
+    sil_gen: u64,
+    close_after_stop: bool,
     pub show_scopes: bool,
     scope_tex: Option<egui::TextureHandle>,
     scope_hist: Option<[[u32; 256]; 3]>,
@@ -226,7 +237,11 @@ impl App {
             snapping: true,
             last_autosave: Instant::now(),
             recents: App::load_recents(),
-            recover: App::autosave_path().exists(),
+            recover: App::find_orphan_autosave(),
+            generation: 0,
+            edit_gen: 0,
+            sil_gen: 0,
+            close_after_stop: false,
             show_scopes: false,
             scope_tex: None,
             scope_hist: None,
@@ -253,6 +268,8 @@ impl App {
 
     fn reset_with(&mut self, p: Project, path: Option<PathBuf>) {
         self.stop_playback();
+        self.generation += 1;
+        self.edit_gen += 1;
         self.project = p;
         self.saved = self.project.clone();
         self.frame_base = self.project.clone();
@@ -274,6 +291,7 @@ impl App {
 
     pub fn spawn_assets(&mut self, m: MediaItem) {
         let tx = self.import_tx.clone();
+        let generation = self.generation;
         self.importing += 1;
         std::thread::spawn(move || {
             let thumb = if m.has_video() {
@@ -283,7 +301,7 @@ impl App {
             };
             let peaks = if m.has_audio { media::peaks(&m.path).ok() } else { None };
             let path = m.path.clone();
-            let _ = tx.send(ImportResult { media: Ok(m), path, thumb, peaks, place: None });
+            let _ = tx.send(ImportResult { media: Ok(m), path, thumb, peaks, place: None, generation, fresh: false });
         });
     }
 
@@ -344,6 +362,7 @@ impl App {
     fn do_pending(&mut self, what: Pending, ctx: &egui::Context) {
         match what {
             Pending::New => self.reset_with(Project::default(), None),
+            Pending::OpenPath(p) => self.open_path(&p),
             Pending::Open => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("CamTux project", &[PROJECT_EXT]).pick_file() {
                     self.open_path(&p);
@@ -384,7 +403,8 @@ impl App {
     }
 
     fn import_one(&mut self, path: PathBuf, place: Option<Placement>) {
-        let id = self.project.new_id();
+        let id = 0; // real id assigned when the result is merged
+        let generation = self.generation;
         let tx = self.import_tx.clone();
         self.importing += 1;
         std::thread::spawn(move || {
@@ -400,15 +420,23 @@ impl App {
                 ),
                 Err(_) => (None, None),
             };
-            let _ = tx.send(ImportResult { media: m, path, thumb, peaks, place });
+            let _ = tx.send(ImportResult { media: m, path, thumb, peaks, place, generation, fresh: true });
         });
     }
 
     fn poll_imports(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.import_rx.try_recv() {
             self.importing = self.importing.saturating_sub(1);
+            if r.generation != self.generation {
+                continue; // started for a project that's no longer open
+            }
             match r.media {
-                Ok(m) => {
+                Ok(mut m) => {
+                    if r.fresh {
+                        m.id = self.project.new_id();
+                    } else if self.project.media(m.id).is_none() {
+                        continue;
+                    }
                     if let Some((w, h, rgba)) = r.thumb {
                         let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                         self.thumbs.insert(m.id, ctx.load_texture(format!("thumb{}", m.id), img, Default::default()));
@@ -608,10 +636,12 @@ impl App {
     /// Find silent stretches in the selected clip (or every sound clip in the
     /// selected range) and ripple-cut them, in the background.
     pub fn remove_silences(&mut self) {
-        let clips: Vec<Clip> = if let Some(c) = self.selected.and_then(|id| self.project.clip(id)) {
-            vec![c.clone()]
-        } else {
-            let (a, b) = self.range.unwrap_or((0.0, f64::MAX));
+        // a selected clip limits the search to its time span, but every
+        // audible clip there must be silent too, because the ripple cut
+        // affects all tracks
+        let span = self.selected.and_then(|id| self.project.clip(id)).map(|c| (c.start, c.end()));
+        let clips: Vec<Clip> = {
+            let (a, b) = span.or(self.range).unwrap_or((0.0, f64::MAX));
             self.project
                 .tracks
                 .iter()
@@ -628,9 +658,12 @@ impl App {
         }
         let p = self.project.clone();
         let (db, len) = (self.sil_db, self.sil_len);
-        let range = if self.selected.is_none() { self.range } else { None };
+        let range = span.or(self.range);
         let (tx, rx) = channel();
+        self.sil_gen = self.edit_gen;
         std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             // a silence counts only where *every* chosen clip is silent
             let mut common: Option<Vec<(f64, f64)>> = None;
             for c in &clips {
@@ -661,6 +694,10 @@ impl App {
                 .filter(|(a, b)| b - a > 0.05)
                 .collect();
             let _ = tx.send(Ok(v));
+            }));
+            if r.is_err() {
+                let _ = tx2.send(Err("internal error".into()));
+            }
         });
         self.sil_rx = Some(rx);
         self.sil_busy = true;
@@ -672,6 +709,10 @@ impl App {
         let Ok(r) = rx.try_recv() else { return };
         self.sil_rx = None;
         self.sil_busy = false;
+        if self.sil_gen != self.edit_gen {
+            self.status = "The project changed while looking for silences, so nothing was cut. Run it again.".into();
+            return;
+        }
         match r {
             Ok(mut v) => {
                 let total: f64 = v.iter().map(|(a, b)| b - a).sum();
@@ -755,8 +796,8 @@ impl App {
             let t = self.playhead;
             self.seek(t);
         }
-        if let Some(f) = self.preview.latest.lock().unwrap().as_ref() {
-            if f.serial != self.preview_serial {
+        if let Some(f) = self.preview.latest.lock().unwrap().as_ref()
+            && f.serial != self.preview_serial {
                 self.preview_serial = f.serial;
                 let img = egui::ColorImage::from_rgba_premultiplied([f.w as usize, f.h as usize], &f.rgba);
                 match &mut self.preview_tex {
@@ -764,7 +805,6 @@ impl App {
                     None => self.preview_tex = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
                 }
             }
-        }
     }
 
     // ------------------------------------------------------------ recording
@@ -836,10 +876,14 @@ impl App {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if let Some(rx) = &self.rec_rx {
-            if let Ok(r) = rx.try_recv() {
+        if let Some(rx) = &self.rec_rx
+            && let Ok(r) = rx.try_recv() {
                 self.rec_rx = None;
                 match r {
+                    Ok(rec) if self.close_after_stop => {
+                        self.rec_state = RecState::Recording(rec);
+                        self.stop_recording();
+                    }
                     Ok(rec) => {
                         if !rec.warnings.is_empty() {
                             self.status = rec.warnings.join(" ");
@@ -855,16 +899,14 @@ impl App {
                     }
                 }
             }
-        }
-        if let Some(rx) = &self.stop_rx {
-            if let Ok(files) = rx.try_recv() {
+        if let Some(rx) = &self.stop_rx
+            && let Ok(files) = rx.try_recv() {
                 self.stop_rx = None;
                 self.rec_state = RecState::Idle;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.import_recording(files);
             }
-        }
         if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting | RecState::Stopping) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -872,12 +914,15 @@ impl App {
 
     fn import_recording(&mut self, f: RecordedFiles) {
         let start = self.project.duration();
+        let offsets = f.offsets.clone();
         let place = |app: &mut App, path: Option<PathBuf>, name: &str, role: Role| {
             if let Some(p) = path {
                 let ti = app.project.add_track();
                 app.project.tracks[ti].name = name.to_string();
                 let tid = app.project.tracks[ti].id;
-                app.import_one(p, Some(Placement { track_id: tid, start, role }));
+                // sources started one after another: line them up in time
+                let off = offsets.iter().find(|(q, _)| *q == p).map(|(_, o)| *o).unwrap_or(0.0);
+                app.import_one(p, Some(Placement { track_id: tid, start: start + off, role }));
             }
         };
         let any = f.screen.is_some() || f.mic.is_some() || f.system.is_some() || f.webcam.is_some();
@@ -1076,7 +1121,7 @@ impl App {
                         for r in recents {
                             if ui.button(r.display().to_string()).clicked() {
                                 if self.dirty() {
-                                    self.pending = Some(Pending::Open);
+                                    self.pending = Some(Pending::OpenPath(r.clone()));
                                 } else {
                                     self.open_path(&r);
                                 }
@@ -1146,11 +1191,10 @@ impl App {
                 if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead  Ctrl+V")).clicked() {
                     self.paste();
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Ripple delete      Shift+Del")).clicked() {
-                    if let Some(id) = self.selected.take() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Ripple delete      Shift+Del")).clicked()
+                    && let Some(id) = self.selected.take() {
                         self.project.ripple_delete(id);
                     }
-                }
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Freeze frame (3 s) F")).clicked() {
                     self.freeze_frame(3.0);
                 }
@@ -1246,8 +1290,8 @@ impl App {
             return;
         }
         // recompute when a new preview frame arrived
-        if let Some(f) = self.preview.latest.lock().unwrap().as_ref() {
-            if f.serial != self.scope_serial {
+        if let Some(f) = self.preview.latest.lock().unwrap().as_ref()
+            && f.serial != self.scope_serial {
                 self.scope_serial = f.serial;
                 let cols = 256;
                 let sc = crate::color::scopes(&f.rgba, f.w as usize, f.h as usize, cols);
@@ -1265,7 +1309,6 @@ impl App {
                 }
                 self.scope_hist = Some(sc.hist);
             }
-        }
         let mut open = true;
         egui::Window::new("Scopes").open(&mut open).default_size([300.0, 360.0]).show(ctx, |ui| {
             ui.label(RichText::new("Luma waveform").small().weak());
@@ -1298,21 +1341,31 @@ impl App {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.scopes_window(ctx);
-        if self.recover {
+        if let Some(file) = self.recover.clone() {
             egui::Window::new("Recover project?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label("CamTux didn't close normally last time. Recover the unsaved work?");
                 ui.horizontal(|ui| {
                     if ui.button("Recover").clicked() {
-                        self.recover = false;
-                        if let Ok(p) = Project::load(&App::autosave_path()) {
-                            let origin = std::fs::read_to_string(crate::media::cache_dir().join("autosave.origin")).ok().map(PathBuf::from);
-                            self.reset_with(p, origin);
-                            self.saved = Project::default();
+                        self.recover = None;
+                        match Project::load(&file) {
+                            Ok(p) => {
+                                let origin = std::fs::read_to_string(file.with_extension("origin")).ok().map(PathBuf::from);
+                                self.reset_with(p, origin);
+                                self.saved = Project::default();
+                                // keep the recovered copy until it's saved again
+                                let _ = self.project.save(&App::autosave_path());
+                                let _ = std::fs::remove_file(&file);
+                                let _ = std::fs::remove_file(file.with_extension("origin"));
+                            }
+                            Err(e) => {
+                                self.error = Some(format!("The autosave could not be loaded ({e}). It was kept at\n{}", file.display()));
+                            }
                         }
                     }
                     if ui.button("Discard").clicked() {
-                        self.recover = false;
-                        App::clear_autosave();
+                        self.recover = None;
+                        let _ = std::fs::remove_file(&file);
+                        let _ = std::fs::remove_file(file.with_extension("origin"));
                     }
                 });
             });
@@ -1327,19 +1380,19 @@ impl App {
             });
         }
         // unsaved changes
-        if let Some(p) = self.pending {
+        if let Some(p) = self.pending.clone() {
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label("Save changes to this project first?");
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
                         self.pending = None;
                         if self.save(false) {
-                            self.do_pending(p, ctx);
+                            self.do_pending(p.clone(), ctx);
                         }
                     }
                     if ui.button("Don't save").clicked() {
                         self.pending = None;
-                        self.do_pending(p, ctx);
+                        self.do_pending(p.clone(), ctx);
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending = None;
@@ -1395,7 +1448,7 @@ impl App {
                         ui.add(egui::Slider::new(&mut d.gif_fps, 5..=30).text("frames per second"));
                         ui.label(RichText::new("No sound; size is capped at 50% to keep files small.").weak());
                     }
-                    3 | 4 | 5 => {
+                    3..=5 => {
                         egui::ComboBox::from_id_salt("kbps").selected_text(format!("{} kbps", d.kbps)).show_ui(ui, |ui| {
                             for k in [96, 128, 160, 192, 256, 320] {
                                 ui.selectable_value(&mut d.kbps, k, format!("{k} kbps"));
@@ -1454,11 +1507,10 @@ impl App {
                     Some(Ok(p)) => {
                         ui.label(RichText::new("Export finished ✔").color(ACCENT));
                         ui.horizontal(|ui| {
-                            if ui.button("Open folder").clicked() {
-                                if let Some(dir) = p.parent() {
+                            if ui.button("Open folder").clicked()
+                                && let Some(dir) = p.parent() {
                                     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
                                 }
-                            }
                             if ui.button("Play").clicked() {
                                 let _ = std::process::Command::new("xdg-open").arg(p).spawn();
                             }
@@ -1609,11 +1661,10 @@ impl App {
             ui.label("Save to");
             ui.horizontal(|ui| {
                 ui.label(s.out_root.display().to_string());
-                if ui.small_button("…").clicked() {
-                    if let Some(d) = rfd::FileDialog::new().set_directory(&s.out_root).pick_folder() {
+                if ui.small_button("…").clicked()
+                    && let Some(d) = rfd::FileDialog::new().set_directory(&s.out_root).pick_folder() {
                         s.out_root = d;
                     }
-                }
             });
             ui.end_row();
         });
@@ -1626,34 +1677,75 @@ impl App {
     }
 
     fn track_undo(&mut self, ctx: &egui::Context) {
+        if self.project != self.frame_base {
+            self.edit_gen += 1;
+        }
         if self.project != self.frame_base && self.edit_base.is_none() {
             self.edit_base = Some(self.frame_base.clone());
         }
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
-        if !busy {
-            if let Some(b) = self.edit_base.take() {
-                if b != self.project {
+        if !busy
+            && let Some(b) = self.edit_base.take()
+                && b != self.project {
                     self.history.push(b);
                 }
-            }
-        }
         self.frame_base = self.project.clone();
     }
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Runs every frame *and* while the window is minimised (when `ui` is not
+    /// called), so recording control, close requests and background jobs keep
+    /// working during a minimised recording.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let ctx = ctx.clone();
         // window close with unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            if let RecState::Recording(_) = self.rec_state {
-                self.stop_recording();
-            }
-            if self.dirty() {
+            let recording = !matches!(self.rec_state, RecState::Idle);
+            if recording {
+                // finish the recording properly first, then close
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.close_after_stop = true;
+                self.status = "Finishing the recording before closing…".into();
+                match self.rec_state {
+                    RecState::Countdown(_) => {
+                        self.rec_state = RecState::Idle;
+                    }
+                    RecState::Recording(_) => self.stop_recording(),
+                    _ => {} // Starting/Stopping: handled when the worker reports back
+                }
+            } else if self.dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending = Some(Pending::Quit);
+            } else {
+                App::clear_autosave();
             }
         }
+        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() {
+            self.close_after_stop = false;
+            if self.dirty() {
+                self.pending = Some(Pending::Quit);
+            } else {
+                App::clear_autosave();
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        self.poll_imports(&ctx);
+        self.poll_recording(&ctx);
+        self.poll_silences();
+        self.poll_jobs();
+        self.autosave_tick();
+        if self.jobs.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.sil_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         let title = format!(
             "{}{} — CamTux",
             if self.dirty() { "● " } else { "" },
@@ -1674,17 +1766,6 @@ impl eframe::App for App {
             }
         }
 
-        self.poll_imports(&ctx);
-        self.poll_recording(&ctx);
-        self.poll_silences();
-        self.poll_jobs();
-        self.autosave_tick();
-        if self.jobs.busy() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        }
-        if self.sil_busy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
-        }
         self.shortcuts(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));

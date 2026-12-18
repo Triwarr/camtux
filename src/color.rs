@@ -13,6 +13,10 @@ pub struct Cube {
 
 impl Cube {
     pub fn load(path: &Path) -> anyhow::Result<Cube> {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+            anyhow::bail!("not a .cube file (must be a regular file under 64 MB)");
+        }
         Self::parse(&std::fs::read_to_string(path)?)
     }
 
@@ -29,6 +33,9 @@ impl Cube {
             }
             if let Some(r) = l.strip_prefix("LUT_3D_SIZE") {
                 size = r.trim().parse()?;
+                if !(2..=256).contains(&size) {
+                    anyhow::bail!("unsupported LUT size {size} (2-256)");
+                }
             } else if l.starts_with("LUT_1D_SIZE") {
                 anyhow::bail!("1D LUTs are not supported, only 3D .cube files");
             } else if let Some(r) = l.strip_prefix("DOMAIN_MIN") {
@@ -48,7 +55,8 @@ impl Cube {
                 }
             }
         }
-        if size < 2 || data.len() != size * size * size {
+        let expected = size.checked_pow(3).unwrap_or(usize::MAX);
+        if size < 2 || data.len() != expected {
             anyhow::bail!("not a valid 3D .cube file (size {size}, {} entries)", data.len());
         }
         Ok(Cube { size, min, max, data })
@@ -112,6 +120,12 @@ pub fn scopes(rgba: &[u8], w: usize, h: usize, cols: usize) -> Scopes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hostile_cube_sizes() {
+        assert!(Cube::parse("LUT_3D_SIZE 4194304\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n").is_err());
+        assert!(Cube::parse("LUT_3D_SIZE 1\n0 0 0\n").is_err());
+    }
+
     #[test]
     fn identity_and_invert_cube() {
         let mut txt = String::from("TITLE \"t\"\nLUT_3D_SIZE 2\n");

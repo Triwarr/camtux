@@ -46,13 +46,27 @@ impl PreviewWorker {
     }
 }
 
+/// Render, turning a panic into "no frame" and a fresh renderer instead of a
+/// dead preview thread.
+fn safe_render(r: &mut Renderer, p: &Project, t: f64, w: u32) -> Option<tiny_skia::Pixmap> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.render(p, t, w))) {
+        Ok(pm) => Some(pm),
+        Err(_) => {
+            *r = Renderer::new(false);
+            None
+        }
+    }
+}
+
 fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn()) {
     let mut still_r = Renderer::new(false);
     let mut play_r = Renderer::new(false);
     let mut playing: Option<(Arc<Project>, f64, Instant, u32)> = None;
     let mut serial = 0u64;
     let publish = |pm: tiny_skia::Pixmap, t: f64, serial: u64| {
-        *latest.lock().unwrap() = Some(Frame { t, w: pm.width(), h: pm.height(), rgba: pm.take(), serial });
+        if let Ok(mut l) = latest.lock() {
+            *l = Some(Frame { t, w: pm.width(), h: pm.height(), rgba: pm.take(), serial });
+        }
     };
     loop {
         // gather the most recent request
@@ -75,9 +89,10 @@ fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn
                 playing = None;
                 play_r = Renderer::new(false);
                 serial += 1;
-                let pm = still_r.render(&project, t, width);
-                publish(pm, t, serial);
-                repaint();
+                if let Some(pm) = safe_render(&mut still_r, &project, t, width) {
+                    publish(pm, t, serial);
+                    repaint();
+                }
             }
             Some(Req::Play { project, t0, clock, width }) => {
                 still_r = Renderer::new(false);
@@ -93,9 +108,10 @@ fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn
             let frame_dur = 1.0 / p.fps.max(1) as f64;
             let t = t0 + clock.elapsed().as_secs_f64();
             serial += 1;
-            let pm = play_r.render(p, t, *width);
-            publish(pm, t, serial);
-            repaint();
+            if let Some(pm) = safe_render(&mut play_r, p, t, *width) {
+                publish(pm, t, serial);
+                repaint();
+            }
             // sleep until the next frame is due
             let next = ((t - t0) / frame_dur).floor() + 1.0;
             let due = Duration::from_secs_f64((next * frame_dur).max(0.0));

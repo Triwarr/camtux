@@ -32,6 +32,9 @@ pub struct VideoDecoder {
 
 impl VideoDecoder {
     pub fn new(path: &Path, start: f64, w: u32, h: u32, fps: f64, realtime: bool) -> Option<Self> {
+        if !media::is_safe_media_path(path) {
+            return None;
+        }
         let mut cmd = media::ffmpeg();
         if realtime {
             cmd.arg("-re");
@@ -39,7 +42,7 @@ impl VideoDecoder {
         if start > 0.0 {
             cmd.args(["-ss", &format!("{start:.4}")]);
         }
-        cmd.arg("-i")
+        cmd.args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
             .arg(path)
             .args(["-an", "-sn", "-vf"])
             .arg(format!("fps={fps},scale={w}:{h}:flags=bilinear,format=rgba"))
@@ -91,19 +94,15 @@ impl Drop for VideoDecoder {
 
 // ---------------------------------------------------------------- text
 
+#[derive(Default)]
 pub struct TextEngine {
     fonts: HashMap<String, FontArc>,
     cache: HashMap<u64, Pixmap>,
 }
 
-impl Default for TextEngine {
-    fn default() -> Self {
-        Self { fonts: HashMap::new(), cache: HashMap::new() }
-    }
-}
 
 fn find_font_file(family: &str) -> Option<PathBuf> {
-    if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", family]).output() {
+    if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", "--", family]).output() {
         let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         if p.is_file() {
             return Some(p);
@@ -124,6 +123,11 @@ impl TextEngine {
     pub fn font(&mut self, family: &str) -> FontArc {
         if let Some(f) = self.fonts.get(family) {
             return f.clone();
+        }
+        if self.fonts.len() >= 12 {
+            // the font box is free text: don't keep a font for every keystroke
+            self.fonts.clear();
+            self.cache.clear();
         }
         let f = find_font_file(family)
             .and_then(|p| std::fs::read(p).ok())
@@ -168,6 +172,11 @@ impl TextEngine {
 
     /// Rasterise the text box at `scale` (device pixels per canvas unit).
     pub fn render(&mut self, ann: &TextAnn, scale: f32, visible: usize) -> Option<&Pixmap> {
+        // never rasterise a text box bigger than 4096 px on a side; the
+        // compositor scales the bitmap to its on-screen size anyway
+        let (bw, bh) = self.measure(ann);
+        let scale = scale.min(4096.0 / bw.max(bh).max(1.0)).max(0.01);
+        let scale = (scale * 64.0).round() / 64.0;
         let key = media::hash_str(&format!("{:?}|{:.3}|{visible}", ann, scale));
         if !self.cache.contains_key(&key) {
             if self.cache.len() > 64 {
@@ -257,6 +266,7 @@ pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia:
 
 // ---------------------------------------------------------------- compositor
 
+#[derive(Default)]
 pub struct Renderer {
     decoders: HashMap<Id, VideoDecoder>,
     images: HashMap<Id, Pixmap>,
@@ -267,18 +277,6 @@ pub struct Renderer {
     pub realtime: bool,
 }
 
-impl Default for Renderer {
-    fn default() -> Self {
-        Self {
-            decoders: HashMap::new(),
-            images: HashMap::new(),
-            cursor_logs: HashMap::new(),
-            luts: HashMap::new(),
-            text: TextEngine::default(),
-            realtime: false,
-        }
-    }
-}
 
 /// Size of a clip's content in canvas units (before its own scale).
 pub fn content_size(p: &Project, clip: &Clip, text: &mut TextEngine) -> (f32, f32) {
@@ -320,16 +318,14 @@ fn transition_mods(p: &Project, c: &Clip, t: f64) -> (f32, f32, f32, f32) {
     };
     let lt = (t - c.start) as f32;
     let rem = (c.end() - t) as f32;
-    if let Some(tr) = &c.trans_in {
-        if tr.duration > 0.0 && lt < tr.duration {
+    if let Some(tr) = &c.trans_in
+        && tr.duration > 0.0 && lt < tr.duration {
             apply(tr, ease(lt / tr.duration), true);
         }
-    }
-    if let Some(tr) = &c.trans_out {
-        if tr.duration > 0.0 && rem < tr.duration {
+    if let Some(tr) = &c.trans_out
+        && tr.duration > 0.0 && rem < tr.duration {
             apply(tr, ease(rem / tr.duration), false);
         }
-    }
     (dx, dy, sm, om)
 }
 
@@ -401,6 +397,9 @@ impl Renderer {
 
     fn image(&mut self, m: &MediaItem) -> Option<&Pixmap> {
         if !self.images.contains_key(&m.id) {
+            if self.images.len() >= 12 {
+                self.images.clear();
+            }
             let (w, h, mut data) = media::grab_frame(&m.path, 0.0, 4096, 4096).ok()?;
             for px in data.chunks_exact_mut(4) {
                 let a = px[3] as u32;
@@ -431,7 +430,9 @@ impl Renderer {
         let out_w = out_w.max(2);
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
         let k = out_w as f32 / p.width as f32;
-        let mut out = Pixmap::new(out_w, out_h).expect("pixmap");
+        let out_w = out_w.min(8192);
+        let out_h = out_h.clamp(2, 8192);
+        let Some(mut out) = Pixmap::new(out_w, out_h) else { return Pixmap::new(2, 2).unwrap() };
         let bg = p.background;
         out.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
         let mut used: Vec<Id> = vec![];
@@ -479,8 +480,8 @@ impl Renderer {
                                 if let Some(fr) = self.video_frame(clip.id, m, src_t, dw, dh, p.fps as f64) {
                                     draw_media(&mut out, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                                 }
-                                if clip.cursor.highlight {
-                                    if let Some(log_path) = &m.cursor_log {
+                                if clip.cursor.highlight
+                                    && let Some(log_path) = &m.cursor_log {
                                         let log = self
                                             .cursor_logs
                                             .entry(m.id)
@@ -500,7 +501,6 @@ impl Renderer {
                                             }
                                         }
                                     }
-                                }
                             }
                         }
                     }
@@ -567,20 +567,22 @@ fn draw_media(out: &mut Pixmap, fr: &Pixmap, look: &Look, cube: Option<&crate::c
     }
 
     if look.shadow > 0.0 && look.shadow_opacity > 0.0 {
-        if let Some(mut sh) = Pixmap::new(ow, oh) {
-            let off = look.shadow * 0.35 * dev;
-            let a = (look.shadow_opacity * ppaint.opacity * 255.0).clamp(0.0, 255.0) as u8;
-            sh.fill_path(&path, &paint_rgba([0, 0, 0, a]), FillRule::Winding, ts.post_translate(off, off), None);
-            let r = (look.shadow * dev * 0.5).max(1.0);
-            let (bx0, by0, bx1, by1) = device_bbox(ts.post_translate(off, off), size.0, size.1, ow, oh);
-            let pad = (r * 3.0) as usize;
-            let (bx0, by0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
-            let (bx1, by1) = ((bx1 + pad).min(ow as usize), (by1 + pad).min(oh as usize));
-            if bx1 > bx0 && by1 > by0 {
-                box_blur_region(&mut sh, bx0, by0, bx1, by1, r as usize);
+        // the shadow buffer only covers the clip's on-screen box plus blur room
+        let off = look.shadow * 0.35 * dev;
+        let r = (look.shadow * dev * 0.5).clamp(1.0, 200.0);
+        let pad = (r * 3.0) as usize;
+        let (bx0, by0, bx1, by1) = device_bbox(ts.post_translate(off, off), size.0, size.1, ow, oh);
+        let (bx0, by0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
+        let (bx1, by1) = ((bx1 + pad).min(ow as usize), (by1 + pad).min(oh as usize));
+        if bx1 > bx0 && by1 > by0
+            && let Some(mut sh) = Pixmap::new((bx1 - bx0) as u32, (by1 - by0) as u32) {
+                let a = (look.shadow_opacity * ppaint.opacity * 255.0).clamp(0.0, 255.0) as u8;
+                let local = ts.post_translate(off - bx0 as f32, off - by0 as f32);
+                sh.fill_path(&path, &paint_rgba([0, 0, 0, a]), FillRule::Winding, local, None);
+                let (sw, shh) = (sh.width() as usize, sh.height() as usize);
+                box_blur_region(&mut sh, 0, 0, sw, shh, r as usize);
+                out.draw_pixmap(bx0 as i32, by0 as i32, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             }
-            out.draw_pixmap(0, 0, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-        }
     }
     let mask = if look.needs_mask() {
         tiny_skia::Mask::new(ow, oh).map(|mut m| {

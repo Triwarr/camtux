@@ -29,6 +29,9 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
         }
         for c in &track.clips {
             let Some(m) = c.media_id().and_then(|id| p.media(id)) else { continue };
+            if !media::is_safe_media_path(&m.path) {
+                continue;
+            }
             if !m.has_audio || c.volume <= 0.0 || c.mute_audio {
                 continue;
             }
@@ -47,6 +50,8 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
                 format!("{off:.4}").into(),
                 "-t".into(),
                 format!("{src_dur:.4}").into(),
+                "-protocol_whitelist".into(),
+                media::PROTOCOLS.into(),
                 "-i".into(),
                 m.path.clone().into_os_string(),
             ]);
@@ -127,22 +132,80 @@ pub fn atempo_chain(speed: f64) -> String {
     s
 }
 
+/// Most envelope points kept per clip (the curve is simplified beyond that).
+pub const MAX_ENVELOPE_POINTS: usize = 400;
+
+/// Drop points that lie on a straight line between their neighbours, then,
+/// if still too many, keep an evenly spread subset (always first and last).
+pub fn simplify_envelope(pts: &[(f64, f32)]) -> Vec<(f64, f32)> {
+    let mut v: Vec<(f64, f32)> = pts.to_vec();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if v.len() > 2 {
+        let mut out = vec![v[0]];
+        for i in 1..v.len() - 1 {
+            let (a, b, c) = (out[out.len() - 1], v[i], v[i + 1]);
+            let k = ((b.0 - a.0) / (c.0 - a.0).max(1e-9)) as f32;
+            if (a.1 + (c.1 - a.1) * k - b.1).abs() > 0.005 {
+                out.push(b);
+            }
+        }
+        out.push(v[v.len() - 1]);
+        v = out;
+    }
+    if v.len() > MAX_ENVELOPE_POINTS {
+        let n = v.len();
+        v = (0..MAX_ENVELOPE_POINTS).map(|i| v[i * (n - 1) / (MAX_ENVELOPE_POINTS - 1)]).collect();
+    }
+    v
+}
+
 /// Piecewise-linear ffmpeg expression for envelope points over variable `x`.
+/// Written as a flat sum of segment terms (not nested `if`s), because the
+/// expression parser limits nesting depth.
 pub fn envelope_expr(pts: &[(f64, f32)], x: &str) -> String {
-    let mut pts: Vec<(f64, f32)> = pts.to_vec();
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let pts = simplify_envelope(pts);
     let n = pts.len();
     if n == 0 {
         return "1".into();
     }
-    let mut e = format!("{:.4}", pts[n - 1].1);
-    for i in (0..n - 1).rev() {
-        let (t0, g0) = pts[i];
-        let (t1, g1) = pts[i + 1];
+    let mut terms = vec![format!("lt({x},{:.4})*{:.4}", pts[0].0, pts[0].1)];
+    for w in pts.windows(2) {
+        let ((t0, g0), (t1, g1)) = (w[0], w[1]);
         let span = (t1 - t0).max(1e-6);
-        e = format!("if(lt({x},{t1:.4}),{g0:.4}+({:.4})*({x}-{t0:.4})/{span:.4},{e})", g1 - g0);
+        terms.push(format!("gte({x},{t0:.4})*lt({x},{t1:.4})*({g0:.4}+({:.4})*({x}-{t0:.4})/{span:.4})", g1 - g0));
     }
-    format!("if(lt({x},{:.4}),{:.4},{e})", pts[0].0, pts[0].1)
+    terms.push(format!("gte({x},{:.4})*{:.4}", pts[n - 1].0, pts[n - 1].1));
+    terms.join("+")
+}
+
+/// Arguments that pass a filter graph to ffmpeg. Long graphs go through a
+/// script file so they never hit the command-line length limit. The returned
+/// path (if any) should be removed once ffmpeg has finished.
+pub fn graph_args(filter: &str) -> (Vec<OsString>, Option<PathBuf>) {
+    if filter.len() < 24_000 {
+        return (vec!["-filter_complex".into(), filter.into()], None);
+    }
+    static N: AtomicU32 = AtomicU32::new(0);
+    let path = media::cache_dir().join(format!("graph-{}-{}.txt", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    if std::fs::write(&path, filter).is_err() {
+        return (vec!["-filter_complex".into(), filter.into()], None);
+    }
+    let opt = if ffmpeg_major() >= 7 { "-/filter_complex" } else { "-filter_complex_script" };
+    (vec![opt.into(), path.clone().into_os_string()], Some(path))
+}
+
+/// ffmpeg's major version (0 if unknown).
+pub fn ffmpeg_major() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let out = Command::new("ffmpeg").arg("-version").stdin(Stdio::null()).output();
+        let s = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        s.split_whitespace()
+            .nth(2)
+            .map(|v| v.trim_start_matches('n'))
+            .and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse().ok()))
+            .unwrap_or(8)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,14 +277,46 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
     let job = ExportJob::new(out.clone());
     let j = job.clone();
     std::thread::spawn(move || {
-        let r = run_export(&p, &out, kind, range, scale, loudness, &j).map(|_| out.clone()).map_err(|e| e.to_string());
-        if r.is_err() || j.cancel.load(Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&out);
-        }
+        let r = export_to(&p, &out, kind, range, scale, loudness, &j);
         let r = if j.cancel.load(Ordering::Relaxed) { Err("Export cancelled".into()) } else { r };
-        *j.result.lock().unwrap() = Some(r);
+        if let Ok(mut g) = j.result.lock() {
+            *g = Some(r);
+        }
     });
     job
+}
+
+/// Refuse to overwrite any of the project's own media, render into a hidden
+/// temporary file next to the target, and only replace the target once the
+/// export has fully succeeded. Panics inside the export become errors.
+pub fn export_to(
+    p: &Project,
+    out: &std::path::Path,
+    kind: ExportKind,
+    range: Option<(f64, f64)>,
+    scale: f32,
+    loudness: Option<f32>,
+    job: &ExportJob,
+) -> Result<PathBuf, String> {
+    let canon = |q: &std::path::Path| std::fs::canonicalize(q).ok();
+    if let Some(o) = canon(out)
+        && p.media.iter().any(|m| canon(&m.path).as_ref() == Some(&o)) {
+            return Err("That file is used in this project. Choose a different name so the original isn't overwritten.".into());
+        }
+    let name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "export".into());
+    let ext = out.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| kind.ext().into());
+    let tmp = out.with_file_name(format!(".{name}.camtux-part.{ext}"));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_export(p, &tmp, kind, range, scale, loudness, job)));
+    let r = match r {
+        Ok(Ok(())) if !job.cancel.load(Ordering::Relaxed) => std::fs::rename(&tmp, out).map(|_| out.to_path_buf()).map_err(|e| format!("could not move the export into place: {e}")),
+        Ok(Ok(())) => Err("Export cancelled".into()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("internal error while exporting (please report it)".into()),
+    };
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 fn collect_stderr(child: &mut Child) -> Arc<Mutex<String>> {
@@ -262,6 +357,7 @@ pub fn run_export(
         let out_w = ((p.width as f32 * scale.clamp(0.1, 1.0)).round() as u32).max(16);
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
         let even = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+        let mut graph_file: Option<PathBuf> = None;
         let mut cmd = Command::new("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{out_w}x{out_h}")])
@@ -280,8 +376,10 @@ pub fn run_export(
             _ => {
                 let graph = audio_graph(p, from, to, 1);
                 let (af, alabel) = finish(&graph);
+                let (gargs, gfile) = graph_args(&format!("[0:v]{even}[v];{af}"));
+                graph_file = gfile;
                 cmd.args(&graph.inputs)
-                    .args(["-filter_complex", &format!("[0:v]{even}[v];{af}")])
+                    .args(&gargs)
                     .args(["-map", "[v]", "-map", alabel]);
                 if let ExportKind::WebM { crf } = kind {
                     cmd.args(["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", &crf.to_string(), "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"])
@@ -317,9 +415,12 @@ pub fn run_export(
             return Ok(());
         }
         let st = child.wait()?;
+        if let Some(f) = graph_file {
+            let _ = std::fs::remove_file(f);
+        }
         if !st.success() {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            anyhow::bail!("ffmpeg failed: {}", err.lock().unwrap().trim());
+            anyhow::bail!("ffmpeg failed: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default());
         }
         return Ok(());
     }
@@ -329,10 +430,13 @@ pub fn run_export(
         anyhow::bail!("There is no audio on the timeline to export");
     }
     let (af, alabel) = finish(&graph);
+    let (gargs, graph_file) = graph_args(&af);
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1"])
+        .stdin(Stdio::null())
         .args(&graph.inputs)
-        .args(["-filter_complex", &af, "-map", alabel]);
+        .args(&gargs)
+        .args(["-map", alabel]);
     match kind {
         ExportKind::Mp3 { kbps } => cmd.args(["-c:a", "libmp3lame", "-b:a", &format!("{kbps}k")]),
         ExportKind::M4a { kbps } => cmd.args(["-c:a", "aac", "-b:a", &format!("{kbps}k"), "-movflags", "+faststart"]),
@@ -350,17 +454,19 @@ pub fn run_export(
             let _ = child.kill();
             break;
         }
-        if let Some(v) = line.strip_prefix("out_time_us=") {
-            if let Ok(us) = v.trim().parse::<f64>() {
+        if let Some(v) = line.strip_prefix("out_time_us=")
+            && let Ok(us) = v.trim().parse::<f64>() {
                 let f = (us / 1e6 / total).clamp(0.0, 1.0);
                 job.progress.store((f * 1000.0) as u32, Ordering::Relaxed);
             }
-        }
     }
     let st = child.wait()?;
+    if let Some(f) = graph_file {
+        let _ = std::fs::remove_file(f);
+    }
     if !st.success() && !job.cancel.load(Ordering::Relaxed) {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        anyhow::bail!("ffmpeg failed: {}", err.lock().unwrap().trim());
+        anyhow::bail!("ffmpeg failed: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default());
     }
     job.progress.store(1000, Ordering::Relaxed);
     Ok(())
@@ -371,9 +477,10 @@ pub fn run_export(
 pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pad: f32) -> anyhow::Result<Vec<(f64, f64)>> {
     let m = clip.media_id().and_then(|id| p.media(id)).ok_or_else(|| anyhow::anyhow!("not a media clip"))?;
     let out = Command::new("ffmpeg")
+        .stdin(Stdio::null())
         .args(["-hide_banner", "-nostdin", "-loglevel", "info"])
         .args(["-ss", &format!("{:.4}", clip.src_in), "-t", &format!("{:.4}", clip.src_len())])
-        .arg("-i")
+        .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
         .arg(&m.path)
         .args(["-vn", "-af", &format!("silencedetect=noise={noise_db}dB:d={min_len}"), "-f", "null", "-"])
         .output()?;
@@ -382,16 +489,15 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
     let mut start: Option<f64> = None;
     let num = |l: &str, key: &str| -> Option<f64> {
         let i = l.find(key)? + key.len();
-        l[i..].trim().split(|c: char| c == ' ' || c == '|').next()?.trim().parse().ok()
+        l[i..].trim().split([' ', '|']).next()?.trim().parse().ok()
     };
     for l in log.lines() {
         if let Some(v) = num(l, "silence_start:") {
             start = Some(v.max(0.0));
-        } else if let Some(v) = num(l, "silence_end:") {
-            if let Some(s0) = start.take() {
+        } else if let Some(v) = num(l, "silence_end:")
+            && let Some(s0) = start.take() {
                 res.push((s0, v));
             }
-        }
     }
     if let Some(s0) = start {
         res.push((s0, clip.src_len()));
@@ -430,9 +536,11 @@ impl AudioPreview {
         .into_iter()
         .find(|(bin, _)| which(bin));
         let Some((bin, args)) = player else { return };
+        let (gargs, _gfile) = graph_args(&graph.filter);
         let dec = media::ffmpeg()
             .args(&graph.inputs)
-            .args(["-filter_complex", &graph.filter, "-map", "[aout]"])
+            .args(&gargs)
+            .args(["-map", "[aout]"])
             .args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -647,5 +755,26 @@ mod tests {
         c.look.lut_mix = 1.0;
         q.place_clip(c, 0);
         r.render(&q, 2.0, 720).save_png(out_dir.join("vertical.png")).unwrap();
+    }
+
+    #[test]
+    fn long_envelope_exports() {
+        let Some(dir) = std::env::var_os("CAMTUX_TESTMEDIA").map(PathBuf::from) else { return };
+        let mut p = Project::default();
+        let id = p.new_id();
+        p.media.push(crate::media::probe(&dir.join("song.mp3"), id).unwrap());
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 8.0);
+        // 1200 alternating points: far beyond the old nesting limit
+        c.envelope = (0..1200).map(|i| (i as f64 * 0.0066, if i % 2 == 0 { 1.0 } else { 0.3 })).collect();
+        p.place_clip(c, 0);
+        let out = std::env::temp_dir().join("camtux-test/long_env.mp3");
+        let job = ExportJob::new(out.clone());
+        export_to(&p, &out, ExportKind::Mp3 { kbps: 128 }, None, 1.0, None, &job).unwrap();
+        assert!(out.exists());
+        // exporting over a source file is refused and leaves it intact
+        let src = dir.join("song.mp3");
+        let before = std::fs::metadata(&src).unwrap().len();
+        assert!(export_to(&p, &src, ExportKind::Mp3 { kbps: 128 }, None, 1.0, None, &job).is_err());
+        assert_eq!(std::fs::metadata(&src).unwrap().len(), before);
     }
 }

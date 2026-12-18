@@ -598,6 +598,7 @@ impl Project {
     /// Put a clip on the given track at `start`, or the first track (from
     /// `track` upwards, creating one if needed) where it fits.
     pub fn place_clip(&mut self, mut clip: Clip, track: usize) -> usize {
+        clip.start = clip.start.max(0.0);
         let mut ti = track.min(self.tracks.len().saturating_sub(1));
         loop {
             if ti >= self.tracks.len() {
@@ -609,7 +610,6 @@ impl Project {
             }
             ti += 1;
         }
-        clip.start = clip.start.max(0.0);
         self.tracks[ti].clips.push(clip);
         self.tracks[ti].sort();
         ti
@@ -619,7 +619,8 @@ impl Project {
     pub fn split_clip(&mut self, id: Id, t: f64) -> Option<Id> {
         let (ti, ci) = self.find_clip(id)?;
         let c = self.tracks[ti].clips[ci].clone();
-        if t <= c.start + 0.01 || t >= c.end() - 0.01 {
+        let min = self.min_len();
+        if t <= c.start + min || t >= c.end() - min {
             return None;
         }
         let new_id = self.new_id();
@@ -688,6 +689,7 @@ impl Project {
                     let mut c = c;
                     c.duration = a - cs;
                     c.trans_out = None;
+                    c.fade_out = 0.0;
                     out.push(c);
                 } else {
                     // overlaps the end of the range: trim head
@@ -697,6 +699,7 @@ impl Project {
                     c.duration -= cut;
                     c.start = if ripple { a } else { b };
                     c.trans_in = None;
+                    c.fade_in = 0.0;
                     out.push(c);
                 }
             }
@@ -807,38 +810,265 @@ impl Project {
         cur
     }
 
+    /// Save atomically: write a temporary file next to the target, flush it
+    /// to disk, then rename it over the target.
     pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        use std::io::Write;
         let s = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, s)?;
-        Ok(())
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+        let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+        let res = (|| -> anyhow::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(s.as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res
     }
 
     pub fn load(path: &std::path::Path) -> anyhow::Result<Project> {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+            anyhow::bail!("not a CamTux project file");
+        }
         let s = std::fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&s)?)
+        let mut p: Project = serde_json::from_str(&s)?;
+        if p.version > 1 {
+            anyhow::bail!("this project was made by a newer CamTux (format {})", p.version);
+        }
+        p.validate();
+        Ok(p)
+    }
+
+    /// Shortest allowed clip: one frame.
+    pub fn min_len(&self) -> f64 {
+        1.0 / self.fps.clamp(1, 240) as f64
+    }
+
+    /// Make a loaded (possibly hand-edited or hostile) project safe to use:
+    /// clamp every number into range, drop unsafe media paths, give every
+    /// object a unique id and remove overlapping clips from their track.
+    pub fn validate(&mut self) {
+        fn fin(v: f64, lo: f64, hi: f64, d: f64) -> f64 {
+            if v.is_finite() { v.clamp(lo, hi) } else { d }
+        }
+        fn finf(v: f32, lo: f32, hi: f32, d: f32) -> f32 {
+            if v.is_finite() { v.clamp(lo, hi) } else { d }
+        }
+        self.width = self.width.clamp(16, 7680) & !1;
+        self.height = self.height.clamp(16, 4320) & !1;
+        self.fps = self.fps.clamp(1, 120);
+        let (w, h) = (self.width as f32, self.height as f32);
+        for m in &mut self.media {
+            m.duration = fin(m.duration, 0.01, 1e7, 1.0);
+            m.width = m.width.min(16384);
+            m.height = m.height.min(16384);
+            // only plain local files: no URLs, protocols or relative paths
+            if !crate::media::is_safe_media_path(&m.path) {
+                m.path = PathBuf::from("/nonexistent/unsafe-media-path");
+            }
+            if let Some(log) = &m.cursor_log
+                && (log.parent() != m.path.parent() || log.file_name().map(|n| n != "cursor.json").unwrap_or(true)) {
+                    m.cursor_log = None;
+                }
+        }
+        // unique ids
+        let mut seen = std::collections::HashSet::new();
+        let mut max_id: Id = 0;
+        let mut fresh = Vec::new();
+        for m in &self.media {
+            if !seen.insert(m.id) {
+                fresh.push(m.id);
+            }
+            max_id = max_id.max(m.id);
+        }
+        for t in &self.tracks {
+            seen.insert(t.id);
+            max_id = max_id.max(t.id);
+            for c in &t.clips {
+                max_id = max_id.max(c.id);
+            }
+        }
+        for z in &self.zooms {
+            max_id = max_id.max(z.id);
+        }
+        for m in &self.markers {
+            max_id = max_id.max(m.id);
+        }
+        self.next_id = max_id.saturating_add(1).min(u64::MAX / 2);
+        if !fresh.is_empty() {
+            // duplicate media ids: keep the first, drop the rest
+            let mut kept = std::collections::HashSet::new();
+            self.media.retain(|m| kept.insert(m.id));
+        }
+        let mut clip_ids = std::collections::HashSet::new();
+        let mut stray: Vec<Clip> = vec![];
+        for ti in 0..self.tracks.len() {
+            let mut clips = std::mem::take(&mut self.tracks[ti].clips);
+            for c in &mut clips {
+                if !clip_ids.insert(c.id) {
+                    c.id = self.next_id;
+                    self.next_id += 1;
+                    clip_ids.insert(c.id);
+                }
+                c.start = fin(c.start, 0.0, 1e7, 0.0);
+                c.duration = fin(c.duration, 0.01, 1e7, 1.0);
+                c.src_in = fin(c.src_in, 0.0, 1e7, 0.0);
+                c.speed = fin(c.speed, 0.1, 16.0, 1.0);
+                c.opacity = finf(c.opacity, 0.0, 1.0, 1.0);
+                c.volume = finf(c.volume, 0.0, 4.0, 1.0);
+                c.fade_in = finf(c.fade_in, 0.0, 60.0, 0.0);
+                c.fade_out = finf(c.fade_out, 0.0, 60.0, 0.0);
+                for x in std::iter::once(&mut c.xform).chain(c.end_xform.iter_mut()) {
+                    x.cx = finf(x.cx, -4.0 * w, 5.0 * w, w / 2.0);
+                    x.cy = finf(x.cy, -4.0 * h, 5.0 * h, h / 2.0);
+                    x.scale = finf(x.scale, 0.01, 20.0, 1.0);
+                    x.rotation = finf(x.rotation, -3600.0, 3600.0, 0.0);
+                }
+                for tr in [&mut c.trans_in, &mut c.trans_out].into_iter().flatten() {
+                    tr.duration = finf(tr.duration, 0.01, 30.0, 0.5);
+                }
+                c.envelope.retain(|(t, g)| t.is_finite() && g.is_finite());
+                for e in &mut c.envelope {
+                    e.0 = e.0.clamp(0.0, 1e7);
+                    e.1 = e.1.clamp(0.0, 2.0);
+                }
+                c.sort_envelope();
+                let l = &mut c.look;
+                l.brightness = finf(l.brightness, -1.0, 1.0, 0.0);
+                l.contrast = finf(l.contrast, 0.0, 4.0, 1.0);
+                l.saturation = finf(l.saturation, 0.0, 4.0, 1.0);
+                l.temperature = finf(l.temperature, -1.0, 1.0, 0.0);
+                l.vignette = finf(l.vignette, 0.0, 1.0, 0.0);
+                l.corner = finf(l.corner, 0.0, 2000.0, 0.0);
+                l.border = finf(l.border, 0.0, 200.0, 0.0);
+                l.shadow = finf(l.shadow, 0.0, 400.0, 0.0);
+                l.shadow_opacity = finf(l.shadow_opacity, 0.0, 1.0, 0.6);
+                l.chroma_tolerance = finf(l.chroma_tolerance, 0.01, 1.0, 0.35);
+                l.lut_mix = finf(l.lut_mix, 0.0, 1.0, 1.0);
+                for v in &mut l.crop {
+                    *v = finf(*v, 0.0, 16384.0, 0.0);
+                }
+                for v in &mut l.lift {
+                    *v = finf(*v, -1.0, 1.0, 0.0);
+                }
+                for v in l.gamma.iter_mut().chain(l.gain.iter_mut()) {
+                    *v = finf(*v, 0.05, 5.0, 1.0);
+                }
+                if let Some(lut) = &l.lut
+                    && (!lut.is_absolute() || lut.extension().map(|e| !e.eq_ignore_ascii_case("cube")).unwrap_or(true)) {
+                        l.lut = None;
+                    }
+                c.cursor.radius = finf(c.cursor.radius, 1.0, 500.0, 34.0);
+                match &mut c.content {
+                    ClipContent::Text(t) => {
+                        t.size = finf(t.size, 4.0, 600.0, 64.0);
+                        t.padding = finf(t.padding, 0.0, 400.0, 18.0);
+                        t.corner = finf(t.corner, 0.0, 400.0, 12.0);
+                        t.typewriter = finf(t.typewriter, 0.0, 120.0, 0.0);
+                        if t.text.len() > 20_000 {
+                            t.text.truncate(20_000);
+                        }
+                    }
+                    ClipContent::Shape(sh) => {
+                        sh.w = finf(sh.w, 1.0, 20000.0, 100.0);
+                        sh.h = finf(sh.h, 1.0, 20000.0, 100.0);
+                        sh.stroke_width = finf(sh.stroke_width, 0.0, 400.0, 4.0);
+                        sh.amount = finf(sh.amount, 0.0, 255.0, 10.0);
+                    }
+                    ClipContent::Media { .. } => {}
+                }
+            }
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            let mut keep: Vec<Clip> = vec![];
+            for c in clips {
+                if keep.last().map(|l| c.start < l.end() - 1e-6).unwrap_or(false) {
+                    stray.push(c);
+                } else {
+                    keep.push(c);
+                }
+            }
+            self.tracks[ti].clips = keep;
+        }
+        let mut tids = std::collections::HashSet::new();
+        for ti in 0..self.tracks.len() {
+            if !tids.insert(self.tracks[ti].id) {
+                self.tracks[ti].id = self.next_id;
+                self.next_id += 1;
+            }
+        }
+        if self.tracks.is_empty() {
+            self.add_track();
+        }
+        // overlapping clips move to a free track instead of being lost
+        for c in stray {
+            let n = self.tracks.len();
+            self.place_clip(c, n);
+        }
+        for z in &mut self.zooms {
+            z.time = fin(z.time, 0.0, 1e7, 0.0);
+            z.ramp = finf(z.ramp, 0.0, 60.0, 0.5);
+            z.scale = finf(z.scale, 1.0, 8.0, 1.0);
+            z.cx = finf(z.cx, 0.0, w, w / 2.0);
+            z.cy = finf(z.cy, 0.0, h, h / 2.0);
+        }
+        for m in &mut self.markers {
+            m.time = fin(m.time, 0.0, 1e7, 0.0);
+        }
+    }
+
+    /// Clamp a clip's start/duration so it doesn't overlap its neighbours
+    /// or run past the end of its media.
+    pub fn fix_clip(&mut self, id: Id) {
+        let min = self.min_len();
+        let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = self.tracks[ti].clips[ci].clone();
+        let media_max = c
+            .media_id()
+            .and_then(|m| self.media(m))
+            .filter(|m| m.kind != MediaKind::Image)
+            .map(|m| ((m.duration - c.src_in) / c.speed).max(min));
+        let tr = &self.tracks[ti];
+        let prev = tr.clips.iter().filter(|o| o.id != id && o.start < c.start + 1e-6).map(|o| o.end()).fold(0.0, f64::max);
+        let next = tr.clips.iter().filter(|o| o.id != id && o.start >= c.start - 1e-6 && o.start > prev).map(|o| o.start).fold(f64::MAX, f64::min);
+        let cm = &mut self.tracks[ti].clips[ci];
+        cm.start = cm.start.max(prev);
+        if next < f64::MAX && cm.start > next - min {
+            cm.start = (next - min).max(prev);
+        }
+        let mut max_dur = next - cm.start;
+        if let Some(md) = media_max {
+            max_dur = max_dur.min(md);
+        }
+        cm.duration = cm.duration.min(max_dur).max(min.min(max_dur.max(0.0)));
+        self.tracks[ti].sort();
     }
 }
 
 /// Snapshot-based undo history.
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Project>,
+    undo: std::collections::VecDeque<Project>,
     redo: Vec<Project>,
 }
 
 impl History {
     pub fn push(&mut self, before: Project) {
-        if self.undo.last() == Some(&before) {
+        if self.undo.back() == Some(&before) {
             return;
         }
-        self.undo.push(before);
+        self.undo.push_back(before);
         if self.undo.len() > 200 {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
         self.redo.clear();
     }
     pub fn undo(&mut self, current: &mut Project) -> bool {
-        if let Some(p) = self.undo.pop() {
+        if let Some(p) = self.undo.pop_back() {
             self.redo.push(std::mem::replace(current, p));
             true
         } else {
@@ -847,7 +1077,7 @@ impl History {
     }
     pub fn redo(&mut self, current: &mut Project) -> bool {
         if let Some(p) = self.redo.pop() {
-            self.undo.push(std::mem::replace(current, p));
+            self.undo.push_back(std::mem::replace(current, p));
             true
         } else {
             false
@@ -895,6 +1125,53 @@ mod tests {
         assert_eq!(clips[1].src_in, 5.0);
         assert!((p.duration() - 7.0).abs() < 1e-9);
         assert_ne!(clips[0].id, clips[1].id);
+    }
+
+    #[test]
+    fn review_regressions() {
+        // M3: a clip at negative time must not end up overlapping
+        let (mut p, _) = proj_with_clip(5.0);
+        p.tracks[0].clips[0].start = 1.0;
+        let mut c = p.make_clip(ClipContent::Media { media_id: 999 }, -3.0, 3.5);
+        c.start = -3.0;
+        let ti = p.place_clip(c, 0);
+        assert_ne!(ti, 0, "overlapping clip must go to another track");
+        // stale fades after cut_range (tail trim)
+        let (mut p, id) = proj_with_clip(10.0);
+        p.clip_mut(id).unwrap().fade_out = 3.0;
+        p.cut_range(2.0, 10.0, false);
+        assert_eq!(p.tracks[0].clips[0].fade_out, 0.0);
+        // validate: hostile numbers and paths
+        let (mut p, id) = proj_with_clip(10.0);
+        p.width = 0;
+        p.fps = 0;
+        p.next_id = u64::MAX;
+        p.media[0].path = "https://example.com/x.mp3".into();
+        p.clip_mut(id).unwrap().speed = 0.0;
+        let mut dup = p.clip(id).unwrap().clone();
+        dup.start = 1.0;
+        p.tracks[0].clips.push(dup);
+        p.validate();
+        assert!(p.width >= 16 && p.fps >= 1 && p.next_id < u64::MAX / 2);
+        assert!(!p.media[0].path.to_string_lossy().contains("://"));
+        assert!(p.clip(id).unwrap().speed >= 0.1);
+        let ids: std::collections::HashSet<_> = p.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+        assert_eq!(ids.len(), 2, "duplicate clip id must be renumbered");
+        for t in &p.tracks {
+            for w in t.clips.windows(2) {
+                assert!(w[1].start >= w[0].end() - 1e-9);
+            }
+        }
+        // split never leaves a clip shorter than one frame
+        let (mut p, id) = proj_with_clip(10.0);
+        assert!(p.split_clip(id, 10.0 - 0.02).is_none());
+        // fix_clip keeps a clip inside its gap
+        let (mut p, id) = proj_with_clip(4.0);
+        let c2 = p.make_clip(ClipContent::Media { media_id: 999 }, 5.0, 2.0);
+        p.place_clip(c2, 0);
+        p.clip_mut(id).unwrap().duration = 9.0;
+        p.fix_clip(id);
+        assert!(p.clip(id).unwrap().end() <= 5.0 + 1e-9);
     }
 
     #[test]

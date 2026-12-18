@@ -225,12 +225,11 @@ impl App {
                     set(true, true);
                 }
             });
-            if ui.button("Remove transitions").clicked() {
-                if let Some(c) = sel.and_then(|id| self.project.clip_mut(id)) {
+            if ui.button("Remove transitions").clicked()
+                && let Some(c) = sel.and_then(|id| self.project.clip_mut(id)) {
                     c.trans_in = None;
                     c.trans_out = None;
                 }
-            }
         });
         if sel.is_none() {
             ui.label(RichText::new("Select a clip on the timeline first.").weak().small());
@@ -481,11 +480,10 @@ impl App {
             } else if ui.button("✂ Remove silences").clicked() {
                 self.remove_silences();
             }
-            if let Some((a, b)) = self.range {
-                if ui.button("🔇 Silence selection").clicked() {
+            if let Some((a, b)) = self.range
+                && ui.button("🔇 Silence selection").clicked() {
                     self.project.silence_range(a, b);
                 }
-            }
         });
 
         ui.add_space(10.0);
@@ -534,7 +532,8 @@ impl App {
             let dur = (src / new).min(next - c.start);
             let cm = &mut self.project.tracks[ti].clips[ci];
             cm.speed = new;
-            cm.duration = dur.max(0.05);
+            cm.duration = dur.max(0.01);
+            self.project.fix_clip(id);
         }
         if (c.speed - 1.0).abs() > 1e-3 {
             ui.label(RichText::new("Sound keeps its pitch when sped up or slowed down.").weak().small());
@@ -542,6 +541,11 @@ impl App {
     }
 
     pub fn properties(&mut self, ui: &mut egui::Ui) {
+        // whatever was edited here, keep the clip inside its gap
+        if let Some(id) = self.selected
+            && self.tl_idle() {
+                self.project.fix_clip(id);
+            }
         ui.add_space(4.0);
         ui.heading("Properties");
         ui.separator();
@@ -609,16 +613,14 @@ impl App {
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                if let Some(f) = fit {
-                    if ui.button("Fit").clicked() {
+                if let Some(f) = fit
+                    && ui.button("Fit").clicked() {
                         *x = f;
                     }
-                }
-                if let Some(s) = fill_scale {
-                    if ui.button("Fill").clicked() {
+                if let Some(s) = fill_scale
+                    && ui.button("Fill").clicked() {
                         *x = Xform { cx: pw as f32 / 2.0, cy: ph as f32 / 2.0, scale: s, rotation: 0.0 };
                     }
-                }
                 if ui.button("Centre").clicked() {
                     x.cx = pw as f32 / 2.0;
                     x.cy = ph as f32 / 2.0;
@@ -734,14 +736,13 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     let name = l.lut.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string());
-                    if ui.button(if name.is_some() { "Change LUT…" } else { "Load .cube LUT…" }).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).pick_file() {
+                    if ui.button(if name.is_some() { "Change LUT…" } else { "Load .cube LUT…" }).clicked()
+                        && let Some(p) = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).pick_file() {
                             match crate::color::Cube::load(&p) {
                                 Ok(_) => l.lut = Some(p),
                                 Err(e) => self.error = Some(format!("Could not use that LUT: {e}")),
                             }
                         }
-                    }
                     if let Some(n) = name {
                         ui.label(RichText::new(n).small());
                         if ui.small_button("✕").clicked() {

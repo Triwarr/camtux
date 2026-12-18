@@ -55,6 +55,11 @@ fn clip_color(p: &Project, c: &Clip) -> Color32 {
 }
 
 impl App {
+    /// No timeline drag in progress.
+    pub fn tl_idle(&self) -> bool {
+        self.tl.drag.is_none()
+    }
+
     pub fn timeline_ui(&mut self, ui: &mut egui::Ui) {
         // ---- controls row
         ui.horizontal(|ui| {
@@ -212,8 +217,8 @@ impl App {
             }
         }
         // ghost of a clip being moved
-        if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag {
-            if let (Some(c), true) = (self.project.clip(id), to_track < self.project.tracks.len()) {
+        if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
+            && let (Some(c), true) = (self.project.clip(id), to_track < self.project.tracks.len()) {
                 let lr = lane_rect(to_track);
                 let ok = self.project.tracks[to_track].fits(to_start, c.duration, Some(id)) && !self.project.tracks[to_track].locked;
                 let cr = Rect::from_min_max(pos2(t2x(to_start), lr.top() + 3.0), pos2(t2x(to_start + c.duration), lr.bottom() - 3.0));
@@ -222,7 +227,6 @@ impl App {
                 self.draw_clip(&clip_painter, &g, cr, 0.85, false, false);
                 clip_painter.rect_stroke(cr, 4.0, Stroke::new(2.0, if ok { ACCENT } else { Color32::RED }), StrokeKind::Inside);
             }
-        }
 
         // zoom-n-pan markers on the ruler
         for z in &self.project.zooms {
@@ -364,23 +368,20 @@ impl App {
             }
             None
         };
-        if let Some(hp) = resp.hover_pos() {
-            if let Some((_, _, e)) = hit(self, hp) {
-                if e != 0 {
+        if let Some(hp) = resp.hover_pos()
+            && let Some((_, _, e)) = hit(self, hp)
+                && e != 0 {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 }
-            }
-        }
 
         // media dropped from the bin
-        if let Some(dm) = resp.dnd_hover_payload::<DragMedia>() {
-            if let Some(p) = resp.hover_pos() {
+        if let Some(dm) = resp.dnd_hover_payload::<DragMedia>()
+            && let Some(p) = resp.hover_pos() {
                 let _ = dm;
                 painter.line_segment([pos2(p.x, rect.top()), pos2(p.x, rect.bottom())], Stroke::new(1.0, Color32::WHITE));
             }
-        }
-        if let Some(dm) = resp.dnd_release_payload::<DragMedia>() {
-            if let Some(p) = resp.hover_pos().or(ui.input(|i| i.pointer.hover_pos())) {
+        if let Some(dm) = resp.dnd_release_payload::<DragMedia>()
+            && let Some(p) = resp.hover_pos().or(ui.input(|i| i.pointer.hover_pos())) {
                 let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
                 let dur = self.project.media(dm.0).map(|m| m.duration).unwrap_or(1.0);
                 let ti = track_at(p.y).unwrap_or(0);
@@ -388,7 +389,6 @@ impl App {
                 let tid = self.project.tracks[ti].id;
                 self.add_media_clip(dm.0, Placement { track_id: tid, start: t, role: Role::Normal });
             }
-        }
 
         let press = ui.input(|i| i.pointer.press_origin());
         let shift = ui.input(|i| i.modifiers.shift);
@@ -409,9 +409,9 @@ impl App {
                 .collect();
             Some((id, cr, pts))
         });
-        if resp.double_clicked() {
-            if let (Some((id, cr, pts)), Some(p)) = (&env_geom, resp.interact_pointer_pos()) {
-                if cr.contains(p) {
+        if resp.double_clicked()
+            && let (Some((id, cr, pts)), Some(p)) = (&env_geom, resp.interact_pointer_pos())
+                && cr.contains(p) {
                     let hit = pts.iter().position(|q| (*q - p).length() < 7.0);
                     if let Some(c) = self.project.clip_mut(*id) {
                         match hit {
@@ -426,17 +426,14 @@ impl App {
                         }
                     }
                 }
-            }
-        }
         let env_hit = env_geom.as_ref().and_then(|(id, _, pts)| {
             let p = press?;
             pts.iter().position(|q| (*q - p).length() < 7.0).map(|idx| (*id, idx))
         });
-        if let (Some(hp), Some((_, _, pts))) = (resp.hover_pos(), &env_geom) {
-            if pts.iter().any(|q| (*q - hp).length() < 7.0) {
+        if let (Some(hp), Some((_, _, pts))) = (resp.hover_pos(), &env_geom)
+            && pts.iter().any(|q| (*q - hp).length() < 7.0) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
-        }
         if resp.drag_started() {
             if let (Some((id, idx)), true) = (env_hit, press.is_some()) {
                 self.tl.drag = Some(Drag::EnvPoint { id, idx });
@@ -465,8 +462,8 @@ impl App {
                 }
             }
         }
-        if resp.dragged() {
-            if let (Some(d), Some(p)) = (self.tl.drag, resp.interact_pointer_pos()) {
+        if resp.dragged()
+            && let (Some(d), Some(p)) = (self.tl.drag, resp.interact_pointer_pos()) {
                 let t = x2t(p.x).max(0.0);
                 match d {
                     Drag::Scrub => self.seek(t),
@@ -506,25 +503,22 @@ impl App {
                     }
                 }
             }
-        }
         if resp.drag_stopped() {
-            if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag {
-                if to_track < self.project.tracks.len() {
+            if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
+                && to_track < self.project.tracks.len() {
                     let fits = self.project.tracks[to_track].fits(to_start, self.project.clip(id).map(|c| c.duration).unwrap_or(0.0), Some(id))
                         && !self.project.tracks[to_track].locked;
-                    if fits {
-                        if let Some(mut c) = self.project.remove_clip(id) {
+                    if fits
+                        && let Some(mut c) = self.project.remove_clip(id) {
                             c.start = to_start;
                             self.project.tracks[to_track].clips.push(c);
                             self.project.tracks[to_track].sort();
                         }
-                    }
                 }
-            }
             self.tl.drag = None;
         }
-        if resp.clicked() {
-            if let Some(p) = resp.interact_pointer_pos() {
+        if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos() {
                 if p.y < rect.top() + RULER_H && p.x >= lane_x0 {
                     self.seek(x2t(p.x));
                 } else if let Some((_, id, _)) = hit(self, p) {
@@ -536,7 +530,6 @@ impl App {
                     self.seek(x2t(p.x));
                 }
             }
-        }
         if let Some(id) = self.selected {
             resp.context_menu(|ui| {
                 if ui.button("Split at playhead").clicked() {
@@ -597,14 +590,15 @@ impl App {
             let next = tr.clips.iter().filter(|o| o.id != id && o.start >= c.end() - 1e-6).map(|o| o.start).fold(f64::MAX, f64::min);
             (prev, next)
         };
-        let min_len = 1.0 / self.project.fps as f64;
+        let min_len = self.project.min_len();
         let cm = &mut self.project.tracks[ti].clips[ci];
         if left {
             let mut lo = prev_end;
             if media_dur.is_some() {
                 lo = lo.max(c.start - c.src_in / c.speed);
             }
-            let ns = t.clamp(lo, c.end() - min_len);
+            let hi = (c.end() - min_len).max(lo);
+            let ns = t.clamp(lo.min(hi), hi);
             let d = ns - c.start;
             cm.start = ns;
             cm.duration = c.duration - d;
@@ -616,7 +610,8 @@ impl App {
             if let Some(md) = media_dur {
                 hi = hi.min(c.start + (md - c.src_in) / c.speed);
             }
-            let ne = t.clamp(c.start + min_len, hi);
+            let lo = (c.start + min_len).min(hi.max(c.start));
+            let ne = t.clamp(lo, hi.max(lo));
             cm.duration = ne - c.start;
         }
     }
@@ -628,8 +623,8 @@ impl App {
         let inner = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
         let media = c.media_id().and_then(|m| self.project.media(m));
         // thumbnail
-        if let (Some(m), false) = (media, c.hide_video) {
-            if let Some(tex) = self.thumbs.get(&m.id) {
+        if let (Some(m), false) = (media, c.hide_video)
+            && let Some(tex) = self.thumbs.get(&m.id) {
                 let h = cr.height() - 4.0;
                 let sz = tex.resolution_vec2();
                 let w = h * sz.x / sz.y.max(1.0);
@@ -638,11 +633,10 @@ impl App {
                     inner.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.linear_multiply(alpha));
                 }
             }
-        }
         // waveform
-        if let Some(m) = media {
-            if m.has_audio && !c.mute_audio {
-                if let Some(pk) = self.peaks.get(&m.id) {
+        if let Some(m) = media
+            && m.has_audio && !c.mute_audio
+                && let Some(pk) = self.peaks.get(&m.id) {
                     let audio_only = m.kind == MediaKind::Audio || c.hide_video;
                     let wr = if audio_only {
                         cr.shrink2(vec2(0.0, 4.0))
@@ -665,8 +659,6 @@ impl App {
                         x += 2.0;
                     }
                 }
-            }
-        }
         // fades & transitions
         let pps = self.pps;
         if c.fade_in > 0.0 {

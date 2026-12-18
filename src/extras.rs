@@ -12,11 +12,22 @@ use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 
 pub const WHISPER_MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+/// SHA-1 of ggml-base.bin as published in whisper.cpp's model table; the
+/// download is only accepted if it matches.
+pub const WHISPER_MODEL_SHA1: &str = "465707469ff3a37a2b9b8d8f89f2f99de7299dac";
+
+/// Run a background job, turning a panic into an error result.
+fn guarded<T: Send + 'static>(tx: std::sync::mpsc::Sender<Result<T, String>>, f: impl FnOnce() -> Result<T, String> + Send + 'static) {
+    std::thread::spawn(move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("internal error".into()));
+        let _ = tx.send(r);
+    });
+}
 
 #[derive(Default)]
 pub struct Jobs {
-    pub captions: Option<Receiver<Result<Vec<(f64, f64, String)>, String>>>,
-    pub duck: Option<(Id, Receiver<Result<Vec<(f64, f64)>, String>>)>,
+    pub captions: Option<(u64, Receiver<Result<Vec<(f64, f64, String)>, String>>)>,
+    pub duck: Option<(Id, u64, Receiver<Result<Vec<(f64, f64)>, String>>)>,
     pub model_dl: Option<Receiver<Result<PathBuf, String>>>,
 }
 
@@ -84,12 +95,11 @@ fn merge(mut v: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
     v.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<(f64, f64)> = vec![];
     for (a, b) in v {
-        if let Some(last) = out.last_mut() {
-            if a <= last.1 + gap {
+        if let Some(last) = out.last_mut()
+            && a <= last.1 + gap {
                 last.1 = last.1.max(b);
                 continue;
             }
-        }
         out.push((a, b));
     }
     out
@@ -242,7 +252,7 @@ impl App {
         let p = self.project.clone();
         let range = self.range;
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
+        guarded(tx, move || {
             let r = (|| -> anyhow::Result<Vec<(f64, f64, String)>> {
                 let (from, to) = range.unwrap_or((0.0, p.duration()));
                 let dir = media::cache_dir().join(format!("asr-{}", std::process::id()));
@@ -252,12 +262,18 @@ impl App {
                 if g.audible_clips == 0 {
                     anyhow::bail!("There is no sound to transcribe");
                 }
+                let (gargs, gfile) = export::graph_args(&g.filter);
                 let st = Command::new("ffmpeg")
                     .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+                    .stdin(std::process::Stdio::null())
                     .args(&g.inputs)
-                    .args(["-filter_complex", &g.filter, "-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
+                    .args(&gargs)
+                    .args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
                     .arg(&wav)
                     .status()?;
+                if let Some(f) = gfile {
+                    let _ = std::fs::remove_file(f);
+                }
                 if !st.success() {
                     anyhow::bail!("could not mix the audio");
                 }
@@ -283,25 +299,36 @@ impl App {
                 let _ = std::fs::remove_dir_all(&dir);
                 Ok(items.into_iter().map(|(a, b, t)| (a + from, b + from, t)).collect())
             })();
-            let _ = tx.send(r.map_err(|e| format!("{e:#}")));
+            r.map_err(|e| format!("{e:#}"))
         });
-        self.jobs.captions = Some(rx);
+        self.jobs.captions = Some((self.edit_gen, rx));
         self.status = "Transcribing… this can take a while for long recordings.".into();
     }
 
     pub fn download_whisper_model(&mut self) {
         let path = whisper_model_path();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = std::fs::create_dir_all(path.parent().unwrap());
+        guarded(tx, move || {
+            let Some(dir) = path.parent() else { return Err("bad model path".into()) };
+            let _ = std::fs::create_dir_all(dir);
             let tmp = path.with_extension("part");
-            let r = Command::new("curl").args(["-L", "--fail", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
+            let r = Command::new("curl").args(["-L", "--fail", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
             let r = match r {
-                Ok(s) if s.success() => std::fs::rename(&tmp, &path).map(|_| path.clone()).map_err(|e| e.to_string()),
+                Ok(s) if s.success() => {
+                    let sum = Command::new("sha1sum").arg(&tmp).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string());
+                    if sum.as_deref() == Some(WHISPER_MODEL_SHA1) {
+                        std::fs::rename(&tmp, &path).map(|_| path.clone()).map_err(|e| e.to_string())
+                    } else {
+                        Err("the downloaded model doesn't match the expected checksum, so it was discarded.\nYou can download a whisper.cpp model yourself and point CAMTUX_WHISPER_MODEL at it.".to_string())
+                    }
+                }
                 Ok(s) => Err(format!("download failed ({s})")),
                 Err(e) => Err(format!("could not run curl: {e}")),
             };
-            let _ = tx.send(r);
+            if r.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            r
         });
         self.jobs.model_dl = Some(rx);
         self.status = "Downloading speech model (≈150 MB)…".into();
@@ -332,7 +359,7 @@ impl App {
         }
         let p = self.project.clone();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
+        guarded(tx, move || {
             let r = (|| -> anyhow::Result<Vec<(f64, f64)>> {
                 let mut speech = vec![];
                 for v in &voices {
@@ -351,10 +378,10 @@ impl App {
                 }
                 Ok(merge(speech, 0.8))
             })();
-            let _ = tx.send(r.map_err(|e| format!("{e:#}")));
+            r.map_err(|e| format!("{e:#}"))
         });
         self.duck_db = duck_db;
-        self.jobs.duck = Some((music_id, rx));
+        self.jobs.duck = Some((music_id, self.edit_gen, rx));
         self.status = "Finding speech…".into();
     }
 
@@ -386,10 +413,14 @@ impl App {
             self.error = Some("Freeze frame works on video clips.".into());
             return;
         };
+        if self.project.find_clip(c.id).map(|(ti, _)| self.project.tracks[ti].locked).unwrap_or(true) {
+            self.error = Some("That clip's track is locked.".into());
+            return;
+        }
         let png = media::cache_dir().join(format!("freeze-{}-{}.png", c.id, (c.src_at(t) * 1000.0) as u64));
         let ok = media::ffmpeg()
             .args(["-y", "-ss", &format!("{:.4}", c.src_at(t))])
-            .arg("-i")
+            .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
             .arg(&m.path)
             .args(["-frames:v", "1"])
             .arg(&png)
@@ -446,9 +477,11 @@ impl App {
     // ------------------------------------------------------------ jobs
 
     pub fn poll_jobs(&mut self) {
-        if let Some(rx) = &self.jobs.captions {
-            if let Ok(r) = rx.try_recv() {
+        if let Some((job_gen, rx)) = &self.jobs.captions
+            && let Ok(r) = rx.try_recv() {
+                let stale = *job_gen != self.edit_gen;
                 self.jobs.captions = None;
+                let r = if stale && r.is_ok() { Err("the project changed while transcribing; run Auto captions again.".to_string()) } else { r };
                 match r {
                     Ok(items) if items.is_empty() => self.status = "No speech found.".into(),
                     Ok(items) => {
@@ -459,11 +492,12 @@ impl App {
                     Err(e) => self.error = Some(format!("Auto captions failed:\n{e}")),
                 }
             }
-        }
-        if let Some((id, rx)) = &self.jobs.duck {
-            if let Ok(r) = rx.try_recv() {
+        if let Some((id, job_gen, rx)) = &self.jobs.duck
+            && let Ok(r) = rx.try_recv() {
                 let id = *id;
+                let stale = *job_gen != self.edit_gen;
                 self.jobs.duck = None;
+                let r = if stale && r.is_ok() { Err("the project changed while analysing; run ducking again.".to_string()) } else { r };
                 match r {
                     Ok(speech) => {
                         let g = 10f32.powf(self.duck_db / 20.0);
@@ -486,43 +520,76 @@ impl App {
                     Err(e) => self.error = Some(format!("Ducking failed:\n{e}")),
                 }
             }
-        }
-        if let Some(rx) = &self.jobs.model_dl {
-            if let Ok(r) = rx.try_recv() {
+        if let Some(rx) = &self.jobs.model_dl
+            && let Ok(r) = rx.try_recv() {
                 self.jobs.model_dl = None;
                 match r {
                     Ok(p) => self.status = format!("Speech model saved to {}", p.display()),
                     Err(e) => self.error = Some(format!("Model download failed: {e}")),
                 }
             }
-        }
     }
 
     // ------------------------------------------------------------ autosave & recents
 
+    /// Recovery data lives in the data dir (cache cleaners don't touch it),
+    /// one file per running instance.
+    pub fn autosave_dir() -> PathBuf {
+        let d = dirs::state_dir().or_else(dirs::data_dir).unwrap_or_else(std::env::temp_dir).join("camtux").join("autosave");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
     pub fn autosave_path() -> PathBuf {
-        media::cache_dir().join("autosave.camtux")
+        Self::autosave_dir().join(format!("autosave-{}.camtux", std::process::id()))
+    }
+
+    /// An autosave left behind by an instance that is no longer running.
+    pub fn find_orphan_autosave() -> Option<PathBuf> {
+        let me = std::process::id();
+        let rd = std::fs::read_dir(Self::autosave_dir()).ok()?;
+        let mut found: Vec<(std::time::SystemTime, PathBuf)> = vec![];
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name()?.to_string_lossy().to_string();
+            let Some(pid) = name.strip_prefix("autosave-").and_then(|n| n.strip_suffix(".camtux")).and_then(|n| n.parse::<u32>().ok()) else { continue };
+            if pid == me {
+                continue;
+            }
+            let alive = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim() == "camtux").unwrap_or(false);
+            if !alive {
+                found.push((e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p));
+            }
+        }
+        found.sort();
+        found.pop().map(|f| f.1)
     }
 
     pub fn autosave_tick(&mut self) {
-        if self.last_autosave.elapsed().as_secs() < 60 {
-            return;
+        if self.recover.is_some() || self.last_autosave.elapsed().as_secs() < 60 {
+            return; // never touch autosaves while a recovery is being offered
         }
         self.last_autosave = std::time::Instant::now();
+        let path = Self::autosave_path();
         if self.dirty() {
-            let _ = self.project.save(&Self::autosave_path());
-            if let Some(p) = &self.path {
-                let _ = std::fs::write(media::cache_dir().join("autosave.origin"), p.to_string_lossy().as_bytes());
-            } else {
-                let _ = std::fs::remove_file(media::cache_dir().join("autosave.origin"));
+            let _ = self.project.save(&path);
+            match &self.path {
+                Some(p) => {
+                    let _ = std::fs::write(path.with_extension("origin"), p.to_string_lossy().as_bytes());
+                }
+                None => {
+                    let _ = std::fs::remove_file(path.with_extension("origin"));
+                }
             }
         } else {
-            let _ = std::fs::remove_file(Self::autosave_path());
+            Self::clear_autosave();
         }
     }
 
     pub fn clear_autosave() {
-        let _ = std::fs::remove_file(Self::autosave_path());
+        let p = Self::autosave_path();
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(p.with_extension("origin"));
     }
 
     pub fn load_recents() -> Vec<PathBuf> {

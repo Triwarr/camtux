@@ -53,6 +53,8 @@ impl Default for RecordSettings {
 
 #[derive(Clone, Debug, Default)]
 pub struct RecordedFiles {
+    /// Seconds each file started after the first one (for A/V alignment).
+    pub offsets: Vec<(PathBuf, f64)>,
     pub dir: PathBuf,
     pub screen: Option<PathBuf>,
     pub mic: Option<PathBuf>,
@@ -78,11 +80,10 @@ pub fn list_mics() -> Vec<(String, String)> {
             let l = line.trim();
             if let Some(n) = l.strip_prefix("Name: ") {
                 name = n.to_string();
-            } else if let Some(d) = l.strip_prefix("Description: ") {
-                if !name.ends_with(".monitor") && !name.is_empty() {
+            } else if let Some(d) = l.strip_prefix("Description: ")
+                && !name.ends_with(".monitor") && !name.is_empty() {
                     v.push((name.clone(), d.to_string()));
                 }
-            }
         }
     }
     v
@@ -125,6 +126,8 @@ struct Proc {
     name: &'static str,
     child: Child,
     stop: Stop,
+    started: Instant,
+    file: Option<PathBuf>,
 }
 
 pub struct Recording {
@@ -164,15 +167,14 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32)) -> st
         let t0 = Instant::now();
         let mut log: Vec<(f32, f32, f32)> = vec![];
         while !stop.load(Ordering::Relaxed) {
-            if let Ok(cookie) = conn.query_pointer(root) {
-                if let Ok(r) = cookie.reply() {
+            if let Ok(cookie) = conn.query_pointer(root)
+                && let Ok(r) = cookie.reply() {
                     let t = t0.elapsed().as_secs_f32();
                     let p = (t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1);
                     if log.last().map(|l| l.1 != p.1 || l.2 != p.2).unwrap_or(true) {
                         log.push(p);
                     }
                 }
-            }
             std::thread::sleep(Duration::from_millis(16));
         }
         let _ = std::fs::write(&path, serde_json::to_string(&log).unwrap_or_default());
@@ -285,12 +287,12 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             let pipe = gchild.stdout.take().unwrap();
             let mut enc = ff();
             enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
                 .arg(&screen)
                 .stdin(Stdio::from(pipe));
             let echild = enc.spawn().context("could not start ffmpeg")?;
-            procs.push(Proc { name: "screen-capture", child: gchild, stop: Stop::Interrupt });
-            procs.push(Proc { name: "screen-encode", child: echild, stop: Stop::Wait });
+            procs.push(Proc { name: "screen-capture", child: gchild, stop: Stop::Interrupt, started: Instant::now(), file: None });
+            procs.push(Proc { name: "screen-encode", child: echild, stop: Stop::Wait, started: Instant::now(), file: Some(screen.clone()) });
             portal_stop = Some(stop);
             keep_fd = Some(fd);
         } else {
@@ -308,9 +310,9 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             c.args(["-f", "x11grab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
                 .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                 .args(["-i", &format!("{display}+{x},{y}")])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
                 .arg(&screen);
-            procs.push(Proc { name: "screen", child: c.spawn().context("could not start ffmpeg")?, stop: Stop::Quit });
+            procs.push(Proc { name: "screen", child: c.spawn().context("could not start ffmpeg")?, stop: Stop::Quit, started: Instant::now(), file: Some(screen.clone()) });
             let stop = Arc::new(AtomicBool::new(false));
             cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop, (x as f32, y as f32))));
         }
@@ -320,27 +322,26 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     if let Some(src) = &settings.mic {
         let p = dir.join("microphone.wav");
         if let Ok(c) = audio_cmd(src, &p).spawn() {
-            procs.push(Proc { name: "mic", child: c, stop: Stop::Quit });
+            procs.push(Proc { name: "mic", child: c, stop: Stop::Quit, started: Instant::now(), file: Some(p.clone()) });
             files.mic = Some(p);
         }
     }
-    if settings.system_audio {
-        if let Some(mon) = default_monitor() {
+    if settings.system_audio
+        && let Some(mon) = default_monitor() {
             let p = dir.join("system-audio.wav");
             if let Ok(c) = audio_cmd(&mon, &p).spawn() {
-                procs.push(Proc { name: "system", child: c, stop: Stop::Quit });
+                procs.push(Proc { name: "system", child: c, stop: Stop::Quit, started: Instant::now(), file: Some(p.clone()) });
                 files.system = Some(p);
             }
         }
-    }
     if let Some(dev) = &settings.webcam {
         let p = dir.join("webcam.mp4");
         let mut c = ff();
         c.args(["-f", "v4l2", "-i", dev])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
             .arg(&p);
         if let Ok(ch) = c.spawn() {
-            procs.push(Proc { name: "webcam", child: ch, stop: Stop::Quit });
+            procs.push(Proc { name: "webcam", child: ch, stop: Stop::Quit, started: Instant::now(), file: Some(p.clone()) });
             files.webcam = Some(p);
         }
     }
@@ -386,6 +387,41 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     Ok(rec)
 }
 
+impl Drop for Recording {
+    /// Never leave recorders running: if a Recording is dropped without
+    /// stop() (app closing, panic), stop and reap every child process.
+    fn drop(&mut self) {
+        if !self.procs.is_empty() {
+            let _ = self.stop_inner();
+        }
+    }
+}
+
+/// Rewrite a fragmented recording as a regular, seekable MP4. The fragmented
+/// original is kept if remuxing fails (it is still playable).
+fn finalize_mp4(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let tmp = path.with_extension("remux.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        let _ = std::fs::rename(&tmp, path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 impl Recording {
     fn stop_inner(&mut self) -> RecordedFiles {
         for p in &mut self.procs {
@@ -416,7 +452,18 @@ impl Recording {
                 }
             }
         }
+        let first = self.procs.iter().map(|p| p.started).min();
+        let mut offsets = vec![];
+        for p in &self.procs {
+            if let (Some(f), Some(first)) = (&p.file, first) {
+                offsets.push((f.clone(), p.started.duration_since(first).as_secs_f64()));
+            }
+        }
         self.procs.clear();
+        for f in [&self.files.screen, &self.files.webcam].into_iter().flatten() {
+            finalize_mp4(f);
+        }
+        self.files.offsets = offsets;
         if let Some((stop, h)) = self.cursor.take() {
             stop.store(true, Ordering::Relaxed);
             let _ = h.join();
@@ -441,29 +488,48 @@ impl Recording {
 
 // ------------------------------------------------------------ global toggle
 
-fn socket_path() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("camtux.sock")
+/// Per-user socket location: $XDG_RUNTIME_DIR, or a private 0700 directory
+/// in the user's cache (never a world-shared path like /tmp).
+fn socket_path() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()) {
+        return Some(d.join("camtux.sock"));
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let d = dirs::cache_dir()?.join("camtux").join("run");
+    std::fs::create_dir_all(&d).ok()?;
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).ok()?;
+    Some(d.join("camtux.sock"))
 }
 
 /// Send a command to a running CamTux (`camtux --toggle-record`).
 pub fn ipc_send(cmd: &str) -> bool {
-    match std::os::unix::net::UnixStream::connect(socket_path()) {
+    let Some(path) = socket_path() else { return false };
+    match std::os::unix::net::UnixStream::connect(path) {
         Ok(mut s) => s.write_all(cmd.as_bytes()).is_ok(),
         Err(_) => false,
     }
 }
 
-/// Listen for commands; each received line is forwarded on the channel.
+/// Listen for commands; each received message is forwarded on the channel.
+/// A socket that still belongs to another running instance is left alone.
 pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
     let (tx, rx) = channel();
-    let path = socket_path();
+    let Some(path) = socket_path() else { return rx };
+    if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        return rx; // another CamTux owns the shortcut socket
+    }
     let _ = std::fs::remove_file(&path);
     if let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let mut s = String::new();
-                let _ = std::io::Read::read_to_string(&mut { stream }, &mut s);
-                if tx.send(s.trim().to_string()).is_err() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&stream, 64), &mut buf);
+                let msg = String::from_utf8_lossy(&buf).trim().to_string();
+                if msg.is_empty() {
+                    continue;
+                }
+                if tx.send(msg).is_err() {
                     break;
                 }
                 on_msg();

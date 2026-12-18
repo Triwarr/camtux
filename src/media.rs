@@ -14,9 +14,28 @@ pub const MEDIA_EXTS: &[&str] = &[
 ];
 pub const DEFAULT_IMAGE_SECS: f64 = 5.0;
 
+/// Only allow ffmpeg to read local files and pipes: a media path can never
+/// make it fetch URLs or follow references inside playlists.
+pub const PROTOCOLS: &str = "file,pipe,fd";
+
+/// A media path is acceptable if it's an absolute path to an existing
+/// regular file (no URLs, protocol prefixes or relative paths).
+pub fn is_safe_media_path(p: &Path) -> bool {
+    p.is_absolute() && p.is_file()
+}
+
 pub fn ffmpeg() -> Command {
     let mut c = Command::new("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    c.stdin(Stdio::null());
+    c
+}
+
+/// ffprobe restricted to local files.
+pub fn ffprobe() -> Command {
+    let mut c = Command::new("ffprobe");
+    c.args(["-protocol_whitelist", PROTOCOLS]);
+    c.stdin(Stdio::null());
     c
 }
 
@@ -37,11 +56,15 @@ pub fn cache_dir() -> PathBuf {
 }
 
 pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !is_safe_media_path(path) {
+        return Err(anyhow!("not a local file"));
+    }
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let out = Command::new("ffprobe")
+    let out = ffprobe()
         .args([
             "-v",
             "error",
@@ -122,7 +145,10 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
 
 /// Decode a single frame (RGBA, straight alpha) scaled to fit in max_w x max_h.
 pub fn grab_frame(path: &Path, at: f64, max_w: u32, max_h: u32) -> Result<(u32, u32, Vec<u8>)> {
-    let tmp_probe = Command::new("ffprobe")
+    if !is_safe_media_path(path) {
+        return Err(anyhow!("not a local file"));
+    }
+    let tmp_probe = ffprobe()
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
         .arg(path)
         .output()?;
@@ -138,7 +164,7 @@ pub fn grab_frame(path: &Path, at: f64, max_w: u32, max_h: u32) -> Result<(u32, 
         cmd.args(["-ss", &format!("{at:.3}")]);
     }
     let out = cmd
-        .arg("-i")
+        .args(["-protocol_whitelist", PROTOCOLS, "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-an", "-vf"])
         .arg(format!("scale={w}:{h}"))
@@ -155,6 +181,9 @@ pub const PEAKS_PER_SEC: f64 = 100.0;
 
 /// Peak amplitude (0..1) per 10 ms of audio, cached on disk.
 pub fn peaks(path: &Path) -> Result<Vec<f32>> {
+    if !is_safe_media_path(path) {
+        return Err(anyhow!("not a local file"));
+    }
     let meta = std::fs::metadata(path)?;
     let key = format!(
         "{:x}",
@@ -171,7 +200,7 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
     }
     let rate = 8000u32;
     let mut child = ffmpeg()
-        .arg("-i")
+        .args(["-protocol_whitelist", PROTOCOLS, "-i"])
         .arg(path)
         .args(["-vn", "-ac", "1", "-ar", &rate.to_string(), "-f", "s16le", "-"])
         .stdout(Stdio::piped())

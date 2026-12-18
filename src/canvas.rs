@@ -81,7 +81,8 @@ impl App {
         }
         let canvas = Rect::from_center_size(area.center(), vec2(w.max(10.0), h.max(10.0)));
         let ppp = ui.ctx().pixels_per_point();
-        let want = (((canvas.width() * ppp) as u32 / 32) * 32).clamp(320, self.project.width.min(1920));
+        let max_w = self.project.width.clamp(16, 1920);
+        let want = (((canvas.width() * ppp) as u32 / 32) * 32).clamp(320.min(max_w), max_w);
         if self.playing.is_none() || self.preview_width == 0 {
             self.preview_width = want;
         }
@@ -122,15 +123,14 @@ impl App {
                 painter.text(zr.left_top() + vec2(4.0, 4.0), egui::Align2::LEFT_TOP, format!("Zoom {:.0}%", z.scale * 100.0), egui::FontId::proportional(12.0), Color32::from_rgb(240, 190, 60));
                 let handle = Rect::from_center_size(zr.right_bottom(), vec2(12.0, 12.0));
                 painter.rect_filled(handle, 2.0, Color32::from_rgb(240, 190, 60));
-                if resp.drag_started() {
-                    if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                if resp.drag_started()
+                    && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                         if handle.expand(4.0).contains(p) {
                             self.canvas.drag = Some(CDrag::ZoomScale { id: zid, orig: z.scale, d0: (p - c).length().max(1.0) });
                         } else if zr.contains(p) {
                             self.canvas.drag = Some(CDrag::ZoomMove { id: zid, start: p, orig: (ccx, ccy) });
                         }
                     }
-                }
                 if let Some(p) = pointer {
                     if handle.expand(4.0).contains(p) {
                         ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
@@ -141,39 +141,34 @@ impl App {
             }
         } else if self.playing.is_none() {
             // ---- clip selection & handles
-            if let Some(id) = self.selected {
-                if let Some(c) = self.project.clip(id).cloned().filter(|c| c.active_at(self.playhead)) {
-                    if let Some((q, _, _)) = self.clip_quad(&c, canvas) {
+            if let Some(id) = self.selected
+                && let Some(c) = self.project.clip(id).cloned().filter(|c| c.active_at(self.playhead))
+                    && let Some((q, _, _)) = self.clip_quad(&c, canvas) {
                         painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.5, ACCENT)));
                         for p in q {
                             painter.rect_filled(Rect::from_center_size(p, vec2(10.0, 10.0)), 2.0, ACCENT);
                         }
-                        if let Some(p) = pointer {
-                            if q.iter().any(|h| (*h - p).length() < 8.0) {
+                        if let Some(p) = pointer
+                            && q.iter().any(|h| (*h - p).length() < 8.0) {
                                 ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
                             }
-                        }
                     }
-                }
-            }
-            if resp.drag_started() || resp.clicked() {
-                if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+            if (resp.drag_started() || resp.clicked())
+                && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                     let mut started = false;
                     // corner handle of the selection?
-                    if let Some(c) = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead)) {
-                        if let Some((q, _, _)) = self.clip_quad(&c, canvas) {
-                            if q.iter().any(|h| (*h - p).length() < 9.0) && resp.drag_started() {
+                    if let Some(c) = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead))
+                        && let Some((q, _, _)) = self.clip_quad(&c, canvas)
+                            && q.iter().any(|h| (*h - p).length() < 9.0) && resp.drag_started() {
                                 let center = pos2((q[0].x + q[2].x) / 2.0, (q[0].y + q[2].y) / 2.0);
                                 self.canvas.drag = Some(CDrag::Scale { id: c.id, orig: c.xform_at(self.playhead), d0: (p - center).length().max(1.0), center });
                                 started = true;
                             }
-                        }
-                    }
                     if !started {
                         let mut hit = None;
                         for c in self.visual_clips_at_playhead() {
-                            if let Some((_, ts, size)) = self.clip_quad(&c, canvas) {
-                                if let Some(inv) = ts.invert() {
+                            if let Some((_, ts, size)) = self.clip_quad(&c, canvas)
+                                && let Some(inv) = ts.invert() {
                                     let mut pt = [tiny_skia::Point::from_xy(p.x, p.y)];
                                     inv.map_points(&mut pt);
                                     if pt[0].x >= 0.0 && pt[0].y >= 0.0 && pt[0].x <= size.0 && pt[0].y <= size.1 {
@@ -181,20 +176,17 @@ impl App {
                                         break;
                                     }
                                 }
-                            }
                         }
                         // prefer keeping the current selection if it's under the pointer
-                        if let Some(sel) = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead)) {
-                            if let Some((_, ts, size)) = self.clip_quad(&sel, canvas) {
-                                if let Some(inv) = ts.invert() {
+                        if let Some(sel) = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead))
+                            && let Some((_, ts, size)) = self.clip_quad(&sel, canvas)
+                                && let Some(inv) = ts.invert() {
                                     let mut pt = [tiny_skia::Point::from_xy(p.x, p.y)];
                                     inv.map_points(&mut pt);
                                     if pt[0].x >= 0.0 && pt[0].y >= 0.0 && pt[0].x <= size.0 && pt[0].y <= size.1 && resp.drag_started() {
                                         hit = Some(sel);
                                     }
                                 }
-                            }
-                        }
                         match hit {
                             Some(c) => {
                                 self.selected = Some(c.id);
@@ -211,11 +203,10 @@ impl App {
                         }
                     }
                 }
-            }
         }
 
-        if resp.dragged() {
-            if let (Some(d), Some(p)) = (self.canvas.drag, resp.interact_pointer_pos()) {
+        if resp.dragged()
+            && let (Some(d), Some(p)) = (self.canvas.drag, resp.interact_pointer_pos()) {
                 match d {
                     CDrag::Move { id, start, orig } => {
                         let shift = ui.input(|i| i.modifiers.shift);
@@ -266,7 +257,6 @@ impl App {
                     }
                 }
             }
-        }
         if resp.drag_stopped() {
             self.canvas.drag = None;
         }
