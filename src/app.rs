@@ -144,6 +144,12 @@ pub struct App {
     /// Preview tiles: renderer + sample cards, still thumbnails, and the
     /// animated tile under the pointer.
     pub trans_prev: Option<crate::render::Renderer>,
+    /// Files dragged in from the desktop: native Wayland events, hover
+    /// position, and the drop zones drawn last frame.
+    dnd_rx: Receiver<crate::wayland_dnd::DndEvent>,
+    dnd_hover: Option<egui::Pos2>,
+    tools_rect: egui::Rect,
+    timeline_rect: egui::Rect,
     pub trans_thumbs: HashMap<TransitionKind, egui::TextureHandle>,
     pub trans_anim: Option<(TransitionKind, f64, egui::TextureHandle)>,
 
@@ -153,6 +159,7 @@ pub struct App {
     rec_rx: Option<Receiver<Result<Recording, String>>>,
     stop_rx: Option<Receiver<RecordedFiles>>,
     pub mics: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
     pub webcams: Vec<(String, String)>,
 
     pub export_dialog: Option<ExportDialog>,
@@ -210,6 +217,15 @@ impl App {
         let project = Project::default();
         App::hold_session_lock();
         let orphan = App::find_orphan_autosave();
+        let (dnd_tx, dnd_rx) = channel();
+        {
+            use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            if let Ok(h) = cc.display_handle()
+                && let RawDisplayHandle::Wayland(w) = h.as_raw()
+            {
+                crate::wayland_dnd::start(w.display.as_ptr(), cc.egui_ctx.clone(), dnd_tx);
+            }
+        }
         let mut app = Self {
             saved: project.clone(),
             frame_base: project.clone(),
@@ -252,12 +268,17 @@ impl App {
             trans_prev: None,
             trans_thumbs: HashMap::new(),
             trans_anim: None,
+            dnd_rx,
+            dnd_hover: None,
+            tools_rect: egui::Rect::NOTHING,
+            timeline_rect: egui::Rect::NOTHING,
             rec_settings: RecordSettings::default(),
             rec_dialog: false,
             rec_state: RecState::Idle,
             rec_rx: None,
             stop_rx: None,
             mics: vec![],
+            outputs: vec![],
             webcams: vec![],
             export_dialog: None,
             export_job: None,
@@ -432,8 +453,61 @@ impl App {
         }
     }
 
+    /// Files dropped on the window: a project opens; media goes to the Media
+    /// bin, and onto the end of the timeline when dropped on the timeline.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, at: Option<egui::Pos2>) {
+        let (proj, media): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.extension().map(|e| e == PROJECT_EXT).unwrap_or(false));
+        if let Some(p) = proj.first() {
+            self.open_path(p);
+        }
+        if media.is_empty() {
+            return;
+        }
+        let on_timeline = at.is_some_and(|p| self.timeline_rect.contains(p));
+        let n = media.len();
+        self.status = if on_timeline {
+            format!("Adding {n} file(s) to the timeline…")
+        } else {
+            format!("Adding {n} file(s) to Media…")
+        };
+        self.left_tab = LeftTab::Media;
+        self.import_paths(media, on_timeline);
+    }
+
+    /// Highlight where dragged files will go.
+    fn paint_drop_zones(&self, ctx: &egui::Context, at: Option<egui::Pos2>) {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-zones")));
+        let on_timeline = at.is_some_and(|p| self.timeline_rect.contains(p));
+        for (rect, active, text) in [
+            (self.tools_rect, !on_timeline, "Drop to add to Media"),
+            (self.timeline_rect, on_timeline, "Drop to add to the timeline"),
+        ] {
+            if !rect.is_positive() {
+                continue;
+            }
+            let r = rect.shrink(6.0);
+            let (fill, stroke) = if active { (ACCENT.linear_multiply(0.16), ACCENT) } else { (Color32::from_black_alpha(90), theme::MUTED) };
+            painter.rect_filled(r, 10.0, fill);
+            painter.rect_stroke(r, 10.0, egui::Stroke::new(if active { 2.0 } else { 1.0 }, stroke), egui::StrokeKind::Inside);
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, format!("⬇  {text}"), egui::FontId::proportional(17.0), if active { theme::TEXT } else { theme::MUTED });
+        }
+    }
+
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, add_to_timeline: bool) {
         for path in paths {
+            // a file that's already in Media is reused, not imported twice
+            let same = |m: &MediaItem| m.path == path || (std::fs::canonicalize(&m.path).ok().is_some() && std::fs::canonicalize(&m.path).ok() == std::fs::canonicalize(&path).ok());
+            if let Some(id) = self.project.media.iter().find(|m| same(m)).map(|m| m.id) {
+                if add_to_timeline {
+                    let end = self.project.duration();
+                    let ti = self.free_track_from(0, end, 0.1);
+                    let tid = self.project.tracks[ti].id;
+                    self.add_media_clip(id, Placement { track_id: tid, start: end, role: Role::Normal });
+                } else {
+                    self.status = format!("{} is already in Media", path.display());
+                }
+                continue;
+            }
             let place = if add_to_timeline {
                 let end = self.project.duration();
                 let ti = self.free_track_from(0, end, 0.1);
@@ -863,6 +937,7 @@ impl App {
 
     pub fn open_record_dialog(&mut self) {
         self.mics = record::list_mics();
+        self.outputs = record::list_outputs();
         self.webcams = record::list_webcams();
         self.rec_dialog = true;
     }
@@ -1703,7 +1778,29 @@ impl App {
             });
             ui.end_row();
             ui.label("System audio");
-            ui.checkbox(&mut s.system_audio, "Record what you hear");
+            let cur = if !s.system_audio {
+                "Off".to_string()
+            } else {
+                match &s.system_device {
+                    None => "Default output".to_string(),
+                    Some(d) => self.outputs.iter().find(|x| &x.0 == d).map(|x| x.1.clone()).unwrap_or_else(|| d.clone()),
+                }
+            };
+            egui::ComboBox::from_id_salt("sysaudio").width(260.0).selected_text(cur).show_ui(ui, |ui| {
+                if ui.selectable_label(!s.system_audio, "Off").clicked() {
+                    s.system_audio = false;
+                }
+                if ui.selectable_label(s.system_audio && s.system_device.is_none(), "Default output").clicked() {
+                    s.system_audio = true;
+                    s.system_device = None;
+                }
+                for (n, d) in &self.outputs {
+                    if ui.selectable_label(s.system_audio && s.system_device.as_ref() == Some(n), d).clicked() {
+                        s.system_audio = true;
+                        s.system_device = Some(n.clone());
+                    }
+                }
+            });
             ui.end_row();
             ui.label("Camera");
             let cur = s
@@ -1824,18 +1921,24 @@ impl eframe::App for App {
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
-        // dropped files
+        // files dropped from the desktop: X11 through egui, Wayland through
+        // our own data-device listener
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| Some(f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty())).collect());
         if !dropped.is_empty() {
-            let (proj, media): (Vec<_>, Vec<_>) =
-                dropped.into_iter().partition(|p| p.extension().map(|e| e == PROJECT_EXT).unwrap_or(false));
-            if let Some(p) = proj.first() {
-                self.open_path(p);
-            }
-            if !media.is_empty() {
-                self.import_paths(media, false);
+            self.drop_files(dropped, pointer);
+        }
+        let zoom = ctx.zoom_factor().max(0.1);
+        while let Ok(ev) = self.dnd_rx.try_recv() {
+            match ev {
+                crate::wayland_dnd::DndEvent::Hover(p) => self.dnd_hover = p.map(|(x, y)| egui::pos2(x / zoom, y / zoom)),
+                crate::wayland_dnd::DndEvent::Drop(paths, (x, y)) => {
+                    self.dnd_hover = None;
+                    self.drop_files(paths, Some(egui::pos2(x / zoom, y / zoom)));
+                }
             }
         }
+        let x11_hover = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
         self.shortcuts(&ctx);
 
@@ -1851,7 +1954,7 @@ impl eframe::App for App {
                 });
             });
         });
-        egui::Panel::bottom("timeline")
+        let tl = egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(310.0)
             .min_size(170.0)
@@ -1859,10 +1962,11 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 self.timeline_ui(ui);
             });
+        self.timeline_rect = tl.response.rect;
         egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 10))).show(ui, |ui| {
             self.tool_rail(ui);
         });
-        egui::Panel::left("tools")
+        let tools = egui::Panel::left("tools")
             .resizable(true)
             .default_size(290.0)
             .min_size(220.0)
@@ -1870,6 +1974,10 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 self.left_panel(ui);
             });
+        self.tools_rect = tools.response.rect;
+        if x11_hover || self.dnd_hover.is_some() {
+            self.paint_drop_zones(&ctx, self.dnd_hover.or(pointer));
+        }
         egui::Panel::right("props")
             .resizable(true)
             .default_size(300.0)

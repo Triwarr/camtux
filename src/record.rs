@@ -25,6 +25,8 @@ pub struct RecordSettings {
     pub record_screen: bool,
     pub mic: Option<String>,
     pub system_audio: bool,
+    /// Output device to capture for system audio (None = the default output).
+    pub system_device: Option<String>,
     pub webcam: Option<String>,
     pub countdown: u32,
     pub minimize: bool,
@@ -40,6 +42,7 @@ impl Default for RecordSettings {
             record_screen: true,
             mic: Some("default".into()),
             system_audio: true,
+            system_device: None,
             webcam: None,
             countdown: 3,
             minimize: true,
@@ -89,10 +92,38 @@ pub fn list_mics() -> Vec<(String, String)> {
     v
 }
 
-pub fn default_monitor() -> Option<String> {
-    let out = Command::new("pactl").arg("get-default-sink").output().ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() { None } else { Some(format!("{s}.monitor")) }
+/// (sink name, description) of the outputs whose sound can be recorded.
+pub fn list_outputs() -> Vec<(String, String)> {
+    let mut v = vec![];
+    if let Ok(out) = Command::new("pactl").args(["list", "sinks"]).output() {
+        let s = String::from_utf8_lossy(&out.stdout);
+        let mut name = String::new();
+        for line in s.lines() {
+            let l = line.trim();
+            if let Some(n) = l.strip_prefix("Name: ") {
+                name = n.to_string();
+            } else if let Some(d) = l.strip_prefix("Description: ")
+                && !name.is_empty()
+            {
+                v.push((name.clone(), d.to_string()));
+            }
+        }
+    }
+    v
+}
+
+/// The monitor source that carries an output's sound. Without a named
+/// output, the current default one: PulseAudio and PipeWire both accept
+/// `@DEFAULT_MONITOR@`, so this works even when `pactl` isn't installed.
+pub fn monitor_source(output: Option<&str>) -> String {
+    match output {
+        Some(sink) if !sink.is_empty() => format!("{sink}.monitor"),
+        _ => {
+            let out = Command::new("pactl").arg("get-default-sink").output().ok();
+            let s = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            if s.is_empty() { "@DEFAULT_MONITOR@".into() } else { format!("{s}.monitor") }
+        }
+    }
 }
 
 pub fn list_webcams() -> Vec<(String, String)> {
@@ -370,6 +401,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         files.screen = Some(screen);
     }
 
+    let mut early_warnings: Vec<String> = vec![];
     if let Some(src) = &settings.mic {
         let p = dir.join("microphone.wav");
         if let Ok(c) = audio_cmd(src, &p).spawn() {
@@ -377,14 +409,17 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             files.mic = Some(p);
         }
     }
-    if settings.system_audio
-        && let Some(mon) = default_monitor() {
-            let p = dir.join("system-audio.wav");
-            if let Ok(c) = audio_cmd(&mon, &p).spawn() {
+    if settings.system_audio {
+        let mon = monitor_source(settings.system_device.as_deref());
+        let p = dir.join("system-audio.wav");
+        match audio_cmd(&mon, &p).spawn() {
+            Ok(c) => {
                 procs.push(Proc::new("system", c, Stop::Quit, Some(p.clone())));
                 files.system = Some(p);
             }
+            Err(e) => early_warnings.push(format!("System audio could not be started ({e}); recording without it.")),
         }
+    }
     if let Some(dev) = &settings.webcam {
         let p = dir.join("webcam.mp4");
         let mut c = ff();
@@ -403,7 +438,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     // early failure check (bad device, missing pulse support, …): optional
     // sources are dropped with a warning, a failing screen capture aborts.
     std::thread::sleep(Duration::from_millis(600));
-    let mut warnings = vec![];
+    let mut warnings = early_warnings;
     let mut fatal = None;
     procs.retain_mut(|p| match p.child.try_wait() {
         Ok(Some(st)) => {

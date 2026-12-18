@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — 2026-12-18
+
+**Drag and drop from the desktop**
+- Drag files from your file manager onto CamTux: drop on the Media panel to add them to
+  Media, or on the timeline to add them at the end of the timeline. Both areas light up
+  while you drag. A dropped `.camtux` project opens.
+- Works on Wayland too: winit (under eframe) has no Wayland drag-and-drop, so CamTux
+  listens on the Wayland data device itself (`src/wayland_dnd.rs`). Tested with a real
+  drag in a headless sway session; `CAMTUX_DND_DEBUG=1` prints the events
+- Files that are already in Media are reused instead of imported twice
+
+**System audio**
+- The record dialog has a "System audio" choice: Off, Default output, or any output
+  device. It records to its own track, separate from the microphone
+- Works without `pactl` (falls back to PulseAudio/PipeWire's default monitor) and says
+  so if system audio can't be started instead of skipping it silently
+
 ## 0.4.2 — 2026-12-18
 
 **Fixes from re-review #4 (#1)**

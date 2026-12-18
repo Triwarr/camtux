@@ -1,6 +1,6 @@
 [package]
 name = "camtux"
-version = "0.4.2"
+version = "0.5.0"
 license = "MIT"
 description = "Screen recorder and video/audio editor for Linux"
 edition = "2024"
@@ -13,6 +13,9 @@ dirs = "7.0.0"
 eframe = "0.38.1"
 epaint_default_fonts = "0.38.1"
 libc = "0.2.191"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
 pollster = "1.0.3"
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }

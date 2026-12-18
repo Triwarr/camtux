@@ -14,6 +14,7 @@ mod render;
 mod theme;
 mod timeline;
 mod transitions;
+mod wayland_dnd;
 
 use std::path::PathBuf;
 
