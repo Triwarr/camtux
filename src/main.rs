@@ -2,7 +2,9 @@
 
 mod app;
 mod canvas;
+mod color;
 mod export;
+mod extras;
 mod media;
 mod model;
 mod panels;

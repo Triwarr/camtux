@@ -8,36 +8,60 @@ Layout: media bin and tools on the left, preview canvas in the centre, propertie
 
 ## Features
 
+A full recording + video + audio suite. Feature ideas are inspired by Camtasia, CapCut,
+Premiere and DaVinci Resolve; every line of code is original (clean room), and only open
+formats are used (.cube LUTs, SRT, ffmpeg filters).
+
 **Recording**
-- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire) and **X11** (ffmpeg x11grab)
-- Microphone, system audio ("what you hear") and webcam, each on its own track
-- Countdown, auto-minimise, and a global start/stop command: `camtux --toggle-record`
-- On X11 the cursor position is logged too, so you can add a cursor highlight later
+- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire) and **X11** (ffmpeg x11grab, full screen or custom area)
+- Microphone, system audio and webcam, each on its own track; countdown, auto-minimise
+- Global start/stop: `camtux --toggle-record` (bind it to a key); a failing mic/camera is skipped, not fatal
+- X11 cursor log for cursor highlight effects
 
-**Editing**
-- Multi-track timeline: move between tracks, trim edges, split (`S`), duplicate, delete, snapping
-- Range selection (drag on an empty lane, or Shift-drag the ruler) → **ripple cut** (`Ctrl+X`) or delete
-- Waveforms on every clip with sound; track mute / hide / lock
-- Canvas: drag to move, drag a corner to scale, rotation and opacity in Properties
-- Annotations: text callouts, titles, lower thirds, arrows, lines, rectangles, ellipses
-- Focus & privacy: highlight, spotlight, blur region
-- Transitions: fade, slide (4 directions), zoom — on the way in and out of any clip
-- **Zoom-n-pan** keyframes with a draggable frame on the canvas
-- Separate video and audio; per-clip volume, fades, noise removal, volume levelling
-- Undo / redo for everything; projects save as `.camtux` (JSON)
+**Timeline editing**
+- Multi-track timeline: move between tracks, trim, split (`S`), duplicate, copy/paste, ripple delete, snapping toggle
+- Range selection → ripple cut (`Ctrl+X`), delete, play selection (`Shift+Space`), silence
+- Markers (`M`, `[` `]`), with "Copy YouTube chapters"
+- Clip speed 10–1600 % (picture and pitch-preserved sound), freeze frame (`F`)
+- J/K/L shuttle, frame stepping, undo/redo, autosave + crash recovery, recent projects
 
-**Audio / MP3**
-- Import MP3, WAV, FLAC, OGG, M4A, Opus…; cut, trim, split, fade and adjust volume
-- Export the mix as **MP3** (96–320 kbps) or WAV — whole timeline or just the selected range
+**Video**
+- Canvas: drag to move, drag a corner to scale; rotation, opacity
+- Animation between a start and end position (Ken Burns presets: slow zoom in/out, pan)
+- Colour: brightness, contrast, saturation, temperature, vignette, filter presets (Vivid, Warm, Cool, Vintage, Noir, Faded)
+- Colour wheels (lift / gamma / gain per channel) and **.cube LUT** support with strength
+- Crop, rounded corners, border, drop shadow ("picture-in-picture look")
+- Green-screen / colour removal, blurred background fill for vertical video
+- Annotations: text, titles, typewriter text, lower thirds, captions, arrows, lines, rectangles, ellipses, highlight, spotlight, blur
+- Transitions in/out: fade, slide ×4, zoom, pop
+- Zoom-n-pan keyframes with a draggable frame on the canvas
+- Video scopes: luma waveform + RGB histogram
+
+**Audio**
+- Import MP3, WAV, FLAC, OGG, M4A, Opus, AAC…; waveforms on every clip
+- Volume points (envelope) drawn on the waveform, quick "duck here"
+- Fades, volume up to 400 %, noise removal, volume levelling, compressor, bass/treble, mono
+- **Remove silences** automatically (threshold + minimum length), keeping all tracks in sync
+- **Auto-duck** music under speech on other tracks
+- Separate video and audio; level meter during playback
+
+**Captions**
+- Caption clips on a Captions track, SRT import/export (burned into video exports too)
+- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper)
 
 **Export**
-- MP4 (H.264 + AAC), rendered by the same compositor as the preview, so what you see is what you get
+- Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF — at 100/75/50/25 % size
+- Audio: MP3, M4A, OGG, FLAC, WAV
+- Whole timeline or selected range; optional loudness normalisation (−14 / −16 / −23 LUFS)
+- Current frame as PNG; preview and export share one compositor (what you see is what you get)
 
 ## Install (CachyOS / Arch)
 
 ```bash
 sudo pacman -S --needed rust ffmpeg gstreamer gst-plugins-base gst-plugin-pipewire \
-                         xdg-desktop-portal libpulse
+                         xdg-desktop-portal libpulse curl
+# optional, for auto captions:
+paru -S whisper.cpp        # or: pipx install openai-whisper
 # plus the portal backend for your desktop, e.g. xdg-desktop-portal-kde or -gnome or -hyprland
 ./install.sh
 ```
@@ -64,18 +88,23 @@ camtux --toggle-record
 
 | Key | Action |
 | --- | --- |
-| Space | Play / pause |
+| Space / Shift+Space | Play-pause / play the selected range |
+| J / K / L | Back 5 s / stop / play |
+| ← / → , Home / End | Frame step, start / end |
 | S | Split selected clip (or all clips) at the playhead |
-| Del / Backspace | Delete selected clip or range |
+| Del / Shift+Del | Delete / ripple delete |
 | Ctrl+X | Ripple-cut the selected range |
-| Ctrl+D | Duplicate clip |
+| Ctrl+C / Ctrl+V / Ctrl+D | Copy / paste at playhead / duplicate |
+| M, [ , ] | Add marker, previous / next marker |
+| F | Freeze frame (3 s) |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
-| ← / → | Previous / next frame |
-| Home / End | Start / end |
 | Ctrl+wheel | Zoom the timeline |
-| Ctrl+R | Start / stop recording |
-| Ctrl+I / Ctrl+E | Import / export |
+| Ctrl+R / Ctrl+I / Ctrl+E | Record / import / export |
 | Ctrl+S / Ctrl+O / Ctrl+N | Save / open / new project |
+
+Timeline tips: drag on an empty lane or Shift-drag the ruler to select a range;
+double-click a selected clip's yellow line to add a volume point, drag points to shape it,
+double-click a point to remove it.
 
 ## How it works
 
@@ -84,7 +113,9 @@ camtux --toggle-record
 | `model.rs` | Project, tracks, clips, annotations, zoom keys; split / ripple-cut; undo history |
 | `render.rs` | Compositor (tiny-skia): video frames, text (ab_glyph + fontconfig), shapes, blur, transitions, zoom |
 | `preview.rs` | Background thread rendering preview frames for scrubbing and playback |
-| `export.rs` | Audio mix graph (ffmpeg filter_complex), MP4/MP3/WAV export, audio preview playback |
+| `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), all exports, silence detection, audio preview |
+| `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
+| `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
@@ -96,7 +127,7 @@ Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` as separate fil
 
 - On Wayland the cursor is baked into the video (portals don't give apps cursor
   positions), so cursor highlight only works on recordings made under X11.
-- Noise removal and volume levelling are heard in the export, not in live preview.
+- Auto captions need Whisper installed (see Install); everything runs locally.
 - Preview is rendered at reduced size for speed; export is always full resolution.
 
 ## Tests
@@ -105,6 +136,7 @@ Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` as separate fil
 cargo test                                         # model tests
 CAMTUX_TESTMEDIA=/dir/containing/clip.mp4+song.mp3+logo.png cargo test --release export_everything
 CAMTUX_REC_TEST=1 cargo test --release record_x11  # needs an X11 session
+# export tests also need gap.mp3: a 6 s tone with silence from 2-4 s
 ```
 
 ## License

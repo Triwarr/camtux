@@ -29,6 +29,8 @@ pub struct RecordSettings {
     pub countdown: u32,
     pub minimize: bool,
     pub out_root: PathBuf,
+    /// X11 only: (x, y, w, h) instead of the whole screen.
+    pub area: Option<(u32, u32, u32, u32)>,
 }
 
 impl Default for RecordSettings {
@@ -44,6 +46,7 @@ impl Default for RecordSettings {
             out_root: dirs::video_dir()
                 .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
                 .join("CamTux"),
+            area: None,
         }
     }
 }
@@ -153,7 +156,7 @@ fn x11_screen_size() -> Option<(u32, u32)> {
     Some((s.width_in_pixels as u32, s.height_in_pixels as u32))
 }
 
-fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32)) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use x11rb::protocol::xproto::ConnectionExt;
         let Ok((conn, screen)) = x11rb::connect(None) else { return };
@@ -164,7 +167,7 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandl
             if let Ok(cookie) = conn.query_pointer(root) {
                 if let Ok(r) = cookie.reply() {
                     let t = t0.elapsed().as_secs_f32();
-                    let p = (t, r.root_x as f32, r.root_y as f32);
+                    let p = (t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1);
                     if log.last().map(|l| l.1 != p.1 || l.2 != p.2).unwrap_or(true) {
                         log.push(p);
                     }
@@ -292,16 +295,24 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             keep_fd = Some(fd);
         } else {
             let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
-            let (w, h) = x11_screen_size().unwrap_or((1920, 1080));
+            let (sw, sh) = x11_screen_size().unwrap_or((1920, 1080));
+            let (x, y, w, h) = match settings.area {
+                Some((x, y, w, h)) => {
+                    let x = x.min(sw.saturating_sub(16));
+                    let y = y.min(sh.saturating_sub(16));
+                    (x, y, w.clamp(16, sw - x), h.clamp(16, sh - y))
+                }
+                None => (0, 0, sw, sh),
+            };
             let mut c = ff();
             c.args(["-f", "x11grab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
                 .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
-                .args(["-i", &format!("{display}+0,0")])
+                .args(["-i", &format!("{display}+{x},{y}")])
                 .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
                 .arg(&screen);
             procs.push(Proc { name: "screen", child: c.spawn().context("could not start ffmpeg")?, stop: Stop::Quit });
             let stop = Arc::new(AtomicBool::new(false));
-            cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop)));
+            cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop, (x as f32, y as f32))));
         }
         files.screen = Some(screen);
     }

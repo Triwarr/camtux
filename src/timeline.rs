@@ -16,6 +16,19 @@ enum Drag {
     TrimR { id: Id },
     Scrub,
     Range { anchor: f64 },
+    EnvPoint { id: Id, idx: usize },
+}
+
+/// Envelope gain (0..=2) <-> y inside a clip rect.
+fn env_y(cr: Rect, g: f32) -> f32 {
+    let top = cr.top() + 16.0;
+    let bot = cr.bottom() - 4.0;
+    bot - (g / 2.0).clamp(0.0, 1.0) * (bot - top)
+}
+fn env_g(cr: Rect, y: f32) -> f32 {
+    let top = cr.top() + 16.0;
+    let bot = cr.bottom() - 4.0;
+    (((bot - y) / (bot - top).max(1.0)) * 2.0).clamp(0.0, 2.0)
 }
 
 #[derive(Default)]
@@ -65,6 +78,10 @@ impl App {
             if ui.button("+ Track").clicked() {
                 self.project.add_track();
             }
+            ui.toggle_value(&mut self.snapping, "🧲").on_hover_text("Snapping");
+            if ui.button("⚑").on_hover_text("Add marker at the playhead (M)").clicked() {
+                self.add_marker();
+            }
             ui.separator();
             if let Some((a, b)) = self.range {
                 ui.label(RichText::new(format!("Selection {} – {}  ({})", fmt_time(a), fmt_time(b), fmt_time(b - a))).color(ACCENT));
@@ -73,6 +90,12 @@ impl App {
                 }
                 if ui.button("Delete (keep gap)").clicked() {
                     self.delete_selection();
+                }
+                if ui.button("▶ Play").on_hover_text("Play the selection (Shift+Space)").clicked() {
+                    self.play_selection();
+                }
+                if ui.button("🔇 Silence").on_hover_text("Mute the sound in the selection, keep the picture").clicked() {
+                    self.project.silence_range(a, b);
                 }
                 if ui.button("✕").on_hover_text("Clear selection").clicked() {
                     self.range = None;
@@ -86,7 +109,7 @@ impl App {
         let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
         let rect = resp.rect;
         let n = self.project.tracks.len().max(1);
-        let track_h = ((rect.height() - RULER_H) / n as f32).clamp(26.0, 64.0);
+        let track_h = ((rect.height() - RULER_H) / n as f32).clamp(26.0, 140.0);
         let lane_x0 = rect.left() + HEADER_W;
         let pps = self.pps as f64;
         let scroll = self.scroll_x as f64;
@@ -207,6 +230,22 @@ impl App {
             let w = (z.ramp as f64 * pps) as f32;
             let r = Rect::from_min_max(pos2(x, ruler.bottom() - 6.0), pos2(x + w.max(3.0), ruler.bottom()));
             clip_painter.rect_filled(r, 1.0, if Some(z.id) == self.selected_zoom { ACCENT } else { Color32::from_rgb(200, 160, 60) });
+        }
+
+        // markers
+        for m in &self.project.markers {
+            let x = t2x(m.time);
+            if x < lane_x0 || x > rect.right() {
+                continue;
+            }
+            let col = Color32::from_rgb(120, 170, 255);
+            clip_painter.line_segment([pos2(x, ruler.top()), pos2(x, rect.bottom())], Stroke::new(1.0, col.linear_multiply(0.5)));
+            clip_painter.add(egui::Shape::convex_polygon(
+                vec![pos2(x, ruler.top() + 13.0), pos2(x + 8.0, ruler.top() + 17.0), pos2(x, ruler.top() + 21.0)],
+                col,
+                Stroke::NONE,
+            ));
+            clip_painter.text(pos2(x + 10.0, ruler.top() + 12.0), egui::Align2::LEFT_TOP, &m.name, egui::FontId::proportional(10.0), col);
         }
 
         // ---- headers
@@ -353,8 +392,55 @@ impl App {
 
         let press = ui.input(|i| i.pointer.press_origin());
         let shift = ui.input(|i| i.modifiers.shift);
+        // envelope of the selected clip: (clip rect, point positions)
+        let env_geom = self.selected.and_then(|id| {
+            let (ti, ci) = self.project.find_clip(id)?;
+            let c = &self.project.tracks[ti].clips[ci];
+            let has_audio = c.media_id().and_then(|m| self.project.media(m)).map(|m| m.has_audio).unwrap_or(false);
+            if !has_audio || c.mute_audio || self.project.tracks[ti].locked {
+                return None;
+            }
+            let lr = lane_rect(ti);
+            let cr = Rect::from_min_max(pos2(t2x(c.start), lr.top() + 3.0), pos2(t2x(c.end()), lr.bottom() - 3.0));
+            let pts: Vec<Pos2> = c
+                .envelope
+                .iter()
+                .map(|(st, g)| pos2(t2x(c.start + (st - c.src_in) / c.speed), env_y(cr, *g)))
+                .collect();
+            Some((id, cr, pts))
+        });
+        if resp.double_clicked() {
+            if let (Some((id, cr, pts)), Some(p)) = (&env_geom, resp.interact_pointer_pos()) {
+                if cr.contains(p) {
+                    let hit = pts.iter().position(|q| (*q - p).length() < 7.0);
+                    if let Some(c) = self.project.clip_mut(*id) {
+                        match hit {
+                            Some(i) => {
+                                c.envelope.remove(i);
+                            }
+                            None => {
+                                let st = c.src_at(x2t(p.x));
+                                c.envelope.push((st, env_g(*cr, p.y)));
+                                c.sort_envelope();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let env_hit = env_geom.as_ref().and_then(|(id, _, pts)| {
+            let p = press?;
+            pts.iter().position(|q| (*q - p).length() < 7.0).map(|idx| (*id, idx))
+        });
+        if let (Some(hp), Some((_, _, pts))) = (resp.hover_pos(), &env_geom) {
+            if pts.iter().any(|q| (*q - hp).length() < 7.0) {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+        }
         if resp.drag_started() {
-            if let Some(p) = press {
+            if let (Some((id, idx)), true) = (env_hit, press.is_some()) {
+                self.tl.drag = Some(Drag::EnvPoint { id, idx });
+            } else if let Some(p) = press {
                 if p.y < rect.top() + RULER_H && p.x >= lane_x0 {
                     if shift {
                         self.tl.drag = Some(Drag::Range { anchor: x2t(p.x).max(0.0) });
@@ -394,6 +480,19 @@ impl App {
                         let start = self.snap((t - grab).max(0.0), Some(id), dur);
                         let to_track = track_at(p.y.clamp(rect.top() + RULER_H + 1.0, rect.bottom() - 1.0)).unwrap_or(0);
                         self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start });
+                    }
+                    Drag::EnvPoint { id, idx } => {
+                        if let Some((_, cr, _)) = &env_geom {
+                            let g = env_g(*cr, p.y);
+                            if let Some(c) = self.project.clip_mut(id) {
+                                let lo = if idx > 0 { c.envelope[idx - 1].0 + 0.001 } else { c.src_in };
+                                let hi = c.envelope.get(idx + 1).map(|q| q.0 - 0.001).unwrap_or(c.src_in + c.src_len());
+                                if let Some(pt) = c.envelope.get_mut(idx) {
+                                    *pt = (c.src_in + (t - c.start).max(0.0) * c.speed, g);
+                                    pt.0 = pt.0.clamp(lo, hi.max(lo));
+                                }
+                            }
+                        }
                     }
                     Drag::TrimL { id } => self.trim(id, t, true),
                     Drag::TrimR { id } => self.trim(id, t, false),
@@ -462,6 +561,9 @@ impl App {
     }
 
     fn snap(&self, t: f64, ignore: Option<Id>, dur: f64) -> f64 {
+        if !self.snapping {
+            return t.max(0.0);
+        }
         let thr = 8.0 / self.pps as f64;
         let mut cands = vec![0.0, self.playhead];
         for tr in &self.project.tracks {
@@ -500,19 +602,19 @@ impl App {
         if left {
             let mut lo = prev_end;
             if media_dur.is_some() {
-                lo = lo.max(c.start - c.src_in);
+                lo = lo.max(c.start - c.src_in / c.speed);
             }
             let ns = t.clamp(lo, c.end() - min_len);
             let d = ns - c.start;
             cm.start = ns;
             cm.duration = c.duration - d;
             if media_dur.is_some() || c.media_id().is_some() {
-                cm.src_in = (c.src_in + d).max(0.0);
+                cm.src_in = (c.src_in + d * c.speed).max(0.0);
             }
         } else {
             let mut hi = next_start;
             if let Some(md) = media_dur {
-                hi = hi.min(c.start + (md - c.src_in));
+                hi = hi.min(c.start + (md - c.src_in) / c.speed);
             }
             let ne = t.clamp(c.start + min_len, hi);
             cm.duration = ne - c.start;
@@ -553,11 +655,11 @@ impl App {
                     let mut x = x0;
                     let vol = c.volume.min(2.0);
                     while x < x1 {
-                        let a = c.src_in + ((x - cr.left()) as f64) / self.pps as f64;
-                        let b = c.src_in + ((x + 2.0 - cr.left()) as f64) / self.pps as f64;
+                        let a = c.src_in + ((x - cr.left()) as f64) / self.pps as f64 * c.speed;
+                        let b = c.src_in + ((x + 2.0 - cr.left()) as f64) / self.pps as f64 * c.speed;
                         let ia = (a * PEAKS_PER_SEC) as usize;
                         let ib = ((b * PEAKS_PER_SEC) as usize).max(ia + 1).min(pk.len());
-                        let v = pk.get(ia..ib).map(|s| s.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0) * vol;
+                        let v = pk.get(ia..ib).map(|s| s.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0) * vol * c.env_gain(a).sqrt();
                         let hh = (v.min(1.0) * wr.height() / 2.0).max(0.5);
                         inner.line_segment([pos2(x, wr.center().y - hh), pos2(x, wr.center().y + hh)], Stroke::new(1.5, col.linear_multiply(alpha)));
                         x += 2.0;
@@ -586,7 +688,22 @@ impl App {
                 inner.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 120));
             }
         }
+        // volume envelope of the selected clip
+        if Some(c.id) == self.selected && media.map(|m| m.has_audio).unwrap_or(false) && !c.mute_audio {
+            let x_of = |st: f64| cr.left() + ((st - c.src_in) / c.speed) as f32 * self.pps;
+            let col = Color32::from_rgb(255, 210, 80);
+            let mut line = vec![pos2(cr.left(), env_y(cr, c.env_gain(c.src_in)))];
+            for (st, g) in &c.envelope {
+                line.push(pos2(x_of(*st), env_y(cr, *g)));
+            }
+            line.push(pos2(cr.right(), env_y(cr, c.env_gain(c.src_in + c.src_len()))));
+            inner.add(egui::Shape::line(line, Stroke::new(1.5, col)));
+            for (st, g) in &c.envelope {
+                inner.circle_filled(pos2(x_of(*st), env_y(cr, *g)), 4.0, col);
+            }
+        }
         let label = c.label(&self.project);
+        let label = if (c.speed - 1.0).abs() > 1e-3 { format!("{label}  ×{:.2}", c.speed) } else { label };
         inner.text(
             pos2(cr.left() + 6.0, cr.top() + 3.0),
             egui::Align2::LEFT_TOP,

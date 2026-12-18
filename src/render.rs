@@ -167,8 +167,8 @@ impl TextEngine {
     }
 
     /// Rasterise the text box at `scale` (device pixels per canvas unit).
-    pub fn render(&mut self, ann: &TextAnn, scale: f32) -> Option<&Pixmap> {
-        let key = media::hash_str(&format!("{:?}|{:.3}", ann, scale));
+    pub fn render(&mut self, ann: &TextAnn, scale: f32, visible: usize) -> Option<&Pixmap> {
+        let key = media::hash_str(&format!("{:?}|{:.3}|{visible}", ann, scale));
         if !self.cache.contains_key(&key) {
             if self.cache.len() > 64 {
                 self.cache.clear();
@@ -191,11 +191,16 @@ impl TextEngine {
             let [cr, cg, cb, ca] = ann.color;
             let (pw, ph) = (w as i32, h as i32);
             let data = pm.data_mut();
+            let mut shown = 0usize;
             for (li, (lw, line)) in lines.iter().enumerate() {
                 let mut x = pad + (tw - lw) / 2.0;
                 let y = pad + li as f32 * line_h + sf.ascent();
                 let mut prev = None;
                 for ch in line.chars() {
+                    shown += 1;
+                    if shown > visible {
+                        break;
+                    }
                     let id = sf.glyph_id(ch);
                     if let Some(p) = prev {
                         x += sf.kern(p, id);
@@ -256,6 +261,7 @@ pub struct Renderer {
     decoders: HashMap<Id, VideoDecoder>,
     images: HashMap<Id, Pixmap>,
     cursor_logs: HashMap<Id, Vec<(f32, f32, f32)>>,
+    luts: HashMap<PathBuf, Option<std::sync::Arc<crate::color::Cube>>>,
     pub text: TextEngine,
     /// Decoders pace themselves at real time (preview playback).
     pub realtime: bool,
@@ -267,6 +273,7 @@ impl Default for Renderer {
             decoders: HashMap::new(),
             images: HashMap::new(),
             cursor_logs: HashMap::new(),
+            luts: HashMap::new(),
             text: TextEngine::default(),
             realtime: false,
         }
@@ -302,6 +309,12 @@ fn transition_mods(p: &Project, c: &Clip, t: f64) -> (f32, f32, f32, f32) {
             TransitionKind::Zoom => {
                 sm *= prog.max(0.01);
                 om *= prog;
+            }
+            TransitionKind::Pop => {
+                // overshoot ("ease out back") then settle
+                let x = prog - 1.0;
+                sm *= (1.0 + 2.70158 * x * x * x + 1.70158 * x * x).max(0.01);
+                om *= (prog * 3.0).min(1.0);
             }
         }
     };
@@ -353,9 +366,10 @@ pub fn clamp_zoom_centre(p: &Project, z: f32, cx: f32, cy: f32) -> (f32, f32) {
 /// Clip-local -> output-device transform.
 pub fn clip_transform(p: &Project, c: &Clip, t: f64, k: f32, size: (f32, f32)) -> (Transform, f32) {
     let (dx, dy, sm, om) = transition_mods(p, c, t);
-    let s = c.xform.scale * sm * k;
-    let ts = Transform::from_translate((c.xform.cx + dx) * k, (c.xform.cy + dy) * k)
-        .pre_rotate(c.xform.rotation)
+    let x = c.xform_at(t);
+    let s = x.scale * sm * k;
+    let ts = Transform::from_translate((x.cx + dx) * k, (x.cy + dy) * k)
+        .pre_rotate(x.rotation)
         .pre_scale(s, s)
         .pre_translate(-size.0 / 2.0, -size.1 / 2.0);
     (ts, (c.opacity * om).clamp(0.0, 1.0))
@@ -375,6 +389,14 @@ fn with_alpha(c: [u8; 4], o: f32) -> [u8; 4] {
 impl Renderer {
     pub fn new(realtime: bool) -> Self {
         Self { realtime, ..Default::default() }
+    }
+
+    fn lut(&mut self, look: &Look) -> Option<std::sync::Arc<crate::color::Cube>> {
+        let p = look.lut.as_ref()?;
+        self.luts
+            .entry(p.clone())
+            .or_insert_with(|| crate::color::Cube::load(p).ok().map(std::sync::Arc::new))
+            .clone()
     }
 
     fn image(&mut self, m: &MediaItem) -> Option<&Pixmap> {
@@ -432,7 +454,7 @@ impl Renderer {
                 match &clip.content {
                     ClipContent::Media { media_id } => {
                         let Some(m) = p.media(*media_id) else { continue };
-                        let src_t = clip.src_in + (t - clip.start);
+                        let src_t = clip.src_at(t);
                         let ppaint = PixmapPaint {
                             opacity,
                             blend_mode: BlendMode::SourceOver,
@@ -441,20 +463,21 @@ impl Renderer {
                         match m.kind {
                             MediaKind::Audio => {}
                             MediaKind::Image => {
+                                let cube = self.lut(&clip.look);
+                                let xs = clip.xform_at(t).scale;
                                 if let Some(img) = self.image(m) {
-                                    let (iw, ih) = (img.width() as f32, img.height() as f32);
-                                    let ts2 = ts.pre_scale(size.0 / iw, size.1 / ih);
-                                    out.draw_pixmap(0, 0, img.as_ref(), &ppaint, ts2, None);
+                                    draw_media(&mut out, img, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                                 }
                             }
                             MediaKind::Video => {
-                                let ds = (clip.xform.scale * k * z).min(1.0);
+                                let ds = (clip.xform_at(t).scale * k * z).min(1.0);
                                 let dw = (((m.width as f32 * ds) as u32).max(2)) & !1;
                                 let dh = (((m.height as f32 * ds) as u32).max(2)) & !1;
                                 used.push(clip.id);
+                                let xs = clip.xform_at(t).scale;
+                                let cube = self.lut(&clip.look);
                                 if let Some(fr) = self.video_frame(clip.id, m, src_t, dw, dh, p.fps as f64) {
-                                    let ts2 = ts.pre_scale(size.0 / dw as f32, size.1 / dh as f32);
-                                    out.draw_pixmap(0, 0, fr.as_ref(), &ppaint, ts2, None);
+                                    draw_media(&mut out, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                                 }
                                 if clip.cursor.highlight {
                                     if let Some(log_path) = &m.cursor_log {
@@ -483,8 +506,14 @@ impl Renderer {
                     }
                     ClipContent::Text(ann) => {
                         // rasterise at device resolution, then place
-                        let dev_scale = (clip.xform.scale * k * z).max(0.01);
-                        if let Some(pm) = self.text.render(ann, dev_scale) {
+                        let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
+                        let visible = if ann.typewriter > 0.0 {
+                            let n = ann.text.chars().filter(|c| *c != '\n').count() as f64;
+                            ((t - clip.start) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
+                        } else {
+                            usize::MAX
+                        };
+                        if let Some(pm) = self.text.render(ann, dev_scale, visible) {
                             let ts2 = ts.pre_scale(size.0 / pm.width() as f32, size.1 / pm.height() as f32);
                             let pp = PixmapPaint {
                                 opacity,
@@ -494,7 +523,7 @@ impl Renderer {
                             out.draw_pixmap(0, 0, pm.as_ref(), &pp, ts2, None);
                         }
                     }
-                    ClipContent::Shape(s) => draw_shape(&mut out, s, ts, opacity, k * z * clip.xform.scale),
+                    ClipContent::Shape(s) => draw_shape(&mut out, s, ts, opacity, k * z * clip.xform_at(t).scale),
                 }
             }
         }
@@ -502,6 +531,148 @@ impl Renderer {
 
         out
     }
+}
+
+/// Draw a media frame with its Look: colour adjustments, colour key,
+/// crop/rounded corners (as a mask), drop shadow and border.
+#[allow(clippy::too_many_arguments)]
+fn draw_media(out: &mut Pixmap, fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>, ts: Transform, size: (f32, f32), ppaint: &PixmapPaint, dev: f32, xscale: f32) {
+    let (fw, fh) = (fr.width() as f32, fr.height() as f32);
+    let ts2 = ts.pre_scale(size.0 / fw, size.1 / fh);
+    let processed;
+    let src: &Pixmap = if look.adjusts_pixels() {
+        processed = adjust_pixels(fr, look, cube);
+        &processed
+    } else {
+        fr
+    };
+    let [cl, ct, cr, cb] = look.crop.map(|v| v.max(0.0));
+    let (x0, y0) = (cl.min(size.0 - 2.0), ct.min(size.1 - 2.0));
+    let (w, h) = ((size.0 - cl - cr).max(2.0), (size.1 - ct - cb).max(2.0));
+    let xscale = xscale.max(0.01);
+    let Some(path) = rounded_rect(x0, y0, w, h, look.corner / xscale) else { return };
+    let (ow, oh) = (out.width(), out.height());
+
+    if look.blur_fill {
+        // enlarged, blurred copy behind the clip at 1/8 size, then scaled up
+        let (sw, shh) = ((ow / 8).max(2), (oh / 8).max(2));
+        if let Some(mut small) = Pixmap::new(sw, shh) {
+            let s = (sw as f32 / fw).max(shh as f32 / fh) * 1.05;
+            let t = Transform::from_translate((sw as f32 - fw * s) / 2.0, (shh as f32 - fh * s) / 2.0).pre_scale(s, s);
+            small.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, t, None);
+            box_blur_region(&mut small, 0, 0, sw as usize, shh as usize, ((sw.min(shh) as usize) / 12).max(3));
+            let pp = PixmapPaint { opacity: ppaint.opacity, quality: FilterQuality::Bilinear, ..Default::default() };
+            out.draw_pixmap(0, 0, small.as_ref(), &pp, Transform::from_scale(ow as f32 / sw as f32, oh as f32 / shh as f32), None);
+        }
+    }
+
+    if look.shadow > 0.0 && look.shadow_opacity > 0.0 {
+        if let Some(mut sh) = Pixmap::new(ow, oh) {
+            let off = look.shadow * 0.35 * dev;
+            let a = (look.shadow_opacity * ppaint.opacity * 255.0).clamp(0.0, 255.0) as u8;
+            sh.fill_path(&path, &paint_rgba([0, 0, 0, a]), FillRule::Winding, ts.post_translate(off, off), None);
+            let r = (look.shadow * dev * 0.5).max(1.0);
+            let (bx0, by0, bx1, by1) = device_bbox(ts.post_translate(off, off), size.0, size.1, ow, oh);
+            let pad = (r * 3.0) as usize;
+            let (bx0, by0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
+            let (bx1, by1) = ((bx1 + pad).min(ow as usize), (by1 + pad).min(oh as usize));
+            if bx1 > bx0 && by1 > by0 {
+                box_blur_region(&mut sh, bx0, by0, bx1, by1, r as usize);
+            }
+            out.draw_pixmap(0, 0, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+    let mask = if look.needs_mask() {
+        tiny_skia::Mask::new(ow, oh).map(|mut m| {
+            m.fill_path(&path, FillRule::Winding, true, ts);
+            m
+        })
+    } else {
+        None
+    };
+    out.draw_pixmap(0, 0, src.as_ref(), ppaint, ts2, mask.as_ref());
+    if look.vignette > 0.0 {
+        let c = tiny_skia::Point::from_xy(x0 + w / 2.0, y0 + h / 2.0);
+        let r = (w * w + h * h).sqrt() / 2.0;
+        let a = (look.vignette.clamp(0.0, 1.0) * ppaint.opacity * 255.0) as u8;
+        if let Some(shader) = tiny_skia::RadialGradient::new(
+            c,
+            0.0,
+            c,
+            r,
+            vec![
+                tiny_skia::GradientStop::new(0.45, Color::from_rgba8(0, 0, 0, 0)),
+                tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, a)),
+            ],
+            tiny_skia::SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let paint = Paint { shader, anti_alias: true, ..Default::default() };
+            out.fill_path(&path, &paint, FillRule::Winding, ts, None);
+        }
+    }
+    if look.border > 0.0 && look.border_color[3] > 0 {
+        let stroke = Stroke { width: look.border / xscale, ..Default::default() };
+        out.stroke_path(&path, &paint_rgba(with_alpha(look.border_color, ppaint.opacity)), &stroke, ts, None);
+    }
+}
+
+/// Brightness / contrast / saturation and colour key on a premultiplied frame.
+fn adjust_pixels(fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>) -> Pixmap {
+    let mut pm = fr.clone();
+    let mut luts = [[0u8; 256]; 3];
+    let warm = [look.temperature * 28.0, look.temperature * 6.0, -look.temperature * 30.0];
+    for (ch, lut) in luts.iter_mut().enumerate() {
+        for (i, v) in lut.iter_mut().enumerate() {
+            let x = (i as f32 - 128.0) * look.contrast + 128.0 + look.brightness * 255.0 + warm[ch];
+            // colour wheels: lift / gamma / gain
+            let mut n = (x / 255.0).clamp(0.0, 1.0);
+            n = look.gain[ch] * (n + look.lift[ch] * (1.0 - n));
+            n = n.clamp(0.0, 1.0).powf(1.0 / look.gamma[ch].max(0.05));
+            *v = (n * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let sat = look.saturation;
+    let key = look.chroma_color.map(|c| c as f32);
+    let tol = look.chroma_tolerance.clamp(0.01, 1.0) * 441.0;
+    let soft = 0.15 * 441.0;
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            continue;
+        }
+        if look.chroma {
+            let d = ((px[0] as f32 - key[0]).powi(2) + (px[1] as f32 - key[1]).powi(2) + (px[2] as f32 - key[2]).powi(2)).sqrt();
+            if d < tol + soft {
+                let k = ((d - tol) / soft).clamp(0.0, 1.0);
+                for c in px.iter_mut() {
+                    *c = (*c as f32 * k) as u8;
+                }
+                if px[3] == 0 {
+                    continue;
+                }
+            }
+        }
+        let (mut r, mut g, mut b) = (luts[0][px[0] as usize] as f32, luts[1][px[1] as usize] as f32, luts[2][px[2] as usize] as f32);
+        if (sat - 1.0).abs() > 0.001 {
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            r = l + (r - l) * sat;
+            g = l + (g - l) * sat;
+            b = l + (b - l) * sat;
+        }
+        let amax = px[3] as f32;
+        if let Some(cube) = cube {
+            let o = cube.apply([r / amax, g / amax, b / amax]);
+            let m = look.lut_mix.clamp(0.0, 1.0);
+            r += (o[0] * amax - r) * m;
+            g += (o[1] * amax - g) * m;
+            b += (o[2] * amax - b) * m;
+        }
+        px[0] = r.clamp(0.0, amax) as u8;
+        px[1] = g.clamp(0.0, amax) as u8;
+        px[2] = b.clamp(0.0, amax) as u8;
+    }
+    pm
 }
 
 fn draw_shape(out: &mut Pixmap, s: &ShapeAnn, ts: Transform, opacity: f32, dev_scale: f32) {

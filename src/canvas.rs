@@ -164,7 +164,7 @@ impl App {
                         if let Some((q, _, _)) = self.clip_quad(&c, canvas) {
                             if q.iter().any(|h| (*h - p).length() < 9.0) && resp.drag_started() {
                                 let center = pos2((q[0].x + q[2].x) / 2.0, (q[0].y + q[2].y) / 2.0);
-                                self.canvas.drag = Some(CDrag::Scale { id: c.id, orig: c.xform, d0: (p - center).length().max(1.0), center });
+                                self.canvas.drag = Some(CDrag::Scale { id: c.id, orig: c.xform_at(self.playhead), d0: (p - center).length().max(1.0), center });
                                 started = true;
                             }
                         }
@@ -200,7 +200,7 @@ impl App {
                                 self.selected = Some(c.id);
                                 let locked = self.project.find_clip(c.id).map(|(ti, _)| self.project.tracks[ti].locked).unwrap_or(true);
                                 if resp.drag_started() && !locked {
-                                    self.canvas.drag = Some(CDrag::Move { id: c.id, start: p, orig: c.xform });
+                                    self.canvas.drag = Some(CDrag::Move { id: c.id, start: p, orig: c.xform_at(self.playhead) });
                                 }
                             }
                             None => {
@@ -226,24 +226,29 @@ impl App {
                             if shift {
                                 if dx.abs() > dy.abs() { dy = 0.0 } else { dx = 0.0 }
                             }
-                            c.xform.cx = orig.cx + dx;
-                            c.xform.cy = orig.cy + dy;
+                            let ph = self.playhead;
+                            let x = c.xform_mut_at(ph);
+                            x.cx = orig.cx + dx;
+                            x.cy = orig.cy + dy;
                         }
                         // snap to canvas centre
                         let (w, h) = (self.project.width as f32, self.project.height as f32);
+                        let ph = self.playhead;
                         if let Some(c) = self.project.clip_mut(id) {
-                            if (c.xform.cx - w / 2.0).abs() < 8.0 / k {
-                                c.xform.cx = w / 2.0;
+                            let x = c.xform_mut_at(ph);
+                            if (x.cx - w / 2.0).abs() < 8.0 / k {
+                                x.cx = w / 2.0;
                             }
-                            if (c.xform.cy - h / 2.0).abs() < 8.0 / k {
-                                c.xform.cy = h / 2.0;
+                            if (x.cy - h / 2.0).abs() < 8.0 / k {
+                                x.cy = h / 2.0;
                             }
                         }
                     }
                     CDrag::Scale { id, orig, d0, center } => {
                         let d = (p - center).length();
+                        let ph = self.playhead;
                         if let Some(c) = self.project.clip_mut(id) {
-                            c.xform.scale = (orig.scale * d / d0).clamp(0.02, 20.0);
+                            c.xform_mut_at(ph).scale = (orig.scale * d / d0).clamp(0.02, 20.0);
                         }
                     }
                     CDrag::ZoomMove { id, start, orig } => {
@@ -271,7 +276,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(tr).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let ui = &mut child;
         let total = self.project.duration();
-        let space = (tr.width() - 330.0).max(0.0) / 2.0;
+        let space = (tr.width() - 520.0).max(0.0) / 2.0;
         ui.add_space(space);
         let frame = 1.0 / self.project.fps as f64;
         if ui.button("⏮").on_hover_text("Start (Home)").clicked() {
@@ -291,5 +296,21 @@ impl App {
             self.seek(total);
         }
         ui.label(RichText::new(format!("{} / {}", fmt_time(self.playhead), fmt_time(total))).monospace());
+        ui.toggle_value(&mut self.show_scopes, "Scopes").on_hover_text("Waveform and histogram of the preview");
+        // level meter (estimated from the waveforms)
+        let lvl = if self.playing.is_some() { self.level_at(self.playhead) } else { 0.0 };
+        let db = 20.0 * lvl.max(1e-5).log10();
+        let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+        let (r, _) = ui.allocate_exact_size(vec2(90.0, 10.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(r, 2.0, Color32::from_gray(40));
+        let col = if db > -3.0 {
+            Color32::from_rgb(230, 70, 60)
+        } else if db > -12.0 {
+            Color32::from_rgb(230, 200, 60)
+        } else {
+            ACCENT
+        };
+        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, r.height())), 2.0, col);
     }
 }

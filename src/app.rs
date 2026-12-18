@@ -55,10 +55,32 @@ pub enum RecState {
 }
 
 pub struct ExportDialog {
-    pub kind: usize, // 0 mp4, 1 mp3, 2 wav
+    pub kind: usize, // index into EXPORT_KINDS
     pub crf: u32,
     pub kbps: u32,
+    pub gif_fps: u32,
+    pub scale: f32,
     pub only_range: bool,
+    pub normalize: bool,
+    pub lufs: f32,
+}
+
+pub const EXPORT_KINDS: [&str; 8] = ["MP4", "WebM", "GIF", "MP3", "M4A", "OGG", "FLAC", "WAV"];
+pub const EXPORT_MP3: usize = 3;
+
+impl ExportDialog {
+    pub fn kind(&self) -> ExportKind {
+        match self.kind {
+            0 => ExportKind::Mp4 { crf: self.crf },
+            1 => ExportKind::WebM { crf: self.crf + 12 },
+            2 => ExportKind::Gif { fps: self.gif_fps },
+            3 => ExportKind::Mp3 { kbps: self.kbps },
+            4 => ExportKind::M4a { kbps: self.kbps },
+            5 => ExportKind::Ogg { kbps: self.kbps },
+            6 => ExportKind::Flac,
+            _ => ExportKind::Wav,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,6 +103,11 @@ pub struct App {
     pub playhead: f64,
     pub playing: Option<(Instant, f64)>,
     pub range: Option<(f64, f64)>,
+    play_until: Option<f64>,
+    pub sil_db: f32,
+    pub sil_len: f32,
+    pub sil_busy: bool,
+    sil_rx: Option<Receiver<Result<Vec<(f64, f64)>, String>>>,
 
     pub preview: PreviewWorker,
     pub preview_tex: Option<egui::TextureHandle>,
@@ -120,6 +147,17 @@ pub struct App {
     pending: Option<Pending>,
     allow_close: bool,
     ipc_rx: Receiver<String>,
+    pub jobs: crate::extras::Jobs,
+    pub duck_db: f32,
+    pub clipboard: Vec<Clip>,
+    pub snapping: bool,
+    pub last_autosave: Instant,
+    pub recents: Vec<PathBuf>,
+    recover: bool,
+    pub show_scopes: bool,
+    scope_tex: Option<egui::TextureHandle>,
+    scope_hist: Option<[[u32; 256]; 3]>,
+    scope_serial: u64,
 }
 
 impl App {
@@ -143,6 +181,11 @@ impl App {
             playhead: 0.0,
             playing: None,
             range: None,
+            play_until: None,
+            sil_db: -40.0,
+            sil_len: 0.8,
+            sil_busy: false,
+            sil_rx: None,
             preview,
             preview_tex: None,
             preview_serial: 0,
@@ -177,6 +220,17 @@ impl App {
             pending: None,
             allow_close: false,
             ipc_rx,
+            jobs: Default::default(),
+            duck_db: -14.0,
+            clipboard: vec![],
+            snapping: true,
+            last_autosave: Instant::now(),
+            recents: App::load_recents(),
+            recover: App::autosave_path().exists(),
+            show_scopes: false,
+            scope_tex: None,
+            scope_hist: None,
+            scope_serial: 0,
         };
         if !media::tool_available("ffmpeg") || !media::tool_available("ffprobe") {
             app.error = Some("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\nOn CachyOS/Arch: sudo pacman -S ffmpeg".into());
@@ -218,7 +272,7 @@ impl App {
         }
     }
 
-    fn spawn_assets(&mut self, m: MediaItem) {
+    pub fn spawn_assets(&mut self, m: MediaItem) {
         let tx = self.import_tx.clone();
         self.importing += 1;
         std::thread::spawn(move || {
@@ -243,6 +297,7 @@ impl App {
                     .map(|m| m.path.display().to_string())
                     .collect();
                 self.reset_with(proj, Some(p.to_path_buf()));
+                self.remember_recent(p);
                 if !missing.is_empty() {
                     self.error = Some(format!("Some media files are missing:\n{}", missing.join("\n")));
                 }
@@ -267,6 +322,8 @@ impl App {
                 self.saved = self.project.clone();
                 self.path = Some(path.clone());
                 self.status = format!("Saved {}", path.display());
+                self.remember_recent(&path);
+                App::clear_autosave();
                 true
             }
             Err(e) => {
@@ -293,6 +350,7 @@ impl App {
                 }
             }
             Pending::Quit => {
+                App::clear_autosave();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -538,7 +596,122 @@ impl App {
         self.playing = Some((clock, self.playhead));
     }
 
+    pub fn play_selection(&mut self) {
+        if let Some((a, b)) = self.range {
+            self.stop_playback();
+            self.playhead = a;
+            self.start_playback();
+            self.play_until = Some(b);
+        }
+    }
+
+    /// Find silent stretches in the selected clip (or every sound clip in the
+    /// selected range) and ripple-cut them, in the background.
+    pub fn remove_silences(&mut self) {
+        let clips: Vec<Clip> = if let Some(c) = self.selected.and_then(|id| self.project.clip(id)) {
+            vec![c.clone()]
+        } else {
+            let (a, b) = self.range.unwrap_or((0.0, f64::MAX));
+            self.project
+                .tracks
+                .iter()
+                .filter(|t| !t.muted)
+                .flat_map(|t| t.clips.iter())
+                .filter(|c| c.start < b && c.end() > a && !c.mute_audio)
+                .filter(|c| c.media_id().and_then(|m| self.project.media(m)).map(|m| m.has_audio).unwrap_or(false))
+                .cloned()
+                .collect()
+        };
+        if clips.is_empty() {
+            self.error = Some("Select a clip with sound (or a range containing some) first.".into());
+            return;
+        }
+        let p = self.project.clone();
+        let (db, len) = (self.sil_db, self.sil_len);
+        let range = if self.selected.is_none() { self.range } else { None };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            // a silence counts only where *every* chosen clip is silent
+            let mut common: Option<Vec<(f64, f64)>> = None;
+            for c in &clips {
+                match export::detect_silences(&p, c, db, len, 0.12) {
+                    Ok(mut v) => {
+                        // outside its own span a clip doesn't make sound
+                        v.push((f64::MIN, c.start));
+                        v.push((c.end(), f64::MAX));
+                        common = Some(match common {
+                            None => v,
+                            Some(prev) => intersect(&prev, &v),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string()));
+                        return;
+                    }
+                }
+            }
+            let (lo, hi) = range.unwrap_or((
+                clips.iter().map(|c| c.start).fold(f64::MAX, f64::min),
+                clips.iter().map(|c| c.end()).fold(0.0, f64::max),
+            ));
+            let v: Vec<(f64, f64)> = common
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(a, b)| (a.max(lo), b.min(hi)))
+                .filter(|(a, b)| b - a > 0.05)
+                .collect();
+            let _ = tx.send(Ok(v));
+        });
+        self.sil_rx = Some(rx);
+        self.sil_busy = true;
+        self.status = "Looking for silences…".into();
+    }
+
+    fn poll_silences(&mut self) {
+        let Some(rx) = &self.sil_rx else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        self.sil_rx = None;
+        self.sil_busy = false;
+        match r {
+            Ok(mut v) => {
+                let total: f64 = v.iter().map(|(a, b)| b - a).sum();
+                v.sort_by(|a, b| b.0.total_cmp(&a.0));
+                for (a, b) in &v {
+                    self.project.cut_range(*a, *b, true);
+                }
+                self.range = None;
+                self.status = format!("Removed {} silences ({:.1} s). Undo with Ctrl+Z.", v.len(), total);
+            }
+            Err(e) => self.error = Some(format!("Silence detection failed: {e}")),
+        }
+    }
+
+    /// Approximate output level (0..1, linear) at the playhead from waveforms.
+    pub fn level_at(&self, t: f64) -> f32 {
+        let mut sum = 0.0f32;
+        for tr in self.project.tracks.iter().filter(|t| !t.muted) {
+            for c in tr.clips.iter().filter(|c| c.active_at(t) && !c.mute_audio) {
+                let Some(mid) = c.media_id() else { continue };
+                let Some(pk) = self.peaks.get(&mid) else { continue };
+                let st = c.src_at(t);
+                let i = (st * crate::media::PEAKS_PER_SEC) as usize;
+                let v = pk.get(i.saturating_sub(2)..(i + 3).min(pk.len())).map(|s| s.iter().cloned().fold(0.0, f32::max)).unwrap_or(0.0);
+                let lt = (t - c.start) as f32;
+                let mut g = c.volume * c.env_gain(st);
+                if c.fade_in > 0.0 {
+                    g *= (lt / c.fade_in).min(1.0);
+                }
+                if c.fade_out > 0.0 {
+                    g *= (((c.duration as f32) - lt) / c.fade_out).clamp(0.0, 1.0);
+                }
+                sum += v * v * g; // peaks are stored sqrt-scaled
+            }
+        }
+        sum
+    }
+
     pub fn stop_playback(&mut self) {
+        self.play_until = None;
         if self.playing.take().is_some() {
             self.audio.stop();
             self.preview.stop();
@@ -559,8 +732,9 @@ impl App {
     fn update_preview(&mut self, ctx: &egui::Context) {
         if let Some((clock, t0)) = self.playing {
             self.playhead = t0 + clock.elapsed().as_secs_f64();
-            if self.playhead >= self.project.duration() {
-                self.playhead = self.project.duration();
+            let end = self.play_until.unwrap_or(self.project.duration()).min(self.project.duration());
+            if self.playhead >= end {
+                self.playhead = end;
                 self.stop_playback();
             }
             ctx.request_repaint();
@@ -729,11 +903,10 @@ impl App {
 
     pub fn start_export(&mut self) {
         let Some(d) = &self.export_dialog else { return };
-        let (kind, ext, label) = match d.kind {
-            0 => (ExportKind::Mp4 { crf: d.crf }, "mp4", "MP4 video"),
-            1 => (ExportKind::Mp3 { kbps: d.kbps }, "mp3", "MP3 audio"),
-            _ => (ExportKind::Wav, "wav", "WAV audio"),
-        };
+        let loud = if d.normalize && d.kind != 2 { Some(d.lufs) } else { None };
+        let kind = d.kind();
+        let (ext, label) = (kind.ext(), kind.label());
+        let scale = if kind == (ExportKind::Gif { fps: d.gif_fps }) { d.scale.min(0.5) } else { d.scale };
         let range = if d.only_range { self.range } else { None };
         let base = self
             .path
@@ -751,7 +924,7 @@ impl App {
         let out = if out.extension().is_none() { out.with_extension(ext) } else { out };
         self.export_dialog = None;
         self.stop_playback();
-        self.export_job = Some(export::start_export(self.project.clone(), out, kind, range));
+        self.export_job = Some(export::start_export(self.project.clone(), out, kind, range, scale, loud));
     }
 
     // ------------------------------------------------------------ shortcuts
@@ -786,6 +959,7 @@ impl App {
             sc(ctrl, Key::R, "record");
             sc(ctrl, Key::D, "dup");
             sc(ctrl, Key::X, "ripple");
+            sc(Modifiers::SHIFT, Key::Space, "playsel");
             sc(Modifiers::NONE, Key::Space, "play");
             sc(Modifiers::NONE, Key::S, "split");
             sc(Modifiers::NONE, Key::Delete, "delete");
@@ -795,7 +969,27 @@ impl App {
             sc(Modifiers::NONE, Key::ArrowLeft, "left");
             sc(Modifiers::NONE, Key::ArrowRight, "right");
             sc(Modifiers::NONE, Key::Escape, "esc");
+            sc(Modifiers::SHIFT, Key::Delete, "rippledel");
+            sc(Modifiers::NONE, Key::M, "marker");
+            sc(Modifiers::NONE, Key::OpenBracket, "prevmarker");
+            sc(Modifiers::NONE, Key::CloseBracket, "nextmarker");
+            sc(Modifiers::NONE, Key::J, "jback");
+            sc(Modifiers::NONE, Key::K, "kstop");
+            sc(Modifiers::NONE, Key::L, "lplay");
+            sc(Modifiers::NONE, Key::F, "freeze");
         });
+        let (copy, paste) = ctx.input(|i| {
+            (
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+            )
+        });
+        if copy {
+            self.copy_selected(ctx);
+        }
+        if paste {
+            self.paste();
+        }
         for a in actions {
             let frame = 1.0 / self.project.fps as f64;
             match a {
@@ -815,12 +1009,29 @@ impl App {
                 "dup" => self.duplicate_selected(),
                 "ripple" => self.ripple_cut_range(),
                 "play" => self.toggle_play(),
+                "playsel" => self.play_selection(),
                 "split" => self.split_at_playhead(),
                 "delete" => self.delete_selection(),
                 "home" => self.seek(0.0),
                 "end" => self.seek(self.project.duration()),
                 "left" => self.seek(self.playhead - frame),
                 "right" => self.seek(self.playhead + frame),
+                "rippledel" => {
+                    if let Some(id) = self.selected.take() {
+                        self.project.ripple_delete(id);
+                    }
+                }
+                "marker" => self.add_marker(),
+                "prevmarker" => self.jump_marker(false),
+                "nextmarker" => self.jump_marker(true),
+                "jback" => self.seek(self.playhead - 5.0),
+                "kstop" => self.stop_playback(),
+                "lplay" => {
+                    if self.playing.is_none() {
+                        self.toggle_play();
+                    }
+                }
+                "freeze" => self.freeze_frame(3.0),
                 "esc" => {
                     self.selected = None;
                     self.range = None;
@@ -835,7 +1046,16 @@ impl App {
         let audio_only = self.project.tracks.iter().flat_map(|t| &t.clips).all(|c| {
             c.media_id().and_then(|m| self.project.media(m)).map(|m| m.kind == MediaKind::Audio).unwrap_or(false)
         }) && self.project.duration() > 0.0;
-        self.export_dialog = Some(ExportDialog { kind: if audio_only { 1 } else { 0 }, crf: 20, kbps: 192, only_range: false });
+        self.export_dialog = Some(ExportDialog {
+            kind: if audio_only { EXPORT_MP3 } else { 0 },
+            crf: 20,
+            kbps: 192,
+            gif_fps: 12,
+            scale: 1.0,
+            only_range: self.range.is_some(),
+            normalize: false,
+            lufs: -14.0,
+        });
     }
 
     // ------------------------------------------------------------ chrome
@@ -850,6 +1070,21 @@ impl App {
                 if ui.button("Open project…      Ctrl+O").clicked() {
                     self.request(Pending::Open, &ctx);
                 }
+                let recents = self.recents.clone();
+                ui.add_enabled_ui(!recents.is_empty(), |ui| {
+                    ui.menu_button("Open recent", |ui| {
+                        for r in recents {
+                            if ui.button(r.display().to_string()).clicked() {
+                                if self.dirty() {
+                                    self.pending = Some(Pending::Open);
+                                } else {
+                                    self.open_path(&r);
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 if ui.button("Save               Ctrl+S").clicked() {
                     self.save(false);
                 }
@@ -866,6 +1101,15 @@ impl App {
                 ui.separator();
                 if ui.button("Export…            Ctrl+E").clicked() {
                     self.open_export_dialog();
+                }
+                if ui.button("Export current frame as PNG…").clicked() {
+                    self.export_frame_png();
+                }
+                if ui.button("Export captions (.srt)…").clicked() {
+                    self.export_srt();
+                }
+                if ui.button("Import captions (.srt)…").clicked() {
+                    self.import_srt();
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
@@ -895,6 +1139,25 @@ impl App {
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Separate video and audio")).clicked() {
                     self.separate_audio();
                 }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy               Ctrl+C")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.copy_selected(&ctx);
+                }
+                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead  Ctrl+V")).clicked() {
+                    self.paste();
+                }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Ripple delete      Shift+Del")).clicked() {
+                    if let Some(id) = self.selected.take() {
+                        self.project.ripple_delete(id);
+                    }
+                }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Freeze frame (3 s) F")).clicked() {
+                    self.freeze_frame(3.0);
+                }
+                ui.separator();
+                if ui.button("Add marker         M").clicked() {
+                    self.add_marker();
+                }
                 ui.separator();
                 if ui.button("Add track").clicked() {
                     self.project.add_track();
@@ -910,7 +1173,7 @@ impl App {
                 ui.label("CamTux — screen recorder & video editor");
                 ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).weak());
                 ui.separator();
-                ui.label("Space play/pause · S split · Del delete\nShift-drag the ruler to select a range\nCtrl+X ripple-cut the range · Ctrl+wheel zoom");
+                ui.label("Space play/pause · Shift+Space play selection\nJ/K/L back 5 s, stop, play · ←/→ frame step\nS split · Del delete · Shift+Del ripple delete\nCtrl+C/V copy/paste · Ctrl+D duplicate\nShift-drag the ruler or drag an empty lane to select\nCtrl+X ripple-cut the selection\nM marker · [ ] previous/next marker · F freeze frame\nCtrl+wheel zoom the timeline");
             });
         });
     }
@@ -978,7 +1241,82 @@ impl App {
         });
     }
 
+    fn scopes_window(&mut self, ctx: &egui::Context) {
+        if !self.show_scopes {
+            return;
+        }
+        // recompute when a new preview frame arrived
+        if let Some(f) = self.preview.latest.lock().unwrap().as_ref() {
+            if f.serial != self.scope_serial {
+                self.scope_serial = f.serial;
+                let cols = 256;
+                let sc = crate::color::scopes(&f.rgba, f.w as usize, f.h as usize, cols);
+                let maxv = sc.waveform.iter().cloned().max().unwrap_or(1).max(1) as f32;
+                let mut px = Vec::with_capacity(cols * 256 * 4);
+                for v in &sc.waveform {
+                    let k = ((*v as f32 + 1.0).ln() / (maxv + 1.0).ln()).clamp(0.0, 1.0);
+                    let g = (k * 255.0) as u8;
+                    px.extend_from_slice(&[g / 3, g, g / 2, 255]);
+                }
+                let img = egui::ColorImage::from_rgba_unmultiplied([cols, 256], &px);
+                match &mut self.scope_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => self.scope_tex = Some(ctx.load_texture("scope", img, egui::TextureOptions::LINEAR)),
+                }
+                self.scope_hist = Some(sc.hist);
+            }
+        }
+        let mut open = true;
+        egui::Window::new("Scopes").open(&mut open).default_size([300.0, 360.0]).show(ctx, |ui| {
+            ui.label(RichText::new("Luma waveform").small().weak());
+            if let Some(t) = &self.scope_tex {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+                ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                for f in [0.25, 0.5, 0.75] {
+                    let y = r.top() + r.height() * f;
+                    ui.painter().line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], egui::Stroke::new(0.5, Color32::from_white_alpha(30)));
+                }
+            }
+            ui.label(RichText::new("RGB histogram").small().weak());
+            if let Some(h) = &self.scope_hist {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 110.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+                let maxv = h.iter().flat_map(|c| c.iter().skip(1).take(254)).cloned().max().unwrap_or(1).max(1) as f32;
+                for (c, col) in [(0, Color32::from_rgb(240, 80, 80)), (1, Color32::from_rgb(80, 220, 100)), (2, Color32::from_rgb(90, 140, 255))] {
+                    let pts: Vec<egui::Pos2> = (0..256)
+                        .map(|i| egui::pos2(r.left() + r.width() * i as f32 / 255.0, r.bottom() - r.height() * (h[c][i] as f32 / maxv).min(1.0)))
+                        .collect();
+                    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.2, col)));
+                }
+            }
+        });
+        if !open {
+            self.show_scopes = false;
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.scopes_window(ctx);
+        if self.recover {
+            egui::Window::new("Recover project?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label("CamTux didn't close normally last time. Recover the unsaved work?");
+                ui.horizontal(|ui| {
+                    if ui.button("Recover").clicked() {
+                        self.recover = false;
+                        if let Ok(p) = Project::load(&App::autosave_path()) {
+                            let origin = std::fs::read_to_string(crate::media::cache_dir().join("autosave.origin")).ok().map(PathBuf::from);
+                            self.reset_with(p, origin);
+                            self.saved = Project::default();
+                        }
+                    }
+                    if ui.button("Discard").clicked() {
+                        self.recover = false;
+                        App::clear_autosave();
+                    }
+                });
+            });
+        }
         // error
         if let Some(e) = self.error.clone() {
             egui::Window::new("CamTux").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -1035,30 +1373,59 @@ impl App {
             let has_range = self.range.is_some();
             egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
                 let d = self.export_dialog.as_mut().unwrap();
+                ui.label(RichText::new("Video").weak().small());
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut d.kind, 0, "MP4 video");
-                    ui.selectable_value(&mut d.kind, 1, "MP3 audio");
-                    ui.selectable_value(&mut d.kind, 2, "WAV audio");
+                    for i in 0..3 {
+                        ui.selectable_value(&mut d.kind, i, EXPORT_KINDS[i]);
+                    }
+                });
+                ui.label(RichText::new("Audio only").weak().small());
+                ui.horizontal(|ui| {
+                    for i in 3..EXPORT_KINDS.len() {
+                        ui.selectable_value(&mut d.kind, i, EXPORT_KINDS[i]);
+                    }
                 });
                 ui.separator();
                 match d.kind {
-                    0 => {
-                        ui.horizontal(|ui| {
-                            ui.label("Quality");
-                            ui.add(egui::Slider::new(&mut d.crf, 14..=32).text("CRF (lower = better)"));
-                        });
-                        ui.label(RichText::new("H.264 + AAC, plays everywhere.").weak());
+                    0 | 1 => {
+                        ui.add(egui::Slider::new(&mut d.crf, 14..=32).text("Quality (CRF, lower = better)"));
+                        ui.label(RichText::new(if d.kind == 0 { "H.264 + AAC, plays everywhere." } else { "VP9 + Opus, for the web. Encodes slower." }).weak());
                     }
-                    1 => {
+                    2 => {
+                        ui.add(egui::Slider::new(&mut d.gif_fps, 5..=30).text("frames per second"));
+                        ui.label(RichText::new("No sound; size is capped at 50% to keep files small.").weak());
+                    }
+                    3 | 4 | 5 => {
                         egui::ComboBox::from_id_salt("kbps").selected_text(format!("{} kbps", d.kbps)).show_ui(ui, |ui| {
                             for k in [96, 128, 160, 192, 256, 320] {
                                 ui.selectable_value(&mut d.kbps, k, format!("{k} kbps"));
                             }
                         });
                     }
+                    6 => {
+                        ui.label(RichText::new("Lossless, 48 kHz stereo").weak());
+                    }
                     _ => {
                         ui.label(RichText::new("16-bit PCM, 48 kHz stereo").weak());
                     }
+                }
+                if d.kind <= 2 {
+                    ui.horizontal(|ui| {
+                        ui.label("Size");
+                        for (f, l) in [(1.0, "100%"), (0.75, "75%"), (0.5, "50%"), (0.25, "25%")] {
+                            ui.selectable_value(&mut d.scale, f, l);
+                        }
+                    });
+                }
+                if d.kind != 2 {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut d.normalize, "Normalise loudness to");
+                        egui::ComboBox::from_id_salt("lufs").selected_text(format!("{} LUFS", d.lufs)).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut d.lufs, -14.0, "−14 LUFS (YouTube, Spotify)");
+                            ui.selectable_value(&mut d.lufs, -16.0, "−16 LUFS (podcasts, Apple)");
+                            ui.selectable_value(&mut d.lufs, -23.0, "−23 LUFS (broadcast EBU R128)");
+                        });
+                    });
                 }
                 ui.add_enabled(has_range, egui::Checkbox::new(&mut d.only_range, "Only the selected range"));
                 ui.add_space(6.0);
@@ -1170,6 +1537,33 @@ impl App {
                 );
             });
             ui.end_row();
+            if !wayland {
+                ui.label("Area");
+                ui.vertical(|ui| {
+                    let mut custom = s.area.is_some();
+                    ui.horizontal(|ui| {
+                        if ui.radio(!custom, "Full screen").clicked() {
+                            custom = false;
+                        }
+                        if ui.radio(custom, "Custom area").clicked() {
+                            custom = true;
+                        }
+                    });
+                    if custom {
+                        let mut a = s.area.unwrap_or((0, 0, 1280, 720));
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut a.0).prefix("x "));
+                            ui.add(egui::DragValue::new(&mut a.1).prefix("y "));
+                            ui.add(egui::DragValue::new(&mut a.2).prefix("w ").range(16..=8000));
+                            ui.add(egui::DragValue::new(&mut a.3).prefix("h ").range(16..=8000));
+                        });
+                        s.area = Some(a);
+                    } else {
+                        s.area = None;
+                    }
+                });
+                ui.end_row();
+            }
             ui.label("Frame rate");
             egui::ComboBox::from_id_salt("rfps").selected_text(format!("{} fps", s.fps)).show_ui(ui, |ui| {
                 for f in [15, 24, 30, 60] {
@@ -1282,6 +1676,15 @@ impl eframe::App for App {
 
         self.poll_imports(&ctx);
         self.poll_recording(&ctx);
+        self.poll_silences();
+        self.poll_jobs();
+        self.autosave_tick();
+        if self.jobs.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.sil_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.shortcuts(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
@@ -1339,4 +1742,20 @@ pub fn fmt_time(t: f64) -> String {
     let m = ((t % 3600.0) / 60.0) as u64;
     let s = t % 60.0;
     if h > 0 { format!("{h}:{m:02}:{s:05.2}") } else { format!("{m:02}:{s:05.2}") }
+}
+
+/// Intersection of two sorted-or-not interval lists.
+fn intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = vec![];
+    for x in a {
+        for y in b {
+            let lo = x.0.max(y.0);
+            let hi = x.1.min(y.1);
+            if hi > lo {
+                out.push((lo, hi));
+            }
+        }
+    }
+    out.sort_by(|p, q| p.0.total_cmp(&q.0));
+    out
 }

@@ -66,16 +66,18 @@ pub enum TransitionKind {
     SlideUp,
     SlideDown,
     Zoom,
+    Pop,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 6] = [
+    pub const ALL: [TransitionKind; 7] = [
         TransitionKind::Fade,
         TransitionKind::SlideLeft,
         TransitionKind::SlideRight,
         TransitionKind::SlideUp,
         TransitionKind::SlideDown,
         TransitionKind::Zoom,
+        TransitionKind::Pop,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -85,6 +87,7 @@ impl TransitionKind {
             TransitionKind::SlideUp => "Slide up",
             TransitionKind::SlideDown => "Slide down",
             TransitionKind::Zoom => "Zoom",
+            TransitionKind::Pop => "Pop",
         }
     }
 }
@@ -129,6 +132,12 @@ pub struct TextAnn {
     pub background: [u8; 4],
     pub padding: f32,
     pub corner: f32,
+    /// Typewriter reveal time in seconds (0 = off).
+    #[serde(default)]
+    pub typewriter: f32,
+    /// Marks the text as a caption (exported to .srt).
+    #[serde(default)]
+    pub caption: bool,
 }
 
 impl Default for TextAnn {
@@ -141,6 +150,8 @@ impl Default for TextAnn {
             background: [20, 24, 34, 200],
             padding: 18.0,
             corner: 12.0,
+            typewriter: 0.0,
+            caption: false,
         }
     }
 }
@@ -179,15 +190,95 @@ pub enum ClipContent {
     Shape(ShapeAnn),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioFx {
     pub noise_reduction: bool,
     pub leveling: bool,
+    pub compressor: bool,
+    pub mono: bool,
+    /// Low/high shelf gain in dB (0 = off).
+    pub bass: f32,
+    pub treble: f32,
 }
 
-impl Default for AudioFx {
+
+/// Visual styling of a media clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub brightness: f32, // -1..1
+    pub contrast: f32,   // 0..3, 1 = unchanged
+    pub saturation: f32, // 0..3, 1 = unchanged
+    /// Crop in source pixels: left, top, right, bottom.
+    pub crop: [f32; 4],
+    pub corner: f32,
+    pub border: f32,
+    pub border_color: [u8; 4],
+    /// Drop shadow softness in canvas pixels (0 = none).
+    pub shadow: f32,
+    pub shadow_opacity: f32,
+    /// Remove a colour (green screen).
+    pub chroma: bool,
+    pub chroma_color: [u8; 3],
+    pub chroma_tolerance: f32,
+    /// -1 (cool/blue) .. 1 (warm/orange).
+    pub temperature: f32,
+    /// 0..1 darkening towards the edges.
+    pub vignette: f32,
+    /// Fill the rest of the canvas with a blurred, enlarged copy (vertical video).
+    pub blur_fill: bool,
+    /// Colour wheels (per R, G, B): lift raises shadows, gamma bends
+    /// midtones, gain scales highlights.
+    pub lift: [f32; 3],
+    pub gamma: [f32; 3],
+    pub gain: [f32; 3],
+    /// A .cube 3D LUT applied after the other adjustments.
+    pub lut: Option<PathBuf>,
+    pub lut_mix: f32,
+}
+
+impl Default for Look {
     fn default() -> Self {
-        Self { noise_reduction: false, leveling: false }
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            crop: [0.0; 4],
+            corner: 0.0,
+            border: 0.0,
+            border_color: [255, 255, 255, 255],
+            shadow: 0.0,
+            shadow_opacity: 0.6,
+            chroma: false,
+            chroma_color: [0, 255, 0],
+            chroma_tolerance: 0.35,
+            temperature: 0.0,
+            vignette: 0.0,
+            blur_fill: false,
+            lift: [0.0; 3],
+            gamma: [1.0; 3],
+            gain: [1.0; 3],
+            lut: None,
+            lut_mix: 1.0,
+        }
+    }
+}
+
+impl Look {
+    pub fn adjusts_pixels(&self) -> bool {
+        self.brightness.abs() > 0.001
+            || (self.contrast - 1.0).abs() > 0.001
+            || (self.saturation - 1.0).abs() > 0.001
+            || self.temperature.abs() > 0.001
+            || self.chroma
+            || self.lut.is_some()
+            || self.lift.iter().any(|v| v.abs() > 0.001)
+            || self.gamma.iter().any(|v| (v - 1.0).abs() > 0.001)
+            || self.gain.iter().any(|v| (v - 1.0).abs() > 0.001)
+    }
+    pub fn needs_mask(&self) -> bool {
+        self.crop.iter().any(|v| *v > 0.0) || self.corner > 0.0
     }
 }
 
@@ -230,9 +321,80 @@ pub struct Clip {
     /// Don't draw this clip's picture (the audio half of a separated clip).
     #[serde(default)]
     pub hide_video: bool,
+    /// Volume envelope: (time in the SOURCE media, gain 0..=2). Stored in
+    /// source time so trimming and splitting never move the points.
+    #[serde(default)]
+    pub envelope: Vec<(f64, f32)>,
+    /// Playback speed (1.0 = normal). Applies to picture and sound.
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default)]
+    pub look: Look,
+    /// Animate from `xform` at the clip start to this at the clip end.
+    #[serde(default)]
+    pub end_xform: Option<Xform>,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 impl Clip {
+    /// Envelope gain at source time `t` (1.0 without points).
+    pub fn env_gain(&self, t: f64) -> f32 {
+        let e = &self.envelope;
+        match e.len() {
+            0 => 1.0,
+            _ if t <= e[0].0 => e[0].1,
+            _ if t >= e[e.len() - 1].0 => e[e.len() - 1].1,
+            _ => {
+                let i = e.partition_point(|p| p.0 <= t);
+                let (a, b) = (e[i - 1], e[i]);
+                let k = ((t - a.0) / (b.0 - a.0).max(1e-9)) as f32;
+                a.1 + (b.1 - a.1) * k
+            }
+        }
+    }
+    /// Source-media time shown at timeline time `t`.
+    pub fn src_at(&self, t: f64) -> f64 {
+        self.src_in + (t - self.start) * self.speed
+    }
+    /// Length of source media the clip covers.
+    pub fn src_len(&self) -> f64 {
+        self.duration * self.speed
+    }
+    /// Position/size at timeline time `t`, including any animation.
+    pub fn xform_at(&self, t: f64) -> Xform {
+        match self.end_xform {
+            None => self.xform,
+            Some(e) => {
+                let p = (((t - self.start) / self.duration.max(1e-6)) as f32).clamp(0.0, 1.0);
+                let k = p * p * (3.0 - 2.0 * p);
+                let a = self.xform;
+                Xform {
+                    cx: a.cx + (e.cx - a.cx) * k,
+                    cy: a.cy + (e.cy - a.cy) * k,
+                    scale: a.scale + (e.scale - a.scale) * k,
+                    rotation: a.rotation + (e.rotation - a.rotation) * k,
+                }
+            }
+        }
+    }
+    /// With animation on, edits at the playhead go to the end keyframe when
+    /// the playhead is in the second half of the clip.
+    pub fn edits_end(&self, t: f64) -> bool {
+        self.end_xform.is_some() && t >= self.start + self.duration / 2.0
+    }
+    pub fn xform_mut_at(&mut self, t: f64) -> &mut Xform {
+        if self.edits_end(t) {
+            self.end_xform.as_mut().unwrap()
+        } else {
+            &mut self.xform
+        }
+    }
+    pub fn sort_envelope(&mut self) {
+        self.envelope.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
@@ -304,6 +466,15 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub zooms: Vec<ZoomKey>,
     pub next_id: Id,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: Id,
+    pub time: f64,
+    pub name: String,
 }
 
 impl Default for Project {
@@ -318,6 +489,7 @@ impl Default for Project {
             tracks: vec![],
             zooms: vec![],
             next_id: 1,
+            markers: vec![],
         };
         p.add_track();
         p.add_track();
@@ -416,6 +588,10 @@ impl Project {
             cursor: CursorFx::default(),
             mute_audio: false,
             hide_video: false,
+            envelope: vec![],
+            speed: 1.0,
+            look: Look::default(),
+            end_xform: None,
         }
     }
 
@@ -452,7 +628,7 @@ impl Project {
         right.id = new_id;
         right.start = t;
         right.duration = c.duration - left_dur;
-        right.src_in = c.src_in + left_dur;
+        right.src_in = c.src_in + left_dur * c.speed;
         right.trans_in = None;
         right.fade_in = 0.0;
         let left = &mut self.tracks[ti].clips[ci];
@@ -500,7 +676,7 @@ impl Project {
                     left.fade_out = 0.0;
                     let mut right = c;
                     let cut = b - cs;
-                    right.src_in += cut;
+                    right.src_in += cut * right.speed;
                     right.duration -= cut;
                     right.start = if ripple { a } else { b };
                     right.trans_in = None;
@@ -517,7 +693,7 @@ impl Project {
                     // overlaps the end of the range: trim head
                     let mut c = c;
                     let cut = b - cs;
-                    c.src_in += cut;
+                    c.src_in += cut * c.speed;
                     c.duration -= cut;
                     c.start = if ripple { a } else { b };
                     c.trans_in = None;
@@ -539,12 +715,73 @@ impl Project {
             self.tracks[ti].sort();
         }
         if ripple {
+            self.markers.retain(|m| m.time < a || m.time >= b);
+            for m in &mut self.markers {
+                if m.time >= b {
+                    m.time -= gap;
+                }
+            }
             for z in &mut self.zooms {
                 if z.time >= b {
                     z.time -= gap;
                 } else if z.time >= a {
                     z.time = a;
                 }
+            }
+        }
+    }
+
+    /// Push everything at or after `t` later by `dur` (unlocked tracks).
+    pub fn insert_gap(&mut self, t: f64, dur: f64) {
+        for tr in self.tracks.iter_mut().filter(|tr| !tr.locked) {
+            for c in tr.clips.iter_mut().filter(|c| c.start >= t - 1e-6) {
+                c.start += dur;
+            }
+        }
+        for z in &mut self.zooms {
+            if z.time >= t {
+                z.time += dur;
+            }
+        }
+        for m in &mut self.markers {
+            if m.time >= t {
+                m.time += dur;
+            }
+        }
+    }
+
+    /// Remove a clip and pull later clips on its track left to close the gap.
+    pub fn ripple_delete(&mut self, id: Id) {
+        let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = self.tracks[ti].clips.remove(ci);
+        for o in self.tracks[ti].clips.iter_mut().filter(|o| o.start >= c.end() - 1e-6) {
+            o.start -= c.duration;
+        }
+    }
+
+    /// Silence the audio in [a, b) on unlocked tracks: sound-bearing clips are
+    /// split at the range edges and the middle pieces muted. Video is kept.
+    pub fn silence_range(&mut self, a: f64, b: f64) {
+        if b <= a {
+            return;
+        }
+        let ids: Vec<Id> = self
+            .tracks
+            .iter()
+            .filter(|t| !t.locked)
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.start < b && c.end() > a)
+            .filter(|c| c.media_id().and_then(|m| self.media(m)).map(|m| m.has_audio).unwrap_or(false))
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            let mut mid = id;
+            if let Some(r) = self.split_clip(id, a) {
+                mid = r;
+            }
+            self.split_clip(mid, b);
+            if let Some(c) = self.clip_mut(mid) {
+                c.mute_audio = true;
             }
         }
     }
@@ -658,5 +895,21 @@ mod tests {
         assert_eq!(clips[1].src_in, 5.0);
         assert!((p.duration() - 7.0).abs() < 1e-9);
         assert_ne!(clips[0].id, clips[1].id);
+    }
+
+    #[test]
+    fn envelope_and_silence() {
+        let (mut p, id) = proj_with_clip(10.0);
+        let c = p.clip_mut(id).unwrap();
+        c.envelope = vec![(2.0, 1.0), (4.0, 0.0)];
+        assert_eq!(c.env_gain(1.0), 1.0);
+        assert!((c.env_gain(3.0) - 0.5).abs() < 1e-6);
+        assert_eq!(c.env_gain(9.0), 0.0);
+        p.silence_range(3.0, 5.0);
+        let clips = &p.tracks[0].clips;
+        assert_eq!(clips.len(), 3);
+        assert!(!clips[0].mute_audio && clips[1].mute_audio && !clips[2].mute_audio);
+        assert_eq!(clips[1].start, 3.0);
+        assert_eq!(clips[2].src_in, 5.0);
     }
 }

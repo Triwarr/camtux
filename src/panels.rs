@@ -125,6 +125,12 @@ impl App {
         if ui.add_sized(big, egui::Button::new("T   Title (large, no background)")).clicked() {
             self.add_annotation(ClipContent::Text(TextAnn { text: "Title".into(), size: 110.0, background: [0, 0, 0, 0], ..Default::default() }));
         }
+        if ui.add_sized(big, egui::Button::new("T   Typewriter text")).clicked() {
+            self.add_annotation(ClipContent::Text(TextAnn { text: "Typing this…".into(), typewriter: 1.5, background: [0, 0, 0, 0], ..Default::default() }));
+        }
+        if ui.add_sized(big, egui::Button::new("CC  Caption")).clicked() {
+            self.add_caption(None);
+        }
         if ui.add_sized(big, egui::Button::new("T   Lower third")).clicked() {
             let mut t = TextAnn { text: "Name Surname\nRole".into(), size: 44.0, ..Default::default() };
             t.background = [56, 189, 164, 230];
@@ -133,6 +139,40 @@ impl App {
             if let Some(c) = self.selected.and_then(|id| self.project.clip_mut(id)) {
                 c.xform.cx = 420.0;
                 c.xform.cy = 900.0;
+            }
+        }
+        section(ui, "Captions");
+        let busy = self.jobs.captions.is_some();
+        ui.horizontal_wrapped(|ui| {
+            if busy {
+                ui.spinner();
+                ui.label("Transcribing…");
+            } else if ui.button("✨ Auto captions").on_hover_text("Speech-to-text with Whisper (runs locally). Uses the selected range if there is one.").clicked() {
+                self.auto_captions();
+            }
+            if ui.button("Import .srt").clicked() {
+                self.import_srt();
+            }
+            if ui.button("Export .srt").clicked() {
+                self.export_srt();
+            }
+        });
+        match crate::extras::whisper_engine() {
+            None => {
+                ui.label(RichText::new("Auto captions need Whisper: paru -S whisper.cpp  (or pipx install openai-whisper)").small().weak());
+            }
+            Some("whisper") => {}
+            Some(_) => {
+                if !crate::extras::whisper_model_path().exists() {
+                    if self.jobs.model_dl.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Downloading speech model…");
+                        });
+                    } else if ui.button("Download speech model (≈150 MB)").clicked() {
+                        self.download_whisper_model();
+                    }
+                }
             }
         }
         section(ui, "Shapes");
@@ -264,6 +304,37 @@ impl App {
             self.seek(t);
         }
 
+        section(ui, "Markers");
+        ui.horizontal(|ui| {
+            if ui.button("⚑ Add at playhead (M)").clicked() {
+                self.add_marker();
+            }
+            if ui.add_enabled(!self.project.markers.is_empty(), egui::Button::new("Copy YouTube chapters")).clicked() {
+                let t = self.chapters_text();
+                ui.ctx().copy_text(t);
+                self.status = "Chapters copied to the clipboard.".into();
+            }
+        });
+        let mut del = None;
+        let mut go = None;
+        for m in &mut self.project.markers {
+            ui.horizontal(|ui| {
+                if ui.small_button(fmt_time(m.time)).clicked() {
+                    go = Some(m.time);
+                }
+                ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(140.0));
+                if ui.small_button("✕").clicked() {
+                    del = Some(m.id);
+                }
+            });
+        }
+        if let Some(id) = del {
+            self.project.markers.retain(|m| m.id != id);
+        }
+        if let Some(t) = go {
+            self.seek(t);
+        }
+
         section(ui, "Cursor");
         let sel = self.selected.and_then(|id| self.project.clip(id)).cloned();
         let has_log = sel
@@ -300,7 +371,7 @@ impl App {
     }
 
     fn audio_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Edit MP3 and other audio: import a file, cut with S / range selection, then Export → MP3.").weak());
+        ui.label(RichText::new("Import MP3, WAV, FLAC, OGG, M4A… then cut, split and shape the sound. Export via Export → MP3/M4A/OGG/FLAC/WAV.").weak());
         let sel = self.selected;
         let has_audio = sel
             .and_then(|id| self.project.clip(id))
@@ -308,14 +379,37 @@ impl App {
             .and_then(|m| self.project.media(m))
             .map(|m| m.has_audio)
             .unwrap_or(false);
+        let playhead = self.playhead;
         if !has_audio {
             ui.add_space(8.0);
-            ui.label(RichText::new("Select a clip with sound on the timeline.").weak().small());
+            ui.label(RichText::new("Select a clip with sound on the timeline to edit it.").weak().small());
         } else if let Some(c) = sel.and_then(|id| self.project.clip_mut(id)) {
             section(ui, "Volume");
             let mut pct = c.volume * 100.0;
             if ui.add(egui::Slider::new(&mut pct, 0.0..=400.0).suffix(" %")).changed() {
                 c.volume = pct / 100.0;
+            }
+            section(ui, "Volume points");
+            ui.label(RichText::new("Double-click the clip's yellow line on the timeline to add a point, drag points to shape the volume, double-click a point to remove it.").weak().small());
+            ui.horizontal(|ui| {
+                if ui.button("+ Point at playhead").clicked() && c.active_at(playhead) {
+                    let st = c.src_at(playhead);
+                    let g = c.env_gain(st);
+                    c.envelope.push((st, g));
+                    c.sort_envelope();
+                }
+                if ui.add_enabled(!c.envelope.is_empty(), egui::Button::new("Clear points")).clicked() {
+                    c.envelope.clear();
+                }
+            });
+            if ui.button("Duck here (−12 dB around the playhead, 1 s)").clicked() && c.active_at(playhead) {
+                let st = c.src_at(playhead);
+                let g0 = c.env_gain(st);
+                let d = 0.25 * c.speed;
+                for (t, g) in [(st - 0.5 * c.speed - d, g0), (st - 0.5 * c.speed, 0.25), (st + 0.5 * c.speed, 0.25), (st + 0.5 * c.speed + d, g0)] {
+                    c.envelope.push((t.max(c.src_in), g));
+                }
+                c.sort_envelope();
             }
             section(ui, "Fades");
             ui.horizontal(|ui| {
@@ -336,20 +430,114 @@ impl App {
                     c.fade_out = 0.0;
                 }
             });
-            section(ui, "Clean-up (applied on export)");
+            section(ui, "Effects");
             ui.checkbox(&mut c.audio_fx.noise_reduction, "Noise removal");
             ui.checkbox(&mut c.audio_fx.leveling, "Volume levelling");
+            ui.checkbox(&mut c.audio_fx.compressor, "Compressor (evens out loud and quiet parts)");
+            ui.checkbox(&mut c.audio_fx.mono, "Mix to mono");
+            ui.horizontal(|ui| {
+                ui.label("Bass");
+                ui.add(egui::Slider::new(&mut c.audio_fx.bass, -12.0..=12.0).suffix(" dB"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Treble");
+                ui.add(egui::Slider::new(&mut c.audio_fx.treble, -12.0..=12.0).suffix(" dB"));
+            });
             ui.checkbox(&mut c.mute_audio, "Mute this clip");
         }
-        ui.add_space(10.0);
-        if ui.button("Separate video and audio").clicked() {
-            self.separate_audio();
+
+        section(ui, "Speed");
+        if let Some(id) = sel {
+            self.speed_control(ui, id);
+        } else {
+            ui.label(RichText::new("Select a clip to change its speed.").weak().small());
         }
-        if ui.add(egui::Button::new(RichText::new("Export audio as MP3…").strong())).clicked() {
-            self.open_export_dialog();
-            if let Some(d) = &mut self.export_dialog {
-                d.kind = 1;
+
+        section(ui, "Auto-duck music");
+        ui.label(RichText::new("Select the music clip: it gets quieter automatically wherever there is speech on other tracks.").weak().small());
+        ui.horizontal(|ui| {
+            ui.label("Duck to");
+            ui.add(egui::DragValue::new(&mut self.duck_db).range(-40.0..=-3.0).suffix(" dB"));
+            if self.jobs.duck.is_some() {
+                ui.spinner();
+            } else if ui.button("Duck under speech").clicked() {
+                let d = self.duck_db;
+                self.auto_duck(d);
             }
+        });
+
+        section(ui, "Silence");
+        ui.label(RichText::new("Cut out pauses automatically: in the selected clip, or in every sound clip inside the selected range. All tracks are cut together so video stays in sync.").weak().small());
+        ui.horizontal(|ui| {
+            ui.label("Quieter than");
+            ui.add(egui::DragValue::new(&mut self.sil_db).range(-80.0..=-10.0).suffix(" dB"));
+            ui.label("for");
+            ui.add(egui::DragValue::new(&mut self.sil_len).speed(0.05).range(0.2..=10.0).suffix(" s"));
+        });
+        ui.horizontal(|ui| {
+            if self.sil_busy {
+                ui.spinner();
+                ui.label("Analysing…");
+            } else if ui.button("✂ Remove silences").clicked() {
+                self.remove_silences();
+            }
+            if let Some((a, b)) = self.range {
+                if ui.button("🔇 Silence selection").clicked() {
+                    self.project.silence_range(a, b);
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button("Separate video and audio").clicked() {
+                self.separate_audio();
+            }
+            if ui.add(egui::Button::new(RichText::new("Export audio…").strong())).clicked() {
+                self.open_export_dialog();
+                if let Some(d) = &mut self.export_dialog {
+                    d.kind = crate::app::EXPORT_MP3;
+                }
+            }
+        });
+    }
+
+    /// Speed slider that keeps the same source material (the clip gets
+    /// shorter or longer) and never overlaps the next clip.
+    pub fn speed_control(&mut self, ui: &mut egui::Ui, id: Id) {
+        let Some((ti, ci)) = self.project.find_clip(id) else { return };
+        let c = self.project.tracks[ti].clips[ci].clone();
+        if matches!(c.content, ClipContent::Text(_) | ClipContent::Shape(_)) {
+            ui.label(RichText::new("Speed applies to video and audio clips.").weak().small());
+            return;
+        }
+        let next = self.project.tracks[ti]
+            .clips
+            .iter()
+            .filter(|o| o.id != id && o.start >= c.end() - 1e-6)
+            .map(|o| o.start)
+            .fold(f64::MAX, f64::min);
+        let mut pct = (c.speed * 100.0) as f32;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            changed |= ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(10.0..=1600.0).suffix(" %")).changed();
+            for v in [50.0, 100.0, 150.0, 200.0] {
+                if ui.small_button(format!("{v:.0}%")).clicked() {
+                    pct = v;
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            let new = (pct as f64 / 100.0).clamp(0.1, 16.0);
+            let src = c.src_len();
+            let dur = (src / new).min(next - c.start);
+            let cm = &mut self.project.tracks[ti].clips[ci];
+            cm.speed = new;
+            cm.duration = dur.max(0.05);
+        }
+        if (c.speed - 1.0).abs() > 1e-3 {
+            ui.label(RichText::new("Sound keeps its pitch when sped up or slowed down.").weak().small());
         }
     }
 
@@ -381,47 +569,238 @@ impl App {
             ui.add(egui::DragValue::new(&mut c.start).speed(0.02).range(0.0..=1e6).suffix(" s").fixed_decimals(2));
             ui.end_row();
             ui.label("Duration");
-            let max = media.as_ref().filter(|m| m.kind != MediaKind::Image).map(|m| m.duration - c.src_in).unwrap_or(1e6);
+            let max = media.as_ref().filter(|m| m.kind != MediaKind::Image).map(|m| (m.duration - c.src_in) / c.speed).unwrap_or(1e6);
             ui.add(egui::DragValue::new(&mut c.duration).speed(0.02).range(0.05..=max).suffix(" s").fixed_decimals(2));
             ui.end_row();
         });
+        if media.as_ref().map(|m| m.kind != MediaKind::Image).unwrap_or(false) {
+            ui.horizontal(|ui| {
+                ui.label("Speed");
+                self.speed_control(ui, id);
+            });
+        }
+        let c = self.project.clip_mut(id).unwrap();
 
         let visual = !c.hide_video && media.as_ref().map(|m| m.has_video()).unwrap_or(true);
         if visual {
+            let tnow = self.playhead;
             section(ui, "Position & size");
+            if c.end_xform.is_some() {
+                let which = if c.edits_end(tnow) { "END" } else { "START" };
+                ui.label(RichText::new(format!("Animated — editing the {which} position (move the playhead to the other half of the clip to edit the other end)")).small().color(ACCENT));
+            }
+            let opacity = &mut c.opacity;
+            let x = if c.end_xform.is_some() && tnow >= c.start + c.duration / 2.0 { c.end_xform.as_mut().unwrap() } else { &mut c.xform };
             egui::Grid::new("xf").num_columns(2).show(ui, |ui| {
-                drag_f32(ui, "X", &mut c.xform.cx, 1.0, -10000.0..=20000.0, " px");
-                drag_f32(ui, "Y", &mut c.xform.cy, 1.0, -10000.0..=20000.0, " px");
-                let mut pct = c.xform.scale * 100.0;
+                drag_f32(ui, "X", &mut x.cx, 1.0, -10000.0..=20000.0, " px");
+                drag_f32(ui, "Y", &mut x.cy, 1.0, -10000.0..=20000.0, " px");
+                let mut pct = x.scale * 100.0;
                 ui.label("Scale");
                 if ui.add(egui::DragValue::new(&mut pct).speed(0.5).range(1.0..=2000.0).suffix(" %")).changed() {
-                    c.xform.scale = pct / 100.0;
+                    x.scale = pct / 100.0;
                 }
                 ui.end_row();
-                drag_f32(ui, "Rotation", &mut c.xform.rotation, 0.5, -360.0..=360.0, "°");
-                let mut op = c.opacity * 100.0;
+                drag_f32(ui, "Rotation", &mut x.rotation, 0.5, -360.0..=360.0, "°");
+                let mut op = *opacity * 100.0;
                 ui.label("Opacity");
                 if ui.add(egui::Slider::new(&mut op, 0.0..=100.0).suffix(" %")).changed() {
-                    c.opacity = op / 100.0;
+                    *opacity = op / 100.0;
                 }
                 ui.end_row();
             });
             ui.horizontal(|ui| {
                 if let Some(f) = fit {
                     if ui.button("Fit").clicked() {
-                        c.xform = f;
+                        *x = f;
                     }
                 }
                 if let Some(s) = fill_scale {
                     if ui.button("Fill").clicked() {
-                        c.xform = Xform { cx: pw as f32 / 2.0, cy: ph as f32 / 2.0, scale: s, rotation: 0.0 };
+                        *x = Xform { cx: pw as f32 / 2.0, cy: ph as f32 / 2.0, scale: s, rotation: 0.0 };
                     }
                 }
                 if ui.button("Centre").clicked() {
-                    c.xform.cx = pw as f32 / 2.0;
-                    c.xform.cy = ph as f32 / 2.0;
+                    x.cx = pw as f32 / 2.0;
+                    x.cy = ph as f32 / 2.0;
                 }
             });
+
+            section(ui, "Animation");
+            let mut anim = c.end_xform.is_some();
+            if ui.checkbox(&mut anim, "Move / zoom over the length of the clip").changed() {
+                c.end_xform = if anim { Some(c.xform) } else { None };
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Slow zoom in").on_hover_text("Ken Burns: ends 20% larger").clicked() {
+                    let mut e = c.xform;
+                    e.scale *= 1.2;
+                    c.end_xform = Some(e);
+                }
+                if ui.button("Slow zoom out").clicked() {
+                    let mut e = c.xform;
+                    c.xform.scale *= 1.2;
+                    e.scale = c.xform.scale / 1.2;
+                    c.end_xform = Some(e);
+                }
+                if ui.button("Pan →").clicked() {
+                    let mut e = c.xform;
+                    e.cx += pw as f32 * 0.1;
+                    c.xform.cx -= pw as f32 * 0.1;
+                    c.end_xform = Some(e);
+                }
+            });
+
+            if media.as_ref().map(|m| m.has_video()).unwrap_or(false) {
+                let l = &mut c.look;
+                section(ui, "Colour");
+                egui::Grid::new("col").num_columns(2).show(ui, |ui| {
+                    ui.label("Brightness");
+                    ui.add(egui::Slider::new(&mut l.brightness, -0.6..=0.6));
+                    ui.end_row();
+                    ui.label("Contrast");
+                    ui.add(egui::Slider::new(&mut l.contrast, 0.3..=2.5));
+                    ui.end_row();
+                    ui.label("Saturation");
+                    ui.add(egui::Slider::new(&mut l.saturation, 0.0..=2.5));
+                    ui.end_row();
+                    ui.label("Temperature");
+                    ui.add(egui::Slider::new(&mut l.temperature, -1.0..=1.0));
+                    ui.end_row();
+                    ui.label("Vignette");
+                    ui.add(egui::Slider::new(&mut l.vignette, 0.0..=1.0));
+                    ui.end_row();
+                });
+                ui.label(RichText::new("Filters").small().weak());
+                ui.horizontal_wrapped(|ui| {
+                    let mut set = |b: f32, c: f32, s: f32, t: f32, v: f32| {
+                        l.brightness = b;
+                        l.contrast = c;
+                        l.saturation = s;
+                        l.temperature = t;
+                        l.vignette = v;
+                    };
+                    if ui.button("Original").clicked() {
+                        set(0.0, 1.0, 1.0, 0.0, 0.0);
+                    }
+                    if ui.button("Vivid").clicked() {
+                        set(0.02, 1.15, 1.35, 0.0, 0.0);
+                    }
+                    if ui.button("Warm").clicked() {
+                        set(0.02, 1.05, 1.1, 0.55, 0.0);
+                    }
+                    if ui.button("Cool").clicked() {
+                        set(0.0, 1.05, 0.95, -0.55, 0.0);
+                    }
+                    if ui.button("Vintage").clicked() {
+                        set(0.05, 0.85, 0.6, 0.45, 0.45);
+                    }
+                    if ui.button("Noir").clicked() {
+                        set(-0.03, 1.4, 0.0, 0.0, 0.5);
+                    }
+                    if ui.button("Faded").clicked() {
+                        set(0.08, 0.75, 0.8, 0.0, 0.0);
+                    }
+                });
+                egui::CollapsingHeader::new("Colour wheels (lift · gamma · gain)").show(ui, |ui| {
+                    egui::Grid::new("wheels").num_columns(5).show(ui, |ui| {
+                        ui.label("");
+                        ui.label("All");
+                        ui.label(RichText::new("R").color(Color32::from_rgb(240, 90, 90)));
+                        ui.label(RichText::new("G").color(Color32::from_rgb(90, 220, 110)));
+                        ui.label(RichText::new("B").color(Color32::from_rgb(100, 150, 255)));
+                        ui.end_row();
+                        for (name, arr, lo, hi, neutral) in [
+                            ("Lift", &mut l.lift, -0.5f32, 0.5f32, 0.0f32),
+                            ("Gamma", &mut l.gamma, 0.3, 3.0, 1.0),
+                            ("Gain", &mut l.gain, 0.3, 2.5, 1.0),
+                        ] {
+                            ui.label(name);
+                            let mut all = (arr[0] + arr[1] + arr[2]) / 3.0;
+                            if ui.add(egui::DragValue::new(&mut all).speed(0.005).range(lo..=hi)).changed() {
+                                let d = all - (arr[0] + arr[1] + arr[2]) / 3.0;
+                                for v in arr.iter_mut() {
+                                    *v = (*v + d).clamp(lo, hi);
+                                }
+                            }
+                            for v in arr.iter_mut() {
+                                ui.add(egui::DragValue::new(v).speed(0.005).range(lo..=hi));
+                            }
+                            if ui.small_button("↺").clicked() {
+                                *arr = [neutral; 3];
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let name = l.lut.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string());
+                    if ui.button(if name.is_some() { "Change LUT…" } else { "Load .cube LUT…" }).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).pick_file() {
+                            match crate::color::Cube::load(&p) {
+                                Ok(_) => l.lut = Some(p),
+                                Err(e) => self.error = Some(format!("Could not use that LUT: {e}")),
+                            }
+                        }
+                    }
+                    if let Some(n) = name {
+                        ui.label(RichText::new(n).small());
+                        if ui.small_button("✕").clicked() {
+                            l.lut = None;
+                        }
+                    }
+                });
+                if l.lut.is_some() {
+                    ui.add(egui::Slider::new(&mut l.lut_mix, 0.0..=1.0).text("LUT strength"));
+                }
+                ui.checkbox(&mut l.blur_fill, "Blurred background fill (for vertical / small video)");
+                section(ui, "Crop (source pixels)");
+                egui::Grid::new("crop").num_columns(4).show(ui, |ui| {
+                    for (i, n) in ["Left", "Top", "Right", "Bottom"].iter().enumerate() {
+                        ui.label(*n);
+                        ui.add(egui::DragValue::new(&mut l.crop[i]).speed(1.0).range(0.0..=8000.0));
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                section(ui, "Style");
+                egui::Grid::new("style").num_columns(2).show(ui, |ui| {
+                    drag_f32(ui, "Rounded corners", &mut l.corner, 0.5, 0.0..=500.0, " px");
+                    ui.label("Border");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut l.border).speed(0.2).range(0.0..=60.0).suffix(" px"));
+                        ui.color_edit_button_srgba_unmultiplied(&mut l.border_color);
+                    });
+                    ui.end_row();
+                    drag_f32(ui, "Drop shadow", &mut l.shadow, 0.5, 0.0..=200.0, " px");
+                    ui.label("Shadow strength");
+                    ui.add(egui::Slider::new(&mut l.shadow_opacity, 0.0..=1.0));
+                    ui.end_row();
+                });
+                if ui.button("Picture-in-picture look").on_hover_text("Rounded corners, white border and a soft shadow").clicked() {
+                    l.corner = 24.0;
+                    l.border = 4.0;
+                    l.border_color = [255, 255, 255, 255];
+                    l.shadow = 30.0;
+                }
+                section(ui, "Remove a colour (green screen)");
+                ui.checkbox(&mut l.chroma, "Remove colour");
+                if l.chroma {
+                    ui.horizontal(|ui| {
+                        let mut c3 = [l.chroma_color[0], l.chroma_color[1], l.chroma_color[2], 255];
+                        if ui.color_edit_button_srgba_unmultiplied(&mut c3).changed() {
+                            l.chroma_color = [c3[0], c3[1], c3[2]];
+                        }
+                        if ui.small_button("Green").clicked() {
+                            l.chroma_color = [0, 255, 0];
+                        }
+                        if ui.small_button("Blue").clicked() {
+                            l.chroma_color = [0, 70, 255];
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut l.chroma_tolerance, 0.05..=0.8).text("Tolerance"));
+                }
+            }
         }
 
         match &mut c.content {
@@ -441,7 +820,9 @@ impl App {
                     ui.end_row();
                     drag_f32(ui, "Padding", &mut t.padding, 0.5, 0.0..=200.0, " px");
                     drag_f32(ui, "Corners", &mut t.corner, 0.5, 0.0..=200.0, " px");
+                    drag_f32(ui, "Typewriter", &mut t.typewriter, 0.05, 0.0..=20.0, " s");
                 });
+                ui.checkbox(&mut t.caption, "Caption (included in .srt export)");
             }
             ClipContent::Shape(s) => {
                 section(ui, s.kind.label());

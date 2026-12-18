@@ -1,0 +1,557 @@
+//! Editing extras: markers & chapters, captions (manual, SRT, automatic via
+//! Whisper), auto-ducking, freeze frame, frame export, clipboard, autosave and
+//! recent projects.
+
+use crate::app::{App, fmt_time};
+use crate::export;
+use crate::media;
+use crate::model::*;
+use crate::render::Renderer;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
+
+pub const WHISPER_MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+
+#[derive(Default)]
+pub struct Jobs {
+    pub captions: Option<Receiver<Result<Vec<(f64, f64, String)>, String>>>,
+    pub duck: Option<(Id, Receiver<Result<Vec<(f64, f64)>, String>>)>,
+    pub model_dl: Option<Receiver<Result<PathBuf, String>>>,
+}
+
+impl Jobs {
+    pub fn busy(&self) -> bool {
+        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some()
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    let d = dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("camtux");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn whisper_model_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("CAMTUX_WHISPER_MODEL") {
+        return PathBuf::from(p);
+    }
+    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("camtux").join("ggml-base.bin")
+}
+
+/// Which speech-to-text engine is installed, if any.
+pub fn whisper_engine() -> Option<&'static str> {
+    ["whisper-cli", "whisper-cpp", "whisper"].into_iter().find(|b| export::which(b))
+}
+
+pub fn parse_srt(s: &str) -> Vec<(f64, f64, String)> {
+    let ts = |x: &str| -> Option<f64> {
+        let x = x.trim().replace(',', ".");
+        let mut it = x.split(':');
+        let h: f64 = it.next()?.parse().ok()?;
+        let m: f64 = it.next()?.parse().ok()?;
+        let s: f64 = it.next()?.parse().ok()?;
+        Some(h * 3600.0 + m * 60.0 + s)
+    };
+    let mut out = vec![];
+    for block in s.replace("\r\n", "\n").split("\n\n") {
+        let lines: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
+        let Some(i) = lines.iter().position(|l| l.contains("-->")) else { continue };
+        let mut parts = lines[i].split("-->");
+        let (Some(a), Some(b)) = (parts.next().and_then(ts), parts.next().and_then(|p| ts(p.split_whitespace().next().unwrap_or("")))) else { continue };
+        let text = lines[i + 1..].join("\n").trim().to_string();
+        if !text.is_empty() && b > a {
+            out.push((a, b, text));
+        }
+    }
+    out
+}
+
+pub fn to_srt(items: &[(f64, f64, String)]) -> String {
+    let f = |t: f64| {
+        let ms = (t.max(0.0) * 1000.0).round() as u64;
+        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, (a, b, t))| format!("{}\n{} --> {}\n{}\n", i + 1, f(*a), f(*b), t))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn merge(mut v: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (a, b) in v {
+        if let Some(last) = out.last_mut() {
+            if a <= last.1 + gap {
+                last.1 = last.1.max(b);
+                continue;
+            }
+        }
+        out.push((a, b));
+    }
+    out
+}
+
+impl App {
+    // ------------------------------------------------------------ markers
+
+    pub fn add_marker(&mut self) {
+        let id = self.project.new_id();
+        let n = self.project.markers.len() + 1;
+        self.project.markers.push(Marker { id, time: self.playhead, name: format!("Marker {n}") });
+        self.project.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    pub fn jump_marker(&mut self, forward: bool) {
+        let t = self.playhead;
+        let target = if forward {
+            self.project.markers.iter().map(|m| m.time).filter(|m| *m > t + 0.01).fold(f64::MAX, f64::min)
+        } else {
+            self.project.markers.iter().map(|m| m.time).filter(|m| *m < t - 0.01).fold(f64::MIN, f64::max)
+        };
+        if target.is_finite() && target != f64::MAX && target != f64::MIN {
+            self.seek(target);
+        }
+    }
+
+    /// "00:00 Intro" lines for a YouTube description.
+    pub fn chapters_text(&self) -> String {
+        let mut ms: Vec<&Marker> = self.project.markers.iter().collect();
+        ms.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let mut lines = vec![];
+        if ms.first().map(|m| m.time > 0.5).unwrap_or(true) {
+            lines.push("0:00 Start".to_string());
+        }
+        for m in ms {
+            let s = m.time.max(0.0) as u64;
+            let ts = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+            lines.push(format!("{ts} {}", m.name));
+        }
+        lines.join("\n")
+    }
+
+    // ------------------------------------------------------------ captions
+
+    fn caption_track(&mut self) -> usize {
+        if let Some(i) = self.project.tracks.iter().position(|t| t.name == "Captions") {
+            return i;
+        }
+        let i = self.project.add_track();
+        self.project.tracks[i].name = "Captions".into();
+        i
+    }
+
+    fn caption_clip(&mut self, start: f64, dur: f64, text: String) -> Clip {
+        let ann = TextAnn {
+            text,
+            size: (self.project.height as f32 * 0.042).max(20.0),
+            background: [0, 0, 0, 170],
+            padding: 12.0,
+            corner: 8.0,
+            caption: true,
+            ..Default::default()
+        };
+        let mut c = self.project.make_clip(ClipContent::Text(ann), start, dur.max(0.2));
+        c.xform.cy = self.project.height as f32 * 0.88;
+        c
+    }
+
+    /// Add one caption at the playhead (or the given items) on the Captions track.
+    pub fn add_caption(&mut self, items: Option<Vec<(f64, f64, String)>>) {
+        let ti = self.caption_track();
+        let items = items.unwrap_or_else(|| vec![(self.playhead, self.playhead + 3.0, "Caption text".into())]);
+        let mut last = None;
+        for (a, b, text) in items {
+            let c = self.caption_clip(a, b - a, text);
+            last = Some(c.id);
+            // keep captions on one track: trim to fit before the next one
+            let tr = &self.project.tracks[ti];
+            if tr.fits(c.start, c.duration, None) {
+                self.project.tracks[ti].clips.push(c);
+            } else {
+                self.project.place_clip(c, ti);
+            }
+        }
+        self.project.tracks[ti].sort();
+        self.selected = last;
+    }
+
+    pub fn captions(&self) -> Vec<(f64, f64, String)> {
+        let mut v: Vec<(f64, f64, String)> = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter_map(|c| match &c.content {
+                ClipContent::Text(t) if t.caption => Some((c.start, c.end(), t.text.clone())),
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    }
+
+    pub fn export_srt(&mut self) {
+        let caps = self.captions();
+        if caps.is_empty() {
+            self.error = Some("There are no captions yet. Add some from Annotations → Caption, or use Auto captions.".into());
+            return;
+        }
+        if let Some(p) = rfd::FileDialog::new().add_filter("Subtitles", &["srt"]).set_file_name("captions.srt").save_file() {
+            match std::fs::write(&p, to_srt(&caps)) {
+                Ok(()) => self.status = format!("Saved {} captions to {}", caps.len(), p.display()),
+                Err(e) => self.error = Some(format!("Could not save: {e}")),
+            }
+        }
+    }
+
+    pub fn import_srt(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Subtitles", &["srt"]).pick_file() {
+            match std::fs::read_to_string(&p) {
+                Ok(s) => {
+                    let items = parse_srt(&s);
+                    let n = items.len();
+                    self.add_caption(Some(items));
+                    self.status = format!("Imported {n} captions");
+                }
+                Err(e) => self.error = Some(format!("Could not read: {e}")),
+            }
+        }
+    }
+
+    /// Transcribe the timeline's sound with Whisper (whisper.cpp or openai-whisper).
+    pub fn auto_captions(&mut self) {
+        let Some(engine) = whisper_engine() else {
+            self.error = Some(
+                "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
+                 Easiest on CachyOS/Arch:  paru -S whisper.cpp   (or yay)\n\
+                 Alternative:  pipx install openai-whisper\n\n\
+                 With whisper.cpp, CamTux also needs a model file; use \"Download speech model\" in the Annotations tab."
+                    .into(),
+            );
+            return;
+        };
+        let model = whisper_model_path();
+        if engine != "whisper" && !model.exists() {
+            self.error = Some(format!("whisper.cpp needs a model file at\n{}\n\nClick \"Download speech model\" in the Annotations tab (about 150 MB).", model.display()));
+            return;
+        }
+        let p = self.project.clone();
+        let range = self.range;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let r = (|| -> anyhow::Result<Vec<(f64, f64, String)>> {
+                let (from, to) = range.unwrap_or((0.0, p.duration()));
+                let dir = media::cache_dir().join(format!("asr-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&dir);
+                let wav = dir.join("speech.wav");
+                let g = export::audio_graph(&p, from, to, 0);
+                if g.audible_clips == 0 {
+                    anyhow::bail!("There is no sound to transcribe");
+                }
+                let st = Command::new("ffmpeg")
+                    .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+                    .args(&g.inputs)
+                    .args(["-filter_complex", &g.filter, "-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
+                    .arg(&wav)
+                    .status()?;
+                if !st.success() {
+                    anyhow::bail!("could not mix the audio");
+                }
+                let srt = if engine == "whisper" {
+                    let out = Command::new("whisper")
+                        .arg(&wav)
+                        .args(["--model", "base", "--output_format", "srt", "--output_dir"])
+                        .arg(&dir)
+                        .output()?;
+                    if !out.status.success() {
+                        anyhow::bail!("whisper failed: {}", String::from_utf8_lossy(&out.stderr));
+                    }
+                    dir.join("speech.srt")
+                } else {
+                    let base = dir.join("speech");
+                    let out = Command::new(engine).arg("-m").arg(&model).arg("-f").arg(&wav).arg("-osrt").arg("-of").arg(&base).output()?;
+                    if !out.status.success() {
+                        anyhow::bail!("{engine} failed: {}", String::from_utf8_lossy(&out.stderr));
+                    }
+                    dir.join("speech.srt")
+                };
+                let items = parse_srt(&std::fs::read_to_string(&srt)?);
+                let _ = std::fs::remove_dir_all(&dir);
+                Ok(items.into_iter().map(|(a, b, t)| (a + from, b + from, t)).collect())
+            })();
+            let _ = tx.send(r.map_err(|e| format!("{e:#}")));
+        });
+        self.jobs.captions = Some(rx);
+        self.status = "Transcribing… this can take a while for long recordings.".into();
+    }
+
+    pub fn download_whisper_model(&mut self) {
+        let path = whisper_model_path();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(path.parent().unwrap());
+            let tmp = path.with_extension("part");
+            let r = Command::new("curl").args(["-L", "--fail", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
+            let r = match r {
+                Ok(s) if s.success() => std::fs::rename(&tmp, &path).map(|_| path.clone()).map_err(|e| e.to_string()),
+                Ok(s) => Err(format!("download failed ({s})")),
+                Err(e) => Err(format!("could not run curl: {e}")),
+            };
+            let _ = tx.send(r);
+        });
+        self.jobs.model_dl = Some(rx);
+        self.status = "Downloading speech model (≈150 MB)…".into();
+    }
+
+    // ------------------------------------------------------------ ducking
+
+    /// Lower the selected clip (music) wherever other clips have speech.
+    pub fn auto_duck(&mut self, duck_db: f32) {
+        let Some(music_id) = self.selected else {
+            self.error = Some("Select the music clip that should get quieter under speech.".into());
+            return;
+        };
+        let Some((mti, _)) = self.project.find_clip(music_id) else { return };
+        let voices: Vec<Clip> = self
+            .project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != mti && !t.muted)
+            .flat_map(|(_, t)| t.clips.iter())
+            .filter(|c| !c.mute_audio && c.media_id().and_then(|m| self.project.media(m)).map(|m| m.has_audio).unwrap_or(false))
+            .cloned()
+            .collect();
+        if voices.is_empty() {
+            self.error = Some("Ducking needs speech on another track (e.g. your microphone recording).".into());
+            return;
+        }
+        let p = self.project.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let r = (|| -> anyhow::Result<Vec<(f64, f64)>> {
+                let mut speech = vec![];
+                for v in &voices {
+                    let sil = export::detect_silences(&p, v, -38.0, 0.6, 0.0)?;
+                    // speech = clip span minus its silences
+                    let mut t = v.start;
+                    for (a, b) in sil {
+                        if a > t {
+                            speech.push((t, a));
+                        }
+                        t = b;
+                    }
+                    if v.end() > t {
+                        speech.push((t, v.end()));
+                    }
+                }
+                Ok(merge(speech, 0.8))
+            })();
+            let _ = tx.send(r.map_err(|e| format!("{e:#}")));
+        });
+        self.duck_db = duck_db;
+        self.jobs.duck = Some((music_id, rx));
+        self.status = "Finding speech…".into();
+    }
+
+    // ------------------------------------------------------------ frames
+
+    pub fn export_frame_png(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG image", &["png"])
+            .set_file_name(format!("frame-{}.png", fmt_time(self.playhead).replace(':', "-")))
+            .save_file()
+        else {
+            return;
+        };
+        let mut r = Renderer::new(false);
+        match r.render(&self.project, self.playhead, self.project.width).save_png(&path) {
+            Ok(()) => self.status = format!("Saved {}", path.display()),
+            Err(e) => self.error = Some(format!("Could not save: {e}")),
+        }
+    }
+
+    /// Hold the current frame of the selected video clip for `secs` seconds.
+    pub fn freeze_frame(&mut self, secs: f64) {
+        let t = self.playhead;
+        let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned().filter(|c| c.active_at(t)) else {
+            self.error = Some("Select a video clip under the playhead first.".into());
+            return;
+        };
+        let Some(m) = c.media_id().and_then(|id| self.project.media(id)).cloned().filter(|m| m.kind == MediaKind::Video) else {
+            self.error = Some("Freeze frame works on video clips.".into());
+            return;
+        };
+        let png = media::cache_dir().join(format!("freeze-{}-{}.png", c.id, (c.src_at(t) * 1000.0) as u64));
+        let ok = media::ffmpeg()
+            .args(["-y", "-ss", &format!("{:.4}", c.src_at(t))])
+            .arg("-i")
+            .arg(&m.path)
+            .args(["-frames:v", "1"])
+            .arg(&png)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            self.error = Some("Could not grab the frame.".into());
+            return;
+        }
+        let mid = self.project.new_id();
+        let Ok(img) = media::probe(&png, mid) else { return };
+        self.project.media.push(img);
+        self.project.split_clip(c.id, t);
+        self.project.insert_gap(t, secs);
+        let (ti, _) = self.project.find_clip(c.id).unwrap();
+        let mut f = self.project.make_clip(ClipContent::Media { media_id: mid }, t, secs);
+        f.xform = c.xform_at(t);
+        f.look = c.look;
+        let fid = f.id;
+        self.project.tracks[ti].clips.push(f);
+        self.project.tracks[ti].sort();
+        self.selected = Some(fid);
+        if let Some(src) = self.project.media(mid).cloned() {
+            self.spawn_assets(src);
+        }
+    }
+
+    // ------------------------------------------------------------ clipboard
+
+    pub fn copy_selected(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(c) = self.selected.and_then(|id| self.project.clip(id)) {
+            self.clipboard = vec![c.clone()];
+            ctx.copy_text("camtux clip".into());
+        }
+    }
+
+    pub fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let t = self.playhead;
+        let mut last = None;
+        for mut c in self.clipboard.clone() {
+            c.id = self.project.new_id();
+            c.start = t;
+            let ti = self.free_track_from(0, t, c.duration);
+            last = Some(c.id);
+            self.project.place_clip(c, ti);
+        }
+        self.selected = last;
+    }
+
+    // ------------------------------------------------------------ jobs
+
+    pub fn poll_jobs(&mut self) {
+        if let Some(rx) = &self.jobs.captions {
+            if let Ok(r) = rx.try_recv() {
+                self.jobs.captions = None;
+                match r {
+                    Ok(items) if items.is_empty() => self.status = "No speech found.".into(),
+                    Ok(items) => {
+                        let n = items.len();
+                        self.add_caption(Some(items));
+                        self.status = format!("Added {n} captions on the Captions track. Edit them in Properties.");
+                    }
+                    Err(e) => self.error = Some(format!("Auto captions failed:\n{e}")),
+                }
+            }
+        }
+        if let Some((id, rx)) = &self.jobs.duck {
+            if let Ok(r) = rx.try_recv() {
+                let id = *id;
+                self.jobs.duck = None;
+                match r {
+                    Ok(speech) => {
+                        let g = 10f32.powf(self.duck_db / 20.0);
+                        if let Some(c) = self.project.clip_mut(id) {
+                            c.envelope.clear();
+                            let n = speech.len();
+                            for (a, b) in speech {
+                                if b < c.start || a > c.end() {
+                                    continue;
+                                }
+                                for (t, gain) in [(a - 0.4, 1.0), (a - 0.05, g), (b + 0.1, g), (b + 0.6, 1.0)] {
+                                    let t = t.clamp(c.start, c.end());
+                                    c.envelope.push((c.src_at(t), gain));
+                                }
+                            }
+                            c.sort_envelope();
+                            self.status = format!("Ducked the music under {n} stretches of speech.");
+                        }
+                    }
+                    Err(e) => self.error = Some(format!("Ducking failed:\n{e}")),
+                }
+            }
+        }
+        if let Some(rx) = &self.jobs.model_dl {
+            if let Ok(r) = rx.try_recv() {
+                self.jobs.model_dl = None;
+                match r {
+                    Ok(p) => self.status = format!("Speech model saved to {}", p.display()),
+                    Err(e) => self.error = Some(format!("Model download failed: {e}")),
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ autosave & recents
+
+    pub fn autosave_path() -> PathBuf {
+        media::cache_dir().join("autosave.camtux")
+    }
+
+    pub fn autosave_tick(&mut self) {
+        if self.last_autosave.elapsed().as_secs() < 60 {
+            return;
+        }
+        self.last_autosave = std::time::Instant::now();
+        if self.dirty() {
+            let _ = self.project.save(&Self::autosave_path());
+            if let Some(p) = &self.path {
+                let _ = std::fs::write(media::cache_dir().join("autosave.origin"), p.to_string_lossy().as_bytes());
+            } else {
+                let _ = std::fs::remove_file(media::cache_dir().join("autosave.origin"));
+            }
+        } else {
+            let _ = std::fs::remove_file(Self::autosave_path());
+        }
+    }
+
+    pub fn clear_autosave() {
+        let _ = std::fs::remove_file(Self::autosave_path());
+    }
+
+    pub fn load_recents() -> Vec<PathBuf> {
+        std::fs::read_to_string(config_dir().join("recent.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<PathBuf>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.exists())
+            .collect()
+    }
+
+    pub fn remember_recent(&mut self, p: &Path) {
+        self.recents.retain(|r| r != p);
+        self.recents.insert(0, p.to_path_buf());
+        self.recents.truncate(10);
+        let _ = std::fs::write(config_dir().join("recent.json"), serde_json::to_string(&self.recents).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn srt_roundtrip() {
+        let items = vec![(1.5, 3.25, "Hello".to_string()), (3600.0, 3601.0, "two\nlines".to_string())];
+        let s = to_srt(&items);
+        assert!(s.contains("00:00:01,500 --> 00:00:03,250"));
+        assert_eq!(parse_srt(&s), items);
+        assert_eq!(merge(vec![(0.0, 1.0), (1.5, 2.0), (5.0, 6.0)], 0.8), vec![(0.0, 2.0), (5.0, 6.0)]);
+    }
+}
