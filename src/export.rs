@@ -133,7 +133,7 @@ pub fn atempo_chain(speed: f64) -> String {
 }
 
 /// Most envelope points kept per clip (the curve is simplified beyond that).
-pub const MAX_ENVELOPE_POINTS: usize = 400;
+pub const MAX_ENVELOPE_POINTS: usize = 8000;
 
 /// Drop points that lie on a straight line between their neighbours, then,
 /// if still too many, keep an evenly spread subset (always first and last).
@@ -152,9 +152,30 @@ pub fn simplify_envelope(pts: &[(f64, f32)]) -> Vec<(f64, f32)> {
         out.push(v[v.len() - 1]);
         v = out;
     }
-    if v.len() > MAX_ENVELOPE_POINTS {
-        let n = v.len();
-        v = (0..MAX_ENVELOPE_POINTS).map(|i| v[i * (n - 1) / (MAX_ENVELOPE_POINTS - 1)]).collect();
+    // still too many: drop the points that change the curve least
+    // (smallest triangle area with their neighbours), keeping the ends
+    while v.len() > MAX_ENVELOPE_POINTS {
+        let mut areas: Vec<(f64, usize)> = (1..v.len() - 1)
+            .map(|i| {
+                let (a, b, c) = (v[i - 1], v[i], v[i + 1]);
+                let area = ((b.0 - a.0) * (c.1 - a.1) as f64 - (c.0 - a.0) * (b.1 - a.1) as f64).abs();
+                (area, i)
+            })
+            .collect();
+        areas.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let excess = v.len() - MAX_ENVELOPE_POINTS;
+        let mut drop = vec![false; v.len()];
+        let mut removed = 0;
+        for (_, i) in areas {
+            if removed >= excess.div_ceil(4).max(1) {
+                break;
+            }
+            if !drop[i - 1] && !drop[i + 1] {
+                drop[i] = true;
+                removed += 1;
+            }
+        }
+        v = v.into_iter().enumerate().filter(|(i, _)| !drop[*i]).map(|(_, p)| p).collect();
     }
     v
 }
@@ -476,6 +497,9 @@ pub fn run_export(
 /// ffmpeg silencedetect. `pad` seconds of each silence are kept on both sides.
 pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pad: f32) -> anyhow::Result<Vec<(f64, f64)>> {
     let m = clip.media_id().and_then(|id| p.media(id)).ok_or_else(|| anyhow::anyhow!("not a media clip"))?;
+    if !media::is_safe_media_path(&m.path) {
+        anyhow::bail!("media file is missing or not allowed: {}", m.path.display());
+    }
     let out = Command::new("ffmpeg")
         .stdin(Stdio::null())
         .args(["-hide_banner", "-nostdin", "-loglevel", "info"])
@@ -515,6 +539,7 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
 #[derive(Default)]
 pub struct AudioPreview {
     procs: Vec<Child>,
+    graph_file: Option<PathBuf>,
 }
 
 impl AudioPreview {
@@ -536,7 +561,8 @@ impl AudioPreview {
         .into_iter()
         .find(|(bin, _)| which(bin));
         let Some((bin, args)) = player else { return };
-        let (gargs, _gfile) = graph_args(&graph.filter);
+        let (gargs, gfile) = graph_args(&graph.filter);
+        self.graph_file = gfile;
         let dec = media::ffmpeg()
             .args(&graph.inputs)
             .args(&gargs)
@@ -564,6 +590,9 @@ impl AudioPreview {
             let _ = c.kill();
             let _ = c.wait();
         }
+        if let Some(f) = self.graph_file.take() {
+            let _ = std::fs::remove_file(f);
+        }
     }
 }
 
@@ -582,12 +611,43 @@ pub fn which(bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Test media: $CAMTUX_TESTMEDIA if set, otherwise generated once with
+    /// ffmpeg's built-in test sources (skipped when ffmpeg is unavailable).
+    fn test_media() -> Option<PathBuf> {
+        if let Some(d) = std::env::var_os("CAMTUX_TESTMEDIA") {
+            return Some(PathBuf::from(d));
+        }
+        if !crate::media::tool_available("ffmpeg") {
+            return None;
+        }
+        static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("camtux-gen-media-{}", std::process::id()));
+            std::fs::create_dir_all(&d).ok()?;
+            let make = |args: &[&str], out: &str| -> bool {
+                Command::new("ffmpeg")
+                    .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+                    .args(args)
+                    .arg(d.join(out))
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            };
+            let ok = make(&["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=6", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"], "clip.mp4")
+                && make(&["-f", "lavfi", "-i", "sine=frequency=220:duration=8", "-c:a", "libmp3lame"], "song.mp3")
+                && make(&["-f", "lavfi", "-i", "color=c=orange:size=400x300,format=rgba", "-frames:v", "1"], "logo.png")
+                && make(&["-f", "lavfi", "-i", "aevalsrc='if(between(t,2,4),0,0.3*sin(2*PI*440*t))':s=44100:d=6", "-c:a", "libmp3lame"], "gap.mp3");
+            ok.then_some(d)
+        })
+        .clone()
+    }
     use crate::model::*;
 
     /// End-to-end: needs ffmpeg and the media in $CAMTUX_TESTMEDIA.
     #[test]
     fn export_everything() {
-        let Some(dir) = std::env::var_os("CAMTUX_TESTMEDIA").map(PathBuf::from) else { return };
+        let Some(dir) = test_media() else { return };
         let mut p = Project::default();
         p.width = 1280;
         p.height = 720;
@@ -675,7 +735,7 @@ mod tests {
 
     #[test]
     fn audio_features() {
-        let Some(dir) = std::env::var_os("CAMTUX_TESTMEDIA").map(PathBuf::from) else { return };
+        let Some(dir) = test_media() else { return };
         let gap = dir.join("gap.mp3");
         assert!(gap.exists(), "make gap.mp3 first");
         let mut p = Project::default();
@@ -702,7 +762,7 @@ mod tests {
 
     #[test]
     fn video_looks() {
-        let Some(dir) = std::env::var_os("CAMTUX_TESTMEDIA").map(PathBuf::from) else { return };
+        let Some(dir) = test_media() else { return };
         let mut p = Project::default();
         p.width = 1280;
         p.height = 720;
@@ -759,7 +819,7 @@ mod tests {
 
     #[test]
     fn long_envelope_exports() {
-        let Some(dir) = std::env::var_os("CAMTUX_TESTMEDIA").map(PathBuf::from) else { return };
+        let Some(dir) = test_media() else { return };
         let mut p = Project::default();
         let id = p.new_id();
         p.media.push(crate::media::probe(&dir.join("song.mp3"), id).unwrap());
@@ -776,5 +836,25 @@ mod tests {
         let before = std::fs::metadata(&src).unwrap().len();
         assert!(export_to(&p, &src, ExportKind::Mp3 { kbps: 128 }, None, 1.0, None, &job).is_err());
         assert_eq!(std::fs::metadata(&src).unwrap().len(), before);
+    }
+
+    #[test]
+    fn envelope_simplification_keeps_duck_shapes() {
+        // 1500 ducked phrases = 6000 corner points: all must survive exactly
+        let mut pts = vec![];
+        for k in 0..1500 {
+            let t = k as f64 * 3.0;
+            pts.extend([(t, 1.0), (t + 0.4, 0.25), (t + 1.6, 0.25), (t + 2.0, 1.0)]);
+        }
+        assert_eq!(simplify_envelope(&pts).len(), pts.len());
+        // collinear points are dropped, ends kept
+        let line: Vec<(f64, f32)> = (0..100).map(|i| (i as f64, 0.5)).collect();
+        assert_eq!(simplify_envelope(&line), vec![(0.0, 0.5), (99.0, 0.5)]);
+        // far beyond the cap: reduced, first and last kept
+        let noisy: Vec<(f64, f32)> = (0..20000).map(|i| (i as f64 * 0.01, ((i * 7919) % 100) as f32 / 50.0)).collect();
+        let s = simplify_envelope(&noisy);
+        assert!(s.len() <= MAX_ENVELOPE_POINTS);
+        assert_eq!(s.first(), noisy.first());
+        assert_eq!(s.last(), noisy.last());
     }
 }

@@ -4,7 +4,9 @@ A screen recorder and video/audio editor for Linux, written in Rust. Its workflo
 follows Camtasia's (record → edit on a multi-track timeline → export), but it is an
 independent clean-room implementation: no code, assets or branding from TechSmith.
 
-Layout: media bin and tools on the left, preview canvas in the centre, properties on the right, timeline along the bottom.
+![CamTux](docs/screenshot.png)
+
+Layout: tool rail and media bin on the left, preview canvas in the centre, properties on the right, timeline along the bottom.
 
 ## Features
 

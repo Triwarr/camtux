@@ -1,0 +1,156 @@
+//! CamTux "Midnight" theme: palette, fonts and a few styled building blocks.
+
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, TextStyle, vec2};
+
+pub const BG0: Color32 = Color32::from_rgb(13, 14, 18); // deepest: canvas surround, ruler
+pub const BG1: Color32 = Color32::from_rgb(21, 23, 29); // panels
+pub const BG2: Color32 = Color32::from_rgb(29, 32, 40); // cards, inputs
+pub const BG3: Color32 = Color32::from_rgb(40, 44, 55); // hover
+pub const LINE: Color32 = Color32::from_rgb(43, 47, 58);
+pub const TEXT: Color32 = Color32::from_rgb(226, 229, 236);
+pub const MUTED: Color32 = Color32::from_rgb(132, 138, 154);
+pub const ACCENT: Color32 = Color32::from_rgb(56, 189, 164);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(24, 74, 66);
+pub const REC: Color32 = Color32::from_rgb(232, 72, 72);
+
+/// Track tag colours, cycled per track.
+pub const TRACK_TAGS: [Color32; 6] = [
+    Color32::from_rgb(86, 150, 240),
+    Color32::from_rgb(56, 189, 164),
+    Color32::from_rgb(232, 170, 72),
+    Color32::from_rgb(200, 110, 230),
+    Color32::from_rgb(240, 110, 110),
+    Color32::from_rgb(130, 200, 90),
+];
+
+/// Use the desktop's sans-serif font for the interface when one is found,
+/// keeping egui's built-in fonts as fallback (they carry the icon glyphs).
+fn load_ui_font(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::default();
+    let candidates = ["Inter:medium", "Inter", "Cantarell", "Noto Sans", "Fira Sans", "DejaVu Sans"];
+    for fam in candidates {
+        let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{family}\n%{file}", "--", fam]).output() else { continue };
+        let s = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut lines = s.lines();
+        let (Some(found), Some(file)) = (lines.next(), lines.next()) else { continue };
+        let wanted = fam.split(':').next().unwrap_or(fam);
+        if !found.to_lowercase().contains(&wanted.to_lowercase()) {
+            continue; // fontconfig substituted something else; try the next one
+        }
+        if !(file.ends_with(".ttf") || file.ends_with(".otf")) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(file) {
+            defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
+            break;
+        }
+    }
+    ctx.set_fonts(defs);
+}
+
+pub fn apply(ctx: &egui::Context) {
+    load_ui_font(ctx);
+    ctx.set_visuals(egui::Visuals::dark());
+    ctx.global_style_mut(|s| {
+        s.text_styles = [
+            (TextStyle::Heading, FontId::new(17.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        ]
+        .into();
+        s.spacing.item_spacing = vec2(8.0, 7.0);
+        s.spacing.button_padding = vec2(10.0, 5.0);
+        s.spacing.interact_size.y = 26.0;
+        s.spacing.slider_width = 130.0;
+        s.spacing.window_margin = egui::Margin::same(14);
+        s.spacing.menu_margin = egui::Margin::same(8);
+
+        let v = &mut s.visuals;
+        let r = CornerRadius::same(7);
+        v.override_text_color = None;
+        v.panel_fill = BG1;
+        v.window_fill = BG2;
+        v.window_stroke = Stroke::new(1.0, LINE);
+        v.window_corner_radius = CornerRadius::same(12);
+        v.menu_corner_radius = CornerRadius::same(10);
+        v.window_shadow = egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(140) };
+        v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) };
+        v.extreme_bg_color = BG0;
+        v.faint_bg_color = BG2;
+        v.selection.bg_fill = ACCENT_DIM;
+        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.hyperlink_color = ACCENT;
+        v.slider_trailing_fill = true;
+        v.handle_shape = egui::style::HandleShape::Circle;
+
+        let w = &mut v.widgets;
+        w.noninteractive.bg_fill = BG1;
+        w.noninteractive.weak_bg_fill = BG1;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.noninteractive.corner_radius = r;
+
+        w.inactive.bg_fill = BG2;
+        w.inactive.weak_bg_fill = BG2;
+        w.inactive.bg_stroke = Stroke::new(1.0, LINE);
+        w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.inactive.corner_radius = r;
+
+        w.hovered.bg_fill = BG3;
+        w.hovered.weak_bg_fill = BG3;
+        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(70, 76, 92));
+        w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        w.hovered.corner_radius = r;
+        w.hovered.expansion = 0.0;
+
+        w.active.bg_fill = ACCENT_DIM;
+        w.active.weak_bg_fill = ACCENT_DIM;
+        w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        w.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        w.active.corner_radius = r;
+        w.active.expansion = 0.0;
+
+        w.open.bg_fill = BG3;
+        w.open.weak_bg_fill = BG3;
+        w.open.corner_radius = r;
+    });
+}
+
+/// Small uppercase section heading with a hairline under it.
+pub fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(title.to_uppercase()).size(10.5).strong().color(MUTED).extra_letter_spacing(0.8));
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, LINE);
+    ui.add_space(4.0);
+}
+
+/// Primary (accent) button.
+pub fn primary(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).strong().color(Color32::from_rgb(8, 22, 20))).fill(ACCENT).corner_radius(8)
+}
+
+/// Record button.
+pub fn record(text: String) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).strong().color(Color32::WHITE)).fill(REC).corner_radius(8)
+}
+
+/// Vertical tool-rail button: big icon with a small label underneath.
+pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(64.0, 58.0), egui::Sense::click());
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    if selected {
+        p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 10.0, ACCENT_DIM);
+        p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 12.0), vec2(3.0, rect.height() - 24.0)), 2.0, ACCENT);
+    } else if hovered {
+        p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 10.0, BG2);
+    }
+    let col = if selected { ACCENT } else if hovered { TEXT } else { MUTED };
+    p.text(rect.center() - vec2(0.0, 8.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(20.0), col);
+    p.text(rect.center() + vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
+    resp
+}

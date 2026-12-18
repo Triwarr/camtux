@@ -7,8 +7,7 @@ use crate::timeline::DragMedia;
 use eframe::egui::{self, Color32, RichText, Sense, vec2};
 
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(title).strong().color(ACCENT));
+    crate::theme::section(ui, title);
 }
 
 fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>, suffix: &str) {
@@ -18,22 +17,33 @@ fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f64, range: std:
 }
 
 impl App {
-    pub fn left_panel(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (t, name) in [
-                (LeftTab::Media, "Media"),
-                (LeftTab::Annotations, "Annotations"),
-                (LeftTab::Transitions, "Transitions"),
-                (LeftTab::Effects, "Effects"),
-                (LeftTab::Audio, "Audio"),
+    pub fn tool_rail(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (t, icon, name) in [
+                (LeftTab::Media, "🎞", "Media"),
+                (LeftTab::Annotations, "T", "Annotate"),
+                (LeftTab::Transitions, "◧", "Transitions"),
+                (LeftTab::Effects, "✨", "Effects"),
+                (LeftTab::Audio, "♫", "Audio"),
             ] {
-                if ui.selectable_label(self.left_tab == t, name).clicked() {
+                if crate::theme::rail_button(ui, icon, name, self.left_tab == t).clicked() {
                     self.left_tab = t;
                 }
             }
         });
-        ui.separator();
+    }
+
+    pub fn left_panel(&mut self, ui: &mut egui::Ui) {
+        let title = match self.left_tab {
+            LeftTab::Media => "Media",
+            LeftTab::Annotations => "Annotations",
+            LeftTab::Transitions => "Transitions",
+            LeftTab::Effects => "Effects",
+            LeftTab::Audio => "Audio",
+        };
+        ui.label(RichText::new(title).heading().strong());
+        ui.add_space(4.0);
         egui::ScrollArea::vertical().show(ui, |ui| match self.left_tab {
             LeftTab::Media => self.media_bin(ui),
             LeftTab::Annotations => self.annotations_tab(ui),
@@ -176,14 +186,14 @@ impl App {
             }
         }
         section(ui, "Shapes");
-        for k in [ShapeKind::Arrow, ShapeKind::Line, ShapeKind::Rectangle, ShapeKind::Ellipse] {
-            if ui.add_sized(big, egui::Button::new(k.label())).clicked() {
+        for (k, icon) in [(ShapeKind::Arrow, "➜"), (ShapeKind::Line, "╱"), (ShapeKind::Rectangle, "▭"), (ShapeKind::Ellipse, "◯")] {
+            if ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label()))).clicked() {
                 self.add_annotation(ClipContent::Shape(ShapeAnn::new(k)));
             }
         }
         section(ui, "Focus & privacy");
-        for k in [ShapeKind::Highlight, ShapeKind::Spotlight, ShapeKind::Blur] {
-            if ui.add_sized(big, egui::Button::new(k.label())).clicked() {
+        for (k, icon) in [(ShapeKind::Highlight, "▮"), (ShapeKind::Spotlight, "◎"), (ShapeKind::Blur, "▒")] {
+            if ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label()))).clicked() {
                 self.add_annotation(ClipContent::Shape(ShapeAnn::new(k)));
             }
         }

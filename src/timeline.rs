@@ -43,15 +43,20 @@ const EDGE: f32 = 6.0;
 fn clip_color(p: &Project, c: &Clip) -> Color32 {
     match &c.content {
         ClipContent::Media { media_id } => match p.media(*media_id).map(|m| m.kind) {
-            Some(MediaKind::Video) if c.hide_video => Color32::from_rgb(52, 120, 84),
-            Some(MediaKind::Video) => Color32::from_rgb(52, 98, 150),
-            Some(MediaKind::Audio) => Color32::from_rgb(52, 120, 84),
-            Some(MediaKind::Image) => Color32::from_rgb(112, 80, 150),
+            Some(MediaKind::Video) if c.hide_video => Color32::from_rgb(33, 112, 96),
+            Some(MediaKind::Video) => Color32::from_rgb(46, 92, 160),
+            Some(MediaKind::Audio) => Color32::from_rgb(33, 112, 96),
+            Some(MediaKind::Image) => Color32::from_rgb(104, 72, 160),
             None => Color32::from_rgb(110, 40, 40),
         },
-        ClipContent::Text(_) => Color32::from_rgb(170, 112, 40),
-        ClipContent::Shape(_) => Color32::from_rgb(160, 70, 70),
+        ClipContent::Text(_) => Color32::from_rgb(176, 116, 38),
+        ClipContent::Shape(_) => Color32::from_rgb(170, 64, 82),
     }
+}
+
+fn lighten(c: Color32, k: f32) -> Color32 {
+    let f = |v: u8| (v as f32 + (255.0 - v as f32) * k) as u8;
+    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
 }
 
 impl App {
@@ -163,9 +168,10 @@ impl App {
         let x2t = |x: f32| ((x - lane_x0) as f64 + scroll) / pps;
 
         // ---- background & ruler
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 30));
+        painter.rect_filled(rect, 8.0, crate::theme::BG0);
         let ruler = Rect::from_min_max(pos2(lane_x0, rect.top()), pos2(rect.right(), rect.top() + RULER_H));
-        painter.rect_filled(ruler, 0.0, Color32::from_rgb(38, 40, 48));
+        painter.rect_filled(ruler, egui::CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, crate::theme::BG0);
+        painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, crate::theme::LINE));
         let step = [0.04, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0]
             .into_iter()
             .find(|s| s * pps >= 80.0)
@@ -175,11 +181,15 @@ impl App {
         let font = egui::FontId::proportional(11.0);
         while t2x(t) < rect.right() {
             let x = t2x(t);
-            painter.line_segment([pos2(x, ruler.bottom() - 8.0), pos2(x, ruler.bottom())], Stroke::new(1.0, Color32::GRAY));
-            painter.text(pos2(x + 3.0, ruler.top() + 3.0), egui::Align2::LEFT_TOP, fmt_time(t), font.clone(), Color32::LIGHT_GRAY);
+            if x >= lane_x0 {
+                painter.line_segment([pos2(x, ruler.bottom() - 9.0), pos2(x, ruler.bottom())], Stroke::new(1.0, Color32::from_gray(110)));
+                painter.text(pos2(x + 4.0, ruler.top() + 4.0), egui::Align2::LEFT_TOP, fmt_time(t), font.clone(), crate::theme::MUTED);
+            }
             for k in 1..5 {
                 let xs = t2x(t + step * k as f64 / 5.0);
-                painter.line_segment([pos2(xs, ruler.bottom() - 4.0), pos2(xs, ruler.bottom())], Stroke::new(1.0, Color32::DARK_GRAY));
+                if xs >= lane_x0 {
+                    painter.line_segment([pos2(xs, ruler.bottom() - 4.0), pos2(xs, ruler.bottom())], Stroke::new(1.0, Color32::from_gray(60)));
+                }
             }
             t += step;
         }
@@ -187,9 +197,9 @@ impl App {
         // ---- lanes
         for ti in 0..self.project.tracks.len() {
             let lr = lane_rect(ti);
-            let shade = if row_of(ti) % 2 == 0 { Color32::from_rgb(30, 32, 38) } else { Color32::from_rgb(27, 28, 34) };
+            let shade = if row_of(ti) % 2 == 0 { Color32::from_rgb(19, 21, 26) } else { Color32::from_rgb(16, 18, 22) };
             painter.rect_filled(lr, 0.0, shade);
-            painter.line_segment([lr.left_bottom(), lr.right_bottom()], Stroke::new(1.0, Color32::from_rgb(40, 42, 50)));
+            painter.line_segment([lr.left_bottom(), lr.right_bottom()], Stroke::new(1.0, Color32::from_rgb(30, 33, 41)));
         }
 
         let clip_painter = painter.with_clip_rect(Rect::from_min_max(pos2(lane_x0, rect.top()), rect.max));
@@ -254,25 +264,37 @@ impl App {
 
         // ---- headers
         let hdr_painter = painter.with_clip_rect(rect);
-        hdr_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.bottom())), 0.0, Color32::from_rgb(34, 36, 43));
+        hdr_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.bottom())), egui::CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 }, crate::theme::BG1);
         let mut header_actions: Vec<(usize, &str)> = vec![];
         for ti in 0..self.project.tracks.len() {
             let lr = lane_rect(ti);
             let hr = Rect::from_min_max(pos2(rect.left(), lr.top()), pos2(lane_x0 - 1.0, lr.bottom()));
             let tr = &self.project.tracks[ti];
+            // header card with a colour tag
+            let card = hr.shrink2(vec2(4.0, 2.0));
+            hdr_painter.rect_filled(card, 6.0, crate::theme::BG2);
+            let tag = crate::theme::TRACK_TAGS[ti % crate::theme::TRACK_TAGS.len()];
+            hdr_painter.rect_filled(Rect::from_min_size(card.min + vec2(0.0, 0.0), vec2(4.0, card.height())), egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, tag);
             hdr_painter.text(
-                pos2(hr.left() + 8.0, hr.center().y),
+                pos2(card.left() + 12.0, card.center().y),
                 egui::Align2::LEFT_CENTER,
                 &tr.name,
-                egui::FontId::proportional(12.0),
-                if tr.hidden { Color32::GRAY } else { Color32::WHITE },
+                egui::FontId::proportional(12.5),
+                if tr.hidden { crate::theme::MUTED } else { crate::theme::TEXT },
             );
             let bw = 22.0;
-            let by = hr.center().y - 10.0;
-            let btns = [("M", tr.muted, "mute", "Mute audio"), ("H", tr.hidden, "hide", "Hide video"), ("L", tr.locked, "lock", "Lock track")];
+            let by = card.center().y - 10.0;
+            let btns = [
+                (if tr.muted { "🔇" } else { "🔊" }, tr.muted, "mute", "Mute audio"),
+                (if tr.hidden { "⊘" } else { "👁" }, tr.hidden, "hide", "Hide video"),
+                (if tr.locked { "🔒" } else { "🔓" }, tr.locked, "lock", "Lock track"),
+            ];
             for (i, (lbl, on, act, tip)) in btns.iter().enumerate() {
-                let br = Rect::from_min_size(pos2(hr.right() - (3 - i) as f32 * (bw + 2.0) - 2.0, by), vec2(bw, 20.0));
-                let b = ui.put(br, egui::Button::new(RichText::new(*lbl).small()).selected(*on)).on_hover_text(*tip);
+                let br = Rect::from_min_size(pos2(card.right() - (3 - i) as f32 * (bw + 1.0) - 3.0, by), vec2(bw, 20.0));
+                let col = if *on { crate::theme::REC } else { crate::theme::MUTED };
+                let b = ui
+                    .put(br, egui::Button::new(RichText::new(*lbl).size(13.5).color(col)).frame(false))
+                    .on_hover_text(*tip);
                 if b.clicked() {
                     header_actions.push((ti, act));
                 }
@@ -327,9 +349,9 @@ impl App {
             }
         }
         // ruler header
-        hdr_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.top() + RULER_H)), 0.0, Color32::from_rgb(38, 40, 48));
+        hdr_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.top() + RULER_H)), egui::CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }, crate::theme::BG1);
         hdr_painter.text(
-            pos2(rect.left() + 8.0, rect.top() + RULER_H / 2.0),
+            pos2(rect.left() + 10.0, rect.top() + RULER_H / 2.0),
             egui::Align2::LEFT_CENTER,
             format!("{} / {}", fmt_time(self.playhead), fmt_time(self.project.duration())),
             egui::FontId::monospace(11.0),
@@ -339,12 +361,12 @@ impl App {
         // ---- playhead
         let px = t2x(self.playhead);
         if px >= lane_x0 {
-            painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(2.0, ACCENT));
-            painter.add(egui::Shape::convex_polygon(
-                vec![pos2(px - 6.0, rect.top()), pos2(px + 6.0, rect.top()), pos2(px, rect.top() + 9.0)],
-                ACCENT,
-                Stroke::NONE,
-            ));
+            painter.line_segment([pos2(px, rect.top() + 6.0), pos2(px, rect.bottom())], Stroke::new(1.5, ACCENT));
+            // rounded handle on the ruler
+            let h = Rect::from_center_size(pos2(px, rect.top() + RULER_H / 2.0), vec2(12.0, RULER_H - 6.0));
+            painter.rect_filled(h.translate(vec2(0.0, 2.0)), 4.0, Color32::from_black_alpha(90));
+            painter.rect_filled(h, 4.0, ACCENT);
+            painter.line_segment([pos2(px, h.top() + 4.0), pos2(px, h.bottom() - 4.0)], Stroke::new(1.0, Color32::from_rgb(8, 40, 34)));
         }
 
         // ---- interaction
@@ -619,7 +641,11 @@ impl App {
     fn draw_clip(&self, painter: &egui::Painter, c: &Clip, cr: Rect, alpha: f32, muted: bool, hidden: bool) {
         let base = clip_color(&self.project, c);
         let fill = if hidden { base.linear_multiply(0.4) } else { base }.linear_multiply(alpha);
-        painter.rect_filled(cr, 4.0, fill);
+        // body with a lighter top band (soft gradient look) and a bright edge
+        painter.rect_filled(cr, 6.0, fill);
+        let band = Rect::from_min_max(cr.min, pos2(cr.right(), cr.top() + (cr.height() * 0.45).min(18.0)));
+        painter.rect_filled(band, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, lighten(base, 0.12).linear_multiply(alpha));
+        painter.rect_filled(Rect::from_min_size(cr.min, vec2(cr.width(), 1.0)).shrink2(vec2(4.0, 0.0)), 0.0, lighten(base, 0.35).linear_multiply(alpha));
         let inner = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
         let media = c.media_id().and_then(|m| self.project.media(m));
         // thumbnail
@@ -696,20 +722,19 @@ impl App {
         }
         let label = c.label(&self.project);
         let label = if (c.speed - 1.0).abs() > 1e-3 { format!("{label}  ×{:.2}", c.speed) } else { label };
-        inner.text(
-            pos2(cr.left() + 6.0, cr.top() + 3.0),
-            egui::Align2::LEFT_TOP,
-            label,
-            egui::FontId::proportional(11.0),
-            Color32::WHITE.linear_multiply(alpha.max(0.6)),
-        );
+        let galley = inner.layout_no_wrap(label, egui::FontId::proportional(11.5), Color32::WHITE.linear_multiply(alpha.max(0.6)));
+        let lp = pos2(cr.left().max(inner.clip_rect().left()) + 7.0, cr.top() + 3.0);
+        let pill = Rect::from_min_size(lp - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0));
+        inner.rect_filled(pill, 4.0, Color32::from_black_alpha(70));
+        inner.galley(lp, galley, Color32::WHITE);
         if Some(c.id) == self.selected {
-            painter.rect_stroke(cr, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-            for x in [cr.left() + 1.0, cr.right() - 4.0] {
-                painter.rect_filled(Rect::from_min_size(pos2(x, cr.top() + 6.0), vec2(3.0, cr.height() - 12.0)), 1.0, ACCENT);
+            painter.rect_stroke(cr.expand(2.0), 8.0, Stroke::new(3.0, ACCENT.linear_multiply(0.25)), StrokeKind::Outside);
+            painter.rect_stroke(cr, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            for x in [cr.left() + 2.0, cr.right() - 5.0] {
+                painter.rect_filled(Rect::from_min_size(pos2(x, cr.center().y - 8.0), vec2(3.0, 16.0)), 1.5, Color32::WHITE);
             }
         } else {
-            painter.rect_stroke(cr, 4.0, Stroke::new(1.0, Color32::from_black_alpha(120)), StrokeKind::Inside);
+            painter.rect_stroke(cr, 6.0, Stroke::new(1.0, Color32::from_black_alpha(140)), StrokeKind::Inside);
         }
     }
 }

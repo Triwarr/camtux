@@ -211,7 +211,10 @@ fn open_portal() -> Result<(OwnedFd, u32, Option<(i32, i32)>, Sender<()>)> {
                 proxy.select_sources(&session, opts).await?.response()?;
                 let streams = proxy.start(&session, None, Default::default()).await?.response()?;
                 if let Some(tok) = streams.restore_token() {
-                    let _ = std::fs::write(token_path(), tok);
+                    use std::os::unix::fs::OpenOptionsExt;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(token_path()) {
+                        let _ = f.write_all(tok.as_bytes());
+                    }
                 }
                 let stream = streams.streams().first().ok_or_else(|| anyhow!("no stream selected"))?;
                 let node = stream.pipe_wire_node_id();

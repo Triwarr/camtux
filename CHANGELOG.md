@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+**New look ("Midnight" theme)**
+- Branded header with grouped actions, icon tool rail, uppercase section headings
+- Desktop UI font (Inter / Cantarell / Noto / Fira when installed), layered dark palette, teal accent
+- Canvas with soft shadow, pill transport bar, timeline with coloured track tags,
+  rounded gradient clips, label pills, icon toggles and a playhead handle
+
+**Fixes from the re-review (#1)**
+- N1: autosaves are named per session and owned through a file lock, so PID reuse can't hide or delete them
+- N2: closing during a recording waits until the recording is on the timeline
+- N3: only known media file types are read (no playlists / ffconcat)
+- N4: envelopes keep up to 8000 points exactly; beyond that the least important points go first
+- N5: preview filter-graph files are cleaned up
+- N6: clips with missing media are dropped, `src_in` is kept inside the media; unsafe paths stay visible but are never read
+- N8: saving keeps symlinks and permissions and syncs the directory
+- `peaks()` no longer leaves a zombie on read errors; portal token saved 0600
+- End-to-end tests generate their own media with ffmpeg test sources
+
 ## 0.2.0 — 2026-12-18
 
 A full recording, video and audio editing suite.

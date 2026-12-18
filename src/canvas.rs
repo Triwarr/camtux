@@ -70,7 +70,7 @@ impl App {
 
     pub fn canvas_ui(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
-        let transport_h = 40.0;
+        let transport_h = 48.0;
         let area = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - transport_h));
         let aspect = self.project.width as f32 / self.project.height as f32;
         let (mut w, mut h) = (area.width() - 16.0, area.height() - 16.0);
@@ -89,8 +89,11 @@ impl App {
 
         let resp = ui.allocate_rect(area, Sense::click_and_drag());
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, Color32::from_rgb(18, 19, 23));
-        // checker hint around canvas
+        painter.rect_filled(area, 0.0, crate::theme::BG0);
+        // soft drop shadow under the canvas
+        for (i, a) in [(14.0, 18u8), (9.0, 28), (5.0, 40), (2.0, 60)] {
+            painter.rect_filled(canvas.expand(i).translate(vec2(0.0, i * 0.5)), 6.0 + i, Color32::from_black_alpha(a));
+        }
         painter.rect_filled(canvas, 0.0, Color32::BLACK);
         if let Some(tex) = &self.preview_tex {
             painter.image(tex.id(), canvas, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -104,7 +107,7 @@ impl App {
                 Color32::from_gray(150),
             );
         }
-        painter.rect_stroke(canvas, 0.0, Stroke::new(1.0, Color32::from_gray(60)), StrokeKind::Outside);
+        painter.rect_stroke(canvas, 1.0, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Outside);
 
         let k = canvas.width() / self.project.width as f32;
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
@@ -266,9 +269,15 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(tr).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let ui = &mut child;
         let total = self.project.duration();
-        let space = (tr.width() - 520.0).max(0.0) / 2.0;
+        // pill behind the transport controls
+        let pill = Rect::from_center_size(tr.center(), vec2(520.0f32.min(tr.width() - 8.0), 34.0));
+        ui.painter().rect_filled(pill, 17.0, crate::theme::BG2);
+        ui.painter().rect_stroke(pill, 17.0, Stroke::new(1.0, crate::theme::LINE), StrokeKind::Inside);
+        let space = (tr.width() - 500.0).max(0.0) / 2.0;
         ui.add_space(space);
         let frame = 1.0 / self.project.fps as f64;
+        ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         if ui.button("⏮").on_hover_text("Start (Home)").clicked() {
             self.seek(0.0);
         }
@@ -276,7 +285,11 @@ impl App {
             self.seek(self.playhead - frame);
         }
         let play = if self.playing.is_some() { "❚❚" } else { "▶" };
-        if ui.add(egui::Button::new(RichText::new(play).size(18.0)).min_size(vec2(44.0, 28.0))).on_hover_text("Play / pause (Space)").clicked() {
+        if ui
+            .add(egui::Button::new(RichText::new(play).size(16.0).color(Color32::from_rgb(8, 22, 20))).fill(ACCENT).corner_radius(14).min_size(vec2(40.0, 28.0)))
+            .on_hover_text("Play / pause (Space)")
+            .clicked()
+        {
             self.toggle_play();
         }
         if ui.button("|▶").on_hover_text("Next frame (→)").clicked() {

@@ -413,6 +413,10 @@ impl App {
             self.error = Some("Freeze frame works on video clips.".into());
             return;
         };
+        if !media::is_safe_media_path(&m.path) {
+            self.error = Some("That clip's media file is missing.".into());
+            return;
+        }
         if self.project.find_clip(c.id).map(|(ti, _)| self.project.tracks[ti].locked).unwrap_or(true) {
             self.error = Some("That clip's track is locked.".into());
             return;
@@ -540,29 +544,59 @@ impl App {
         d
     }
 
+    /// This session's autosave. The name is unique per session (PID plus
+    /// start time), so a reused PID can never collide with an old file.
     pub fn autosave_path() -> PathBuf {
-        Self::autosave_dir().join(format!("autosave-{}.camtux", std::process::id()))
+        static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let id = ID.get_or_init(|| {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            format!("{}-{t}", std::process::id())
+        });
+        Self::autosave_dir().join(format!("autosave-{id}.camtux"))
     }
 
-    /// An autosave left behind by an instance that is no longer running.
+    /// Hold an exclusive lock for the whole session; another instance can then
+    /// tell that our autosave is alive, whatever PIDs get reused.
+    pub fn hold_session_lock() {
+        static LOCK: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| {
+            let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(Self::autosave_path().with_extension("lock")).ok()?;
+            use std::os::fd::AsRawFd;
+            // SAFETY: plain flock on a file descriptor we own.
+            let ok = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            ok.then_some(f)
+        });
+    }
+
+    /// An autosave whose session lock nobody holds (its instance is gone).
     pub fn find_orphan_autosave() -> Option<PathBuf> {
-        let me = std::process::id();
+        let mine = Self::autosave_path();
         let rd = std::fs::read_dir(Self::autosave_dir()).ok()?;
         let mut found: Vec<(std::time::SystemTime, PathBuf)> = vec![];
         for e in rd.flatten() {
             let p = e.path();
-            let name = p.file_name()?.to_string_lossy().to_string();
-            let Some(pid) = name.strip_prefix("autosave-").and_then(|n| n.strip_suffix(".camtux")).and_then(|n| n.parse::<u32>().ok()) else { continue };
-            if pid == me {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if !(name.starts_with("autosave-") && name.ends_with(".camtux")) || p == mine {
                 continue;
             }
-            let alive = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim() == "camtux").unwrap_or(false);
-            if !alive {
+            let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p.with_extension("lock")) else { continue };
+            use std::os::fd::AsRawFd;
+            // SAFETY: plain flock on a file descriptor we own.
+            let free = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            if free {
+                unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
                 found.push((e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p));
             }
         }
         found.sort();
         found.pop().map(|f| f.1)
+    }
+
+    /// Remove an autosave and its sidecar files.
+    pub fn remove_autosave_files(p: &std::path::Path) {
+        for ext in ["camtux", "origin", "lock"] {
+            let _ = std::fs::remove_file(p.with_extension(ext));
+        }
     }
 
     pub fn autosave_tick(&mut self) {
@@ -620,5 +654,36 @@ mod tests {
         assert!(s.contains("00:00:01,500 --> 00:00:03,250"));
         assert_eq!(parse_srt(&s), items);
         assert_eq!(merge(vec![(0.0, 1.0), (1.5, 2.0), (5.0, 6.0)], 0.8), vec![(0.0, 2.0), (5.0, 6.0)]);
+    }
+
+    #[test]
+    fn autosave_orphans_use_locks_not_pids() {
+        let dir = App::autosave_dir();
+        // a file from a dead session (nobody holds its lock) is an orphan,
+        // even if its name carries *our* PID (PID reuse)
+        let dead = dir.join(format!("autosave-{}-1.camtux", std::process::id()));
+        std::fs::write(&dead, "{}").unwrap();
+        assert_eq!(App::find_orphan_autosave().as_deref(), Some(dead.as_path()));
+        // while someone holds the lock it is alive
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dead.with_extension("lock")).unwrap();
+        use std::os::fd::AsRawFd;
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        // flock locks belong to the open file description: a second open in
+        // this process must see it as taken
+        assert!(App::find_orphan_autosave().as_deref() != Some(dead.as_path()));
+        drop(lock);
+        App::remove_autosave_files(&dead);
+    }
+
+    #[test]
+    fn playlists_are_not_media() {
+        let d = std::env::temp_dir().join("camtux-safe-test");
+        std::fs::create_dir_all(&d).unwrap();
+        for (name, ok) in [("a.m3u8", false), ("b.ffconcat", false), ("c.txt", false), ("d.mp3", true), ("e.MP4", true)] {
+            let p = d.join(name);
+            std::fs::write(&p, "x").unwrap();
+            assert_eq!(crate::media::is_safe_media_path(&p), ok, "{name}");
+        }
+        assert!(!crate::media::is_safe_media_path(std::path::Path::new("relative.mp3")));
     }
 }

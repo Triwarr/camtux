@@ -6,6 +6,7 @@ use crate::model::*;
 use crate::preview::PreviewWorker;
 use crate::record::{self, RecordSettings, RecordedFiles, Recording};
 use crate::render::TextEngine;
+use crate::theme;
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub const ACCENT: Color32 = Color32::from_rgb(56, 189, 164);
-pub const REC_RED: Color32 = Color32::from_rgb(230, 64, 64);
+pub const ACCENT: Color32 = theme::ACCENT;
+pub const REC_RED: Color32 = theme::REC;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeftTab {
@@ -173,7 +174,8 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
-        style(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx);
+        App::hold_session_lock();
         let ctx = cc.egui_ctx.clone();
         let preview = PreviewWorker::new(move || ctx.request_repaint());
         let ctx2 = cc.egui_ctx.clone();
@@ -311,13 +313,13 @@ impl App {
                 let missing: Vec<String> = proj
                     .media
                     .iter()
-                    .filter(|m| !m.path.exists())
+                    .filter(|m| !media::is_safe_media_path(&m.path))
                     .map(|m| m.path.display().to_string())
                     .collect();
                 self.reset_with(proj, Some(p.to_path_buf()));
                 self.remember_recent(p);
                 if !missing.is_empty() {
-                    self.error = Some(format!("Some media files are missing:\n{}", missing.join("\n")));
+                    self.error = Some(format!("Some media files are missing or not allowed (only local media files are used):\n{}", missing.join("\n")));
                 }
                 self.status = format!("Opened {}", p.display());
             }
@@ -1107,7 +1109,9 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        egui::MenuBar::new().ui(ui, |ui| {
+        ui.scope(|ui| {
+            ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            ui.style_mut().visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
             ui.menu_button("File", |ui| {
                 if ui.button("New project        Ctrl+N").clicked() {
                     self.request(Pending::New, &ctx);
@@ -1223,24 +1227,34 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+            // brand mark
+            let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, 7.0, theme::ACCENT_DIM);
+            p.circle_filled(r.center(), 6.0, theme::ACCENT);
+            p.circle_filled(r.center(), 2.5, theme::REC);
+            ui.label(RichText::new("CamTux").strong().size(15.0).color(theme::TEXT));
+            ui.add_space(6.0);
+            self.menu(ui);
+            ui.add_space(8.0);
             match &self.rec_state {
                 RecState::Idle => {
-                    if ui.add(egui::Button::new(RichText::new("●  Record").color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
+                    if ui.add(theme::record("⏺  Record".into())).on_hover_text("New recording (Ctrl+R)").clicked() {
                         self.open_record_dialog();
                     }
                 }
                 RecState::Countdown(_) | RecState::Starting => {
-                    if ui.add(egui::Button::new(RichText::new("Starting…  (cancel)").color(Color32::WHITE)).fill(REC_RED)).clicked() {
+                    if ui.add(theme::record("Starting…  cancel".into())).clicked() {
                         self.stop_recording();
                     }
                 }
                 RecState::Recording(r) => {
                     let secs = r.started.elapsed().as_secs();
                     let blink = (r.started.elapsed().as_millis() / 500) % 2 == 0;
-                    let txt = format!("{}  Stop  {:02}:{:02}", if blink { "■" } else { "□" }, secs / 60, secs % 60);
-                    if ui.add(egui::Button::new(RichText::new(txt).color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
+                    let txt = format!("{}  Stop  {:02}:{:02}", if blink { "⏺" } else { "  " }, secs / 60, secs % 60);
+                    if ui.add(theme::record(txt)).clicked() {
                         self.stop_recording();
                     }
                 }
@@ -1248,34 +1262,36 @@ impl App {
                     ui.add_enabled(false, egui::Button::new("Finishing recording…"));
                 }
             }
-            ui.separator();
-            if ui.button("⬆ Import").clicked() {
+            ui.add_space(4.0);
+            let tool = |ui: &mut egui::Ui, icon: &str, tip: &str| ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false).min_size(egui::vec2(32.0, 28.0))).on_hover_text(tip);
+            if ui.add(egui::Button::new("⬆  Import")).clicked() {
                 self.import_dialog();
             }
-            if ui.button("⟲").on_hover_text("Undo").clicked() {
+            ui.add_space(4.0);
+            if tool(ui, "⟲", "Undo (Ctrl+Z)").clicked() {
                 self.undo();
             }
-            if ui.button("⟳").on_hover_text("Redo").clicked() {
+            if tool(ui, "⟳", "Redo (Ctrl+Y)").clicked() {
                 self.redo();
             }
-            ui.separator();
-            if ui.button("✂ Split").on_hover_text("Split at playhead (S)").clicked() {
+            if tool(ui, "✂", "Split at playhead (S)").clicked() {
                 self.split_at_playhead();
             }
-            if ui.button("🗑 Delete").clicked() {
+            if tool(ui, "🗑", "Delete (Del)").clicked() {
                 self.delete_selection();
             }
-            ui.separator();
-            ui.label(
-                RichText::new(format!("{}×{} · {} fps", self.project.width, self.project.height, self.project.fps)).weak(),
-            )
-            .on_hover_text("Project settings");
-            if ui.small_button("⚙").clicked() {
-                self.project_dialog = true;
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Export ⮕").strong().color(Color32::BLACK)).fill(ACCENT)).clicked() {
+                ui.spacing_mut().button_padding = egui::vec2(16.0, 6.0);
+                if ui.add(theme::primary("Export  ⮕")).on_hover_text("Export video or audio (Ctrl+E)").clicked() {
                     self.open_export_dialog();
+                }
+                let chip = egui::Button::new(
+                    RichText::new(format!("⚙  {}×{} · {} fps", self.project.width, self.project.height, self.project.fps)).color(theme::MUTED).size(12.0),
+                )
+                .fill(theme::BG2)
+                .corner_radius(14);
+                if ui.add(chip).on_hover_text("Project settings").clicked() {
+                    self.project_dialog = true;
                 }
                 if self.importing > 0 {
                     ui.spinner();
@@ -1354,8 +1370,7 @@ impl App {
                                 self.saved = Project::default();
                                 // keep the recovered copy until it's saved again
                                 let _ = self.project.save(&App::autosave_path());
-                                let _ = std::fs::remove_file(&file);
-                                let _ = std::fs::remove_file(file.with_extension("origin"));
+                                App::remove_autosave_files(&file);
                             }
                             Err(e) => {
                                 self.error = Some(format!("The autosave could not be loaded ({e}). It was kept at\n{}", file.display()));
@@ -1364,8 +1379,7 @@ impl App {
                     }
                     if ui.button("Discard").clicked() {
                         self.recover = None;
-                        let _ = std::fs::remove_file(&file);
-                        let _ = std::fs::remove_file(file.with_extension("origin"));
+                        App::remove_autosave_files(&file);
                     }
                 });
             });
@@ -1721,7 +1735,8 @@ impl eframe::App for App {
                 App::clear_autosave();
             }
         }
-        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() {
+        // close only once the recording has been stopped *and* imported
+        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() && self.importing == 0 {
             self.close_after_stop = false;
             if self.dirty() {
                 self.pending = Some(Pending::Quit);
@@ -1768,27 +1783,46 @@ impl eframe::App for App {
 
         self.shortcuts(&ctx);
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(4.0);
+        let bar = |fill: Color32| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(12, 0));
+        egui::Panel::top("header").exact_size(50.0).frame(bar(theme::BG1).stroke(egui::Stroke::new(1.0, theme::LINE))).show(ui, |ui| {
             self.toolbar(ui);
-            ui.add_space(4.0);
         });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&self.status).small().weak());
+        egui::Panel::bottom("status").exact_size(24.0).frame(bar(theme::BG0)).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new(&self.status).size(11.0).color(theme::MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("CamTux {}", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::MUTED));
+                });
             });
         });
-        egui::Panel::bottom("timeline").resizable(true).default_size(300.0).min_size(160.0).show(ui, |ui| {
-            self.timeline_ui(ui);
+        egui::Panel::bottom("timeline")
+            .resizable(true)
+            .default_size(310.0)
+            .min_size(170.0)
+            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(10, 8)).stroke(egui::Stroke::new(1.0, theme::LINE)))
+            .show(ui, |ui| {
+                self.timeline_ui(ui);
+            });
+        egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 10))).show(ui, |ui| {
+            self.tool_rail(ui);
         });
-        egui::Panel::left("tools").resizable(true).default_size(300.0).min_size(220.0).show(ui, |ui| {
-            self.left_panel(ui);
-        });
-        egui::Panel::right("props").resizable(true).default_size(290.0).min_size(220.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.properties(ui));
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::Panel::left("tools")
+            .resizable(true)
+            .default_size(290.0)
+            .min_size(220.0)
+            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(14, 12)))
+            .show(ui, |ui| {
+                self.left_panel(ui);
+            });
+        egui::Panel::right("props")
+            .resizable(true)
+            .default_size(300.0)
+            .min_size(230.0)
+            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(14, 12)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.properties(ui));
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG0)).show(ui, |ui| {
             self.canvas_ui(ui);
         });
 
@@ -1796,25 +1830,6 @@ impl eframe::App for App {
         self.track_undo(&ctx);
         self.update_preview(&ctx);
     }
-}
-
-fn style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::dark());
-    ctx.global_style_mut(|s| {
-        let v = &mut s.visuals;
-        v.selection.bg_fill = ACCENT.linear_multiply(0.6);
-        v.selection.stroke.color = ACCENT;
-        v.hyperlink_color = ACCENT;
-        v.panel_fill = Color32::from_rgb(30, 32, 38);
-        v.window_fill = Color32::from_rgb(36, 38, 46);
-        v.extreme_bg_color = Color32::from_rgb(20, 21, 26);
-        v.widgets.noninteractive.bg_fill = Color32::from_rgb(36, 38, 46);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(48, 51, 61);
-        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(48, 51, 61);
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 64, 76);
-        v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.5);
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    });
 }
 
 pub fn fmt_time(t: f64) -> String {

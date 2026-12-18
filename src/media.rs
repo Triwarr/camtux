@@ -20,8 +20,14 @@ pub const PROTOCOLS: &str = "file,pipe,fd";
 
 /// A media path is acceptable if it's an absolute path to an existing
 /// regular file (no URLs, protocol prefixes or relative paths).
+/// Only known media extensions are accepted, so a project can't point ffmpeg
+/// at playlists (.m3u8, ffconcat) that would pull in other local files.
 pub fn is_safe_media_path(p: &Path) -> bool {
-    p.is_absolute() && p.is_file()
+    let ext_ok = p
+        .extension()
+        .map(|e| MEDIA_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
+        .unwrap_or(false);
+    ext_ok && p.is_absolute() && p.is_file()
 }
 
 pub fn ffmpeg() -> Command {
@@ -213,7 +219,15 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
     let mut count = 0usize;
     let mut carry: Option<u8> = None;
     loop {
-        let n = stdout.read(&mut buf)?;
+        let n = match stdout.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                // don't leave the decoder behind as a zombie
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
+        };
         if n == 0 {
             break;
         }

@@ -11,6 +11,7 @@ mod panels;
 mod preview;
 mod record;
 mod render;
+mod theme;
 mod timeline;
 
 use std::path::PathBuf;

@@ -815,13 +815,24 @@ impl Project {
     pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
         use std::io::Write;
         let s = serde_json::to_string_pretty(self)?;
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
-        let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+        // write through a symlink to its target, keep the file's permissions
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+        let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+        let tmp = target.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
         let res = (|| -> anyhow::Result<()> {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(s.as_bytes())?;
+            if let Some(p) = &perms {
+                let _ = f.set_permissions(p.clone());
+            }
             f.sync_all()?;
-            std::fs::rename(&tmp, path)?;
+            std::fs::rename(&tmp, &target)?;
+            // make the rename itself durable
+            if let Some(dir) = target.parent()
+                && let Ok(d) = std::fs::File::open(dir) {
+                    let _ = d.sync_all();
+                }
             Ok(())
         })();
         if res.is_err() {
@@ -867,10 +878,9 @@ impl Project {
             m.duration = fin(m.duration, 0.01, 1e7, 1.0);
             m.width = m.width.min(16384);
             m.height = m.height.min(16384);
-            // only plain local files: no URLs, protocols or relative paths
-            if !crate::media::is_safe_media_path(&m.path) {
-                m.path = PathBuf::from("/nonexistent/unsafe-media-path");
-            }
+            // unsafe paths (URLs, playlists, relative paths) are kept so the
+            // user can see and relink them, but every reader checks
+            // media::is_safe_media_path before touching the file
             if let Some(log) = &m.cursor_log
                 && (log.parent() != m.path.parent() || log.file_name().map(|n| n != "cursor.json").unwrap_or(true)) {
                     m.cursor_log = None;
@@ -905,6 +915,12 @@ impl Project {
             let mut kept = std::collections::HashSet::new();
             self.media.retain(|m| kept.insert(m.id));
         }
+        let media_info: std::collections::HashMap<Id, (MediaKind, f64)> = self.media.iter().map(|m| (m.id, (m.kind, m.duration))).collect();
+        let min_len = self.min_len();
+        for t in &mut self.tracks {
+            // clips pointing at media that isn't in the project are dropped
+            t.clips.retain(|c| c.media_id().map(|id| media_info.contains_key(&id)).unwrap_or(true));
+        }
         let mut clip_ids = std::collections::HashSet::new();
         let mut stray: Vec<Clip> = vec![];
         for ti in 0..self.tracks.len() {
@@ -919,6 +935,12 @@ impl Project {
                 c.duration = fin(c.duration, 0.01, 1e7, 1.0);
                 c.src_in = fin(c.src_in, 0.0, 1e7, 0.0);
                 c.speed = fin(c.speed, 0.1, 16.0, 1.0);
+                if let Some((kind, dur)) = c.media_id().and_then(|id| media_info.get(&id))
+                    && *kind != MediaKind::Image {
+                        // start inside the media and don't run past its end
+                        c.src_in = c.src_in.min((dur - min_len).max(0.0));
+                        c.duration = c.duration.min(((dur - c.src_in) / c.speed).max(min_len));
+                    }
                 c.opacity = finf(c.opacity, 0.0, 1.0, 1.0);
                 c.volume = finf(c.volume, 0.0, 4.0, 1.0);
                 c.fade_in = finf(c.fade_in, 0.0, 60.0, 0.0);
@@ -1153,7 +1175,7 @@ mod tests {
         p.tracks[0].clips.push(dup);
         p.validate();
         assert!(p.width >= 16 && p.fps >= 1 && p.next_id < u64::MAX / 2);
-        assert!(!p.media[0].path.to_string_lossy().contains("://"));
+        assert!(!crate::media::is_safe_media_path(&p.media[0].path), "URL media must never be considered readable");
         assert!(p.clip(id).unwrap().speed >= 0.1);
         let ids: std::collections::HashSet<_> = p.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
         assert_eq!(ids.len(), 2, "duplicate clip id must be renumbered");
