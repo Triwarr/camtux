@@ -128,6 +128,18 @@ struct Proc {
     stop: Stop,
     started: Instant,
     file: Option<PathBuf>,
+    first_sample: Option<FirstSample>,
+}
+
+impl Proc {
+    fn new(name: &'static str, mut child: Child, stop: Stop, file: Option<PathBuf>) -> Self {
+        let first_sample = file.as_ref().map(|_| watch_first_sample(&mut child));
+        Proc { name, child, stop, started: Instant::now(), file, first_sample }
+    }
+    /// When this stream's first sample arrived (falls back to spawn time).
+    fn start_time(&self) -> Instant {
+        self.first_sample.as_ref().and_then(|f| f.lock().ok().and_then(|g| *g)).unwrap_or(self.started)
+    }
 }
 
 pub struct Recording {
@@ -140,11 +152,44 @@ pub struct Recording {
     pub warnings: Vec<String>,
 }
 
+/// ffmpeg for recording: reports its progress on stderr so we can tell when
+/// the first sample really arrived (see `watch_first_sample`).
 fn ff() -> Command {
     let mut c = Command::new("ffmpeg");
-    c.args(["-hide_banner", "-loglevel", "error", "-y"]);
-    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-progress", "pipe:2", "-stats_period", "0.1"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     c
+}
+
+type FirstSample = Arc<std::sync::Mutex<Option<Instant>>>;
+
+/// Estimate the wall-clock moment of a recorder's first sample: each
+/// progress report says how much media has been written (`out_time_us`) at
+/// the moment it is printed, so `now - out_time` is the start time plus a
+/// small reporting delay. The smallest estimate is the most accurate one.
+fn watch_first_sample(child: &mut Child) -> FirstSample {
+    let first: FirstSample = Arc::new(std::sync::Mutex::new(None));
+    if let Some(err) = child.stderr.take() {
+        let f = first.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(err).lines() {
+                let Ok(line) = line else { break };
+                let Some(v) = line.strip_prefix("out_time_us=") else { continue };
+                let Ok(us) = v.trim().parse::<u64>() else { continue };
+                if us == 0 {
+                    continue;
+                }
+                let Some(est) = Instant::now().checked_sub(Duration::from_micros(us)) else { continue };
+                if let Ok(mut g) = f.lock() {
+                    if g.map(|old| est < old).unwrap_or(true) {
+                        *g = Some(est);
+                    }
+                }
+            }
+        });
+    }
+    first
 }
 
 fn audio_cmd(source: &str, out: &Path) -> Command {
@@ -290,12 +335,12 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             let pipe = gchild.stdout.take().unwrap();
             let mut enc = ff();
             enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
                 .arg(&screen)
                 .stdin(Stdio::from(pipe));
             let echild = enc.spawn().context("could not start ffmpeg")?;
-            procs.push(Proc { name: "screen-capture", child: gchild, stop: Stop::Interrupt, started: Instant::now(), file: None });
-            procs.push(Proc { name: "screen-encode", child: echild, stop: Stop::Wait, started: Instant::now(), file: Some(screen.clone()) });
+            procs.push(Proc::new("screen-capture", gchild, Stop::Interrupt, None));
+            procs.push(Proc::new("screen-encode", echild, Stop::Wait, Some(screen.clone())));
             portal_stop = Some(stop);
             keep_fd = Some(fd);
         } else {
@@ -313,9 +358,9 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             c.args(["-f", "x11grab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
                 .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                 .args(["-i", &format!("{display}+{x},{y}")])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
                 .arg(&screen);
-            procs.push(Proc { name: "screen", child: c.spawn().context("could not start ffmpeg")?, stop: Stop::Quit, started: Instant::now(), file: Some(screen.clone()) });
+            procs.push(Proc::new("screen", c.spawn().context("could not start ffmpeg")?, Stop::Quit, Some(screen.clone())));
             let stop = Arc::new(AtomicBool::new(false));
             cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop, (x as f32, y as f32))));
         }
@@ -325,7 +370,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     if let Some(src) = &settings.mic {
         let p = dir.join("microphone.wav");
         if let Ok(c) = audio_cmd(src, &p).spawn() {
-            procs.push(Proc { name: "mic", child: c, stop: Stop::Quit, started: Instant::now(), file: Some(p.clone()) });
+            procs.push(Proc::new("mic", c, Stop::Quit, Some(p.clone())));
             files.mic = Some(p);
         }
     }
@@ -333,7 +378,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         && let Some(mon) = default_monitor() {
             let p = dir.join("system-audio.wav");
             if let Ok(c) = audio_cmd(&mon, &p).spawn() {
-                procs.push(Proc { name: "system", child: c, stop: Stop::Quit, started: Instant::now(), file: Some(p.clone()) });
+                procs.push(Proc::new("system", c, Stop::Quit, Some(p.clone())));
                 files.system = Some(p);
             }
         }
@@ -341,10 +386,10 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         let p = dir.join("webcam.mp4");
         let mut c = ff();
         c.args(["-f", "v4l2", "-i", dev])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
             .arg(&p);
         if let Ok(ch) = c.spawn() {
-            procs.push(Proc { name: "webcam", child: ch, stop: Stop::Quit, started: Instant::now(), file: Some(p.clone()) });
+            procs.push(Proc::new("webcam", ch, Stop::Quit, Some(p.clone())));
             files.webcam = Some(p);
         }
     }
@@ -455,11 +500,13 @@ impl Recording {
                 }
             }
         }
-        let first = self.procs.iter().map(|p| p.started).min();
+        // align streams by when their first sample arrived
+        let recorded: Vec<&Proc> = self.procs.iter().filter(|p| p.file.is_some()).collect();
+        let first = recorded.iter().map(|p| p.start_time()).min();
         let mut offsets = vec![];
-        for p in &self.procs {
+        for p in recorded {
             if let (Some(f), Some(first)) = (&p.file, first) {
-                offsets.push((f.clone(), p.started.duration_since(first).as_secs_f64()));
+                offsets.push((f.clone(), p.start_time().duration_since(first).as_secs_f64()));
             }
         }
         self.procs.clear();
@@ -544,6 +591,28 @@ pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
 
 #[cfg(test)]
 mod tests {
+    /// N7: offsets come from the first sample, not from process spawn.
+    #[test]
+    fn first_sample_is_measured() {
+        if !crate::media::tool_available("ffmpeg") {
+            return;
+        }
+        let spawn = std::time::Instant::now();
+        // a recorder that only starts producing (real-time) audio after 0.6 s
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 0.6; exec ffmpeg -hide_banner -loglevel error -nostats -progress pipe:2 -stats_period 0.1 -f lavfi -i sine=d=1.5,arealtime -f null -"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let first = super::watch_first_sample(&mut child);
+        let _ = child.wait();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let t = first.lock().unwrap().expect("progress reports").duration_since(spawn).as_secs_f64();
+        eprintln!("first sample after {t:.3} s");
+        assert!((0.55..1.0).contains(&t), "first sample at {t}");
+    }
+
     /// Needs an X server in $DISPLAY: CAMTUX_REC_TEST=1 cargo test record_x11
     #[test]
     fn record_x11() {

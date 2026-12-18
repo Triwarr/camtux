@@ -15,6 +15,7 @@
 - N4: envelopes keep up to 8000 points exactly; beyond that the least important points go first
 - N5: preview filter-graph files are cleaned up
 - N6: clips with missing media are dropped, `src_in` is kept inside the media; unsafe paths stay visible but are never read
+- N7: recorded streams are aligned by when their first sample arrived (from ffmpeg progress reports), not by process start; screen/webcam encode with zero-latency so the measurement isn't skewed
 - N8: saving keeps symlinks and permissions and syncs the directory
 - `peaks()` no longer leaves a zombie on read errors; portal token saved 0600
 - End-to-end tests generate their own media with ffmpeg test sources
