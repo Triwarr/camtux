@@ -26,7 +26,25 @@ Usage:
 Bind --toggle-record to a keyboard shortcut in your desktop settings to
 start and stop recordings without switching windows.";
 
+/// Tools installed per-user (whisper-cli, CamTux itself) live in
+/// ~/.local/bin, which app launchers don't always put on PATH.
+fn add_user_bin_to_path() {
+    let Some(home) = dirs::home_dir() else { return };
+    let bin = home.join(".local").join("bin");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if std::env::split_paths(&path).any(|p| p == bin) {
+        return;
+    }
+    let mut parts: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+    parts.push(bin);
+    if let Ok(new) = std::env::join_paths(parts) {
+        // SAFETY: called at the very start of main, before any thread exists.
+        unsafe { std::env::set_var("PATH", new) };
+    }
+}
+
 fn main() -> eframe::Result {
+    add_user_bin_to_path();
     let mut open: Option<PathBuf> = None;
     for a in std::env::args().skip(1) {
         let cmd = match a.as_str() {
