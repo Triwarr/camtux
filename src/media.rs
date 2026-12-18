@@ -1,0 +1,251 @@
+//! Media import helpers built on the ffmpeg/ffprobe command-line tools.
+
+use crate::model::{Id, MediaItem, MediaKind};
+use anyhow::{Context, Result, anyhow};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "gif", "tif", "tiff"];
+pub const MEDIA_EXTS: &[&str] = &[
+    "mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "mpg", "mpeg", "ts", "mp3", "wav", "flac",
+    "ogg", "oga", "opus", "m4a", "aac", "wma", "png", "jpg", "jpeg", "bmp", "webp", "gif", "tif",
+    "tiff",
+];
+pub const DEFAULT_IMAGE_SECS: f64 = 5.0;
+
+pub fn ffmpeg() -> Command {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    c
+}
+
+pub fn tool_available(name: &str) -> bool {
+    Command::new(name)
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn cache_dir() -> PathBuf {
+    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("camtux");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,width,height,duration:stream_disposition=attached_pic",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .context("could not run ffprobe (is ffmpeg installed?)")?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let mut has_video = false;
+    let mut has_audio = false;
+    let (mut w, mut h) = (0u32, 0u32);
+    let mut dur = v["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    if let Some(streams) = v["streams"].as_array() {
+        for s in streams {
+            match s["codec_type"].as_str() {
+                Some("video") => {
+                    // cover art in mp3 files is a "video" stream: ignore it
+                    if s["disposition"]["attached_pic"].as_i64() == Some(1) {
+                        continue;
+                    }
+                    if !has_video {
+                        w = s["width"].as_u64().unwrap_or(0) as u32;
+                        h = s["height"].as_u64().unwrap_or(0) as u32;
+                    }
+                    has_video = true;
+                }
+                Some("audio") => has_audio = true,
+                _ => {}
+            }
+            if dur <= 0.0 {
+                dur = s["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            }
+        }
+    }
+    let is_image = IMAGE_EXTS.contains(&ext.as_str()) && !(ext == "gif" && dur > 0.2);
+    let kind = if is_image {
+        MediaKind::Image
+    } else if has_video {
+        MediaKind::Video
+    } else if has_audio {
+        MediaKind::Audio
+    } else {
+        return Err(anyhow!("no audio or video streams found"));
+    };
+    if kind == MediaKind::Image {
+        dur = DEFAULT_IMAGE_SECS;
+    }
+    if dur <= 0.0 {
+        return Err(anyhow!("could not determine duration"));
+    }
+    let cursor_log = path.parent().map(|p| p.join("cursor.json")).filter(|p| {
+        p.exists() && path.file_stem().map(|s| s == "screen").unwrap_or(false)
+    });
+    Ok(MediaItem {
+        id,
+        path: path.to_path_buf(),
+        kind,
+        duration: dur,
+        width: w,
+        height: h,
+        has_audio,
+        cursor_log,
+    })
+}
+
+/// Decode a single frame (RGBA, straight alpha) scaled to fit in max_w x max_h.
+pub fn grab_frame(path: &Path, at: f64, max_w: u32, max_h: u32) -> Result<(u32, u32, Vec<u8>)> {
+    let tmp_probe = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
+        .arg(path)
+        .output()?;
+    let s = String::from_utf8_lossy(&tmp_probe.stdout);
+    let mut it = s.trim().lines().next().unwrap_or("").split(',');
+    let sw: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(16.0);
+    let sh: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(9.0);
+    let k = (max_w as f64 / sw).min(max_h as f64 / sh).min(1.0);
+    let w = ((sw * k) as u32).max(2) & !1;
+    let h = ((sh * k) as u32).max(2) & !1;
+    let mut cmd = ffmpeg();
+    if at > 0.0 {
+        cmd.args(["-ss", &format!("{at:.3}")]);
+    }
+    let out = cmd
+        .arg("-i")
+        .arg(path)
+        .args(["-frames:v", "1", "-an", "-vf"])
+        .arg(format!("scale={w}:{h}"))
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()?;
+    let need = (w * h * 4) as usize;
+    if out.stdout.len() < need {
+        return Err(anyhow!("frame decode failed"));
+    }
+    Ok((w, h, out.stdout[..need].to_vec()))
+}
+
+pub const PEAKS_PER_SEC: f64 = 100.0;
+
+/// Peak amplitude (0..1) per 10 ms of audio, cached on disk.
+pub fn peaks(path: &Path) -> Result<Vec<f32>> {
+    let meta = std::fs::metadata(path)?;
+    let key = format!(
+        "{:x}",
+        hash_str(&format!(
+            "{}|{}|{:?}",
+            path.display(),
+            meta.len(),
+            meta.modified().ok()
+        ))
+    );
+    let cache = cache_dir().join(format!("{key}.peaks"));
+    if let Ok(bytes) = std::fs::read(&cache) {
+        return Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect());
+    }
+    let rate = 8000u32;
+    let mut child = ffmpeg()
+        .arg("-i")
+        .arg(path)
+        .args(["-vn", "-ac", "1", "-ar", &rate.to_string(), "-f", "s16le", "-"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().unwrap();
+    let per = (rate as f64 / PEAKS_PER_SEC) as usize;
+    let mut buf = vec![0u8; per * 2 * 256];
+    let mut out = Vec::new();
+    let mut cur_max = 0i32;
+    let mut count = 0usize;
+    let mut carry: Option<u8> = None;
+    loop {
+        let n = stdout.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let mut i = 0;
+        let mut data: Vec<u8> = Vec::with_capacity(n + 1);
+        if let Some(c) = carry.take() {
+            data.push(c);
+        }
+        data.extend_from_slice(&buf[..n]);
+        while i + 1 < data.len() {
+            let s = i16::from_le_bytes([data[i], data[i + 1]]) as i32;
+            cur_max = cur_max.max(s.abs());
+            count += 1;
+            if count == per {
+                out.push((cur_max as f32 / 32768.0).min(1.0));
+                cur_max = 0;
+                count = 0;
+            }
+            i += 2;
+        }
+        if i < data.len() {
+            carry = Some(data[i]);
+        }
+    }
+    let _ = child.wait();
+    if count > 0 {
+        out.push((cur_max as f32 / 32768.0).min(1.0));
+    }
+    let bytes: Vec<u8> = out.iter().map(|v| (v.sqrt() * 255.0) as u8).collect();
+    let _ = std::fs::write(&cache, &bytes);
+    Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect())
+}
+
+pub fn hash_str(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Cursor samples recorded on X11: (seconds, x, y) in screen pixels.
+pub fn load_cursor_log(path: &Path) -> Vec<(f32, f32, f32)> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<(f32, f32, f32)>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn cursor_at(log: &[(f32, f32, f32)], t: f32) -> Option<(f32, f32)> {
+    if log.is_empty() {
+        return None;
+    }
+    let i = log.partition_point(|s| s.0 <= t);
+    if i == 0 {
+        return Some((log[0].1, log[0].2));
+    }
+    if i >= log.len() {
+        let l = log[log.len() - 1];
+        return Some((l.1, l.2));
+    }
+    let (a, b) = (log[i - 1], log[i]);
+    let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+    Some((a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k))
+}

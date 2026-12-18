@@ -1,0 +1,28 @@
+[package]
+name = "camtux"
+version = "0.1.0"
+license = "MIT"
+description = "Screen recorder and video/audio editor for Linux"
+edition = "2024"
+
+[dependencies]
+ab_glyph = "0.2.33"
+anyhow = "1.0.105"
+ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "async-io"] }
+dirs = "7.0.0"
+eframe = "0.38.1"
+epaint_default_fonts = "0.38.1"
+libc = "0.2.191"
+pollster = "1.0.3"
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tiny-skia = "0.12.0"
+x11rb = "0.14.0"
+
+# keep debug builds usable: optimise dependencies (decoding, egui, tiny-skia)
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"

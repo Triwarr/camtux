@@ -1,0 +1,1342 @@
+//! Main application: state, menus, toolbar, dialogs and the frame loop.
+
+use crate::export::{self, AudioPreview, ExportJob, ExportKind};
+use crate::media;
+use crate::model::*;
+use crate::preview::PreviewWorker;
+use crate::record::{self, RecordSettings, RecordedFiles, Recording};
+use crate::render::TextEngine;
+use eframe::egui::{self, Color32, RichText};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub const ACCENT: Color32 = Color32::from_rgb(56, 189, 164);
+pub const REC_RED: Color32 = Color32::from_rgb(230, 64, 64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LeftTab {
+    Media,
+    Annotations,
+    Transitions,
+    Effects,
+    Audio,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Role {
+    Normal,
+    Webcam,
+}
+
+#[derive(Clone, Copy)]
+pub struct Placement {
+    pub track_id: Id,
+    pub start: f64,
+    pub role: Role,
+}
+
+pub struct ImportResult {
+    pub media: Result<MediaItem, String>,
+    pub path: PathBuf,
+    pub thumb: Option<(u32, u32, Vec<u8>)>,
+    pub peaks: Option<Vec<f32>>,
+    pub place: Option<Placement>,
+}
+
+pub enum RecState {
+    Idle,
+    Countdown(Instant),
+    Starting,
+    Recording(Recording),
+    Stopping,
+}
+
+pub struct ExportDialog {
+    pub kind: usize, // 0 mp4, 1 mp3, 2 wav
+    pub crf: u32,
+    pub kbps: u32,
+    pub only_range: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pending {
+    New,
+    Open,
+    Quit,
+}
+
+pub struct App {
+    pub project: Project,
+    pub history: History,
+    pub saved: Project,
+    pub path: Option<PathBuf>,
+    edit_base: Option<Project>,
+    frame_base: Project,
+
+    pub selected: Option<Id>,
+    pub selected_zoom: Option<Id>,
+    pub playhead: f64,
+    pub playing: Option<(Instant, f64)>,
+    pub range: Option<(f64, f64)>,
+
+    pub preview: PreviewWorker,
+    pub preview_tex: Option<egui::TextureHandle>,
+    preview_serial: u64,
+    last_sent: Option<(Project, f64, u32, bool)>,
+    pub preview_width: u32,
+    audio: AudioPreview,
+
+    pub thumbs: HashMap<Id, egui::TextureHandle>,
+    pub peaks: HashMap<Id, Arc<Vec<f32>>>,
+    import_tx: Sender<ImportResult>,
+    import_rx: Receiver<ImportResult>,
+    pub importing: usize,
+
+    pub left_tab: LeftTab,
+    pub pps: f32,
+    pub scroll_x: f32,
+    pub tl: crate::timeline::TimelineState,
+    pub canvas: crate::canvas::CanvasState,
+    pub text: TextEngine,
+    pub trans_kind: TransitionKind,
+    pub trans_dur: f32,
+
+    pub rec_settings: RecordSettings,
+    pub rec_dialog: bool,
+    pub rec_state: RecState,
+    rec_rx: Option<Receiver<Result<Recording, String>>>,
+    stop_rx: Option<Receiver<RecordedFiles>>,
+    pub mics: Vec<(String, String)>,
+    pub webcams: Vec<(String, String)>,
+
+    pub export_dialog: Option<ExportDialog>,
+    pub export_job: Option<ExportJob>,
+    pub project_dialog: bool,
+    pub error: Option<String>,
+    pub status: String,
+    pending: Option<Pending>,
+    allow_close: bool,
+    ipc_rx: Receiver<String>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
+        style(&cc.egui_ctx);
+        let ctx = cc.egui_ctx.clone();
+        let preview = PreviewWorker::new(move || ctx.request_repaint());
+        let ctx2 = cc.egui_ctx.clone();
+        let ipc_rx = record::ipc_listen(move || ctx2.request_repaint());
+        let (import_tx, import_rx) = channel();
+        let project = Project::default();
+        let mut app = Self {
+            saved: project.clone(),
+            frame_base: project.clone(),
+            project,
+            history: History::default(),
+            path: None,
+            edit_base: None,
+            selected: None,
+            selected_zoom: None,
+            playhead: 0.0,
+            playing: None,
+            range: None,
+            preview,
+            preview_tex: None,
+            preview_serial: 0,
+            last_sent: None,
+            preview_width: 960,
+            audio: AudioPreview::default(),
+            thumbs: HashMap::new(),
+            peaks: HashMap::new(),
+            import_tx,
+            import_rx,
+            importing: 0,
+            left_tab: LeftTab::Media,
+            pps: 60.0,
+            scroll_x: 0.0,
+            tl: Default::default(),
+            canvas: Default::default(),
+            text: TextEngine::default(),
+            trans_kind: TransitionKind::Fade,
+            trans_dur: 0.6,
+            rec_settings: RecordSettings::default(),
+            rec_dialog: false,
+            rec_state: RecState::Idle,
+            rec_rx: None,
+            stop_rx: None,
+            mics: vec![],
+            webcams: vec![],
+            export_dialog: None,
+            export_job: None,
+            project_dialog: false,
+            error: None,
+            status: String::new(),
+            pending: None,
+            allow_close: false,
+            ipc_rx,
+        };
+        if !media::tool_available("ffmpeg") || !media::tool_available("ffprobe") {
+            app.error = Some("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\nOn CachyOS/Arch: sudo pacman -S ffmpeg".into());
+        }
+        if let Some(p) = open {
+            if media::MEDIA_EXTS.iter().any(|e| p.extension().map(|x| x.eq_ignore_ascii_case(e)).unwrap_or(false)) {
+                app.import_paths(vec![p], true);
+            } else {
+                app.open_path(&p);
+            }
+        }
+        app
+    }
+
+    // ------------------------------------------------------------ project io
+
+    pub fn dirty(&self) -> bool {
+        self.project != self.saved
+    }
+
+    fn reset_with(&mut self, p: Project, path: Option<PathBuf>) {
+        self.stop_playback();
+        self.project = p;
+        self.saved = self.project.clone();
+        self.frame_base = self.project.clone();
+        self.edit_base = None;
+        self.history.clear();
+        self.path = path;
+        self.selected = None;
+        self.selected_zoom = None;
+        self.playhead = 0.0;
+        self.range = None;
+        self.thumbs.clear();
+        self.peaks.clear();
+        self.last_sent = None;
+        // regenerate thumbnails and waveforms
+        for m in self.project.media.clone() {
+            self.spawn_assets(m);
+        }
+    }
+
+    fn spawn_assets(&mut self, m: MediaItem) {
+        let tx = self.import_tx.clone();
+        self.importing += 1;
+        std::thread::spawn(move || {
+            let thumb = if m.has_video() {
+                media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
+            } else {
+                None
+            };
+            let peaks = if m.has_audio { media::peaks(&m.path).ok() } else { None };
+            let path = m.path.clone();
+            let _ = tx.send(ImportResult { media: Ok(m), path, thumb, peaks, place: None });
+        });
+    }
+
+    pub fn open_path(&mut self, p: &Path) {
+        match Project::load(p) {
+            Ok(proj) => {
+                let missing: Vec<String> = proj
+                    .media
+                    .iter()
+                    .filter(|m| !m.path.exists())
+                    .map(|m| m.path.display().to_string())
+                    .collect();
+                self.reset_with(proj, Some(p.to_path_buf()));
+                if !missing.is_empty() {
+                    self.error = Some(format!("Some media files are missing:\n{}", missing.join("\n")));
+                }
+                self.status = format!("Opened {}", p.display());
+            }
+            Err(e) => self.error = Some(format!("Could not open project: {e}")),
+        }
+    }
+
+    pub fn save(&mut self, save_as: bool) -> bool {
+        let path = match (&self.path, save_as) {
+            (Some(p), false) => Some(p.clone()),
+            _ => rfd::FileDialog::new()
+                .add_filter("CamTux project", &[PROJECT_EXT])
+                .set_file_name(format!("untitled.{PROJECT_EXT}"))
+                .save_file()
+                .map(|p| if p.extension().is_none() { p.with_extension(PROJECT_EXT) } else { p }),
+        };
+        let Some(path) = path else { return false };
+        match self.project.save(&path) {
+            Ok(()) => {
+                self.saved = self.project.clone();
+                self.path = Some(path.clone());
+                self.status = format!("Saved {}", path.display());
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("Could not save: {e}"));
+                false
+            }
+        }
+    }
+
+    fn request(&mut self, what: Pending, ctx: &egui::Context) {
+        if self.dirty() {
+            self.pending = Some(what);
+        } else {
+            self.do_pending(what, ctx);
+        }
+    }
+
+    fn do_pending(&mut self, what: Pending, ctx: &egui::Context) {
+        match what {
+            Pending::New => self.reset_with(Project::default(), None),
+            Pending::Open => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("CamTux project", &[PROJECT_EXT]).pick_file() {
+                    self.open_path(&p);
+                }
+            }
+            Pending::Quit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ import
+
+    pub fn import_dialog(&mut self) {
+        if let Some(files) = rfd::FileDialog::new()
+            .add_filter("Media", media::MEDIA_EXTS)
+            .add_filter("All files", &["*"])
+            .pick_files()
+        {
+            self.import_paths(files, false);
+        }
+    }
+
+    pub fn import_paths(&mut self, paths: Vec<PathBuf>, add_to_timeline: bool) {
+        for path in paths {
+            let place = if add_to_timeline {
+                let end = self.project.duration();
+                let ti = self.free_track_from(0, end, 0.1);
+                let tid = self.project.tracks[ti].id;
+                Some(Placement { track_id: tid, start: self.project.duration(), role: Role::Normal })
+            } else {
+                None
+            };
+            self.import_one(path, place);
+        }
+    }
+
+    fn import_one(&mut self, path: PathBuf, place: Option<Placement>) {
+        let id = self.project.new_id();
+        let tx = self.import_tx.clone();
+        self.importing += 1;
+        std::thread::spawn(move || {
+            let m = media::probe(&path, id).map_err(|e| e.to_string());
+            let (thumb, peaks) = match &m {
+                Ok(m) => (
+                    if m.has_video() {
+                        media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
+                    } else {
+                        None
+                    },
+                    if m.has_audio { media::peaks(&m.path).ok() } else { None },
+                ),
+                Err(_) => (None, None),
+            };
+            let _ = tx.send(ImportResult { media: m, path, thumb, peaks, place });
+        });
+    }
+
+    fn poll_imports(&mut self, ctx: &egui::Context) {
+        while let Ok(r) = self.import_rx.try_recv() {
+            self.importing = self.importing.saturating_sub(1);
+            match r.media {
+                Ok(m) => {
+                    if let Some((w, h, rgba)) = r.thumb {
+                        let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                        self.thumbs.insert(m.id, ctx.load_texture(format!("thumb{}", m.id), img, Default::default()));
+                    }
+                    if let Some(pk) = r.peaks {
+                        self.peaks.insert(m.id, Arc::new(pk));
+                    }
+                    if self.project.media(m.id).is_none() {
+                        self.project.media.push(m.clone());
+                        self.status = format!("Imported {}", m.name());
+                    }
+                    if let Some(pl) = r.place {
+                        self.add_media_clip(m.id, pl);
+                    }
+                }
+                Err(e) => self.error = Some(format!("Could not import {}:\n{e}", r.path.display())),
+            }
+        }
+    }
+
+    pub fn add_media_clip(&mut self, media_id: Id, pl: Placement) {
+        let Some(m) = self.project.media(media_id).cloned() else { return };
+        // like Camtasia: the first video in an empty project sets the canvas size
+        let empty = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        if empty && m.kind == MediaKind::Video && m.width >= 16 && m.height >= 16 && pl.role == Role::Normal {
+            self.project.width = m.width & !1;
+            self.project.height = m.height & !1;
+        }
+        let mut c = self.project.make_clip(ClipContent::Media { media_id }, pl.start, m.duration);
+        if pl.role == Role::Webcam {
+            let s = (self.project.width as f32 * 0.25) / m.width.max(1) as f32;
+            c.xform.scale = s;
+            c.xform.cx = self.project.width as f32 - m.width as f32 * s / 2.0 - 40.0;
+            c.xform.cy = self.project.height as f32 - m.height as f32 * s / 2.0 - 40.0;
+        }
+        let ti = self.project.tracks.iter().position(|t| t.id == pl.track_id).unwrap_or(0);
+        let id = c.id;
+        self.project.place_clip(c, ti);
+        self.selected = Some(id);
+    }
+
+    /// First unlocked track index >= `from` with room for [start, start+dur).
+    pub fn free_track_from(&mut self, from: usize, start: f64, dur: f64) -> usize {
+        let mut i = from;
+        loop {
+            if i >= self.project.tracks.len() {
+                self.project.add_track();
+            }
+            let t = &self.project.tracks[i];
+            if !t.locked && t.fits(start, dur, None) {
+                return i;
+            }
+            i += 1;
+        }
+    }
+
+    pub fn add_annotation(&mut self, content: ClipContent) {
+        let start = self.playhead;
+        let ti = self.free_track_from(0, start, 5.0);
+        // annotations go above existing content
+        let top = self.project.tracks.iter().rposition(|t| !t.clips.is_empty()).map(|i| i + 1).unwrap_or(0);
+        let ti = if ti < top { self.free_track_from(top, start, 5.0) } else { ti };
+        let c = self.project.make_clip(content, start, 5.0);
+        let id = c.id;
+        self.project.place_clip(c, ti);
+        self.selected = Some(id);
+    }
+
+    // ------------------------------------------------------------ editing
+
+    pub fn split_at_playhead(&mut self) {
+        let t = self.playhead;
+        if let Some(id) = self.selected {
+            self.project.split_clip(id, t);
+        } else {
+            let ids: Vec<Id> = self
+                .project
+                .tracks
+                .iter()
+                .filter(|tr| !tr.locked)
+                .flat_map(|tr| tr.clips.iter())
+                .filter(|c| c.active_at(t))
+                .map(|c| c.id)
+                .collect();
+            for id in ids {
+                self.project.split_clip(id, t);
+            }
+        }
+    }
+
+    pub fn delete_selection(&mut self) {
+        if let Some((a, b)) = self.range {
+            self.project.cut_range(a, b, false);
+            self.range = None;
+        } else if let Some(id) = self.selected.take() {
+            self.project.remove_clip(id);
+        }
+    }
+
+    pub fn ripple_cut_range(&mut self) {
+        if let Some((a, b)) = self.range.take() {
+            self.project.cut_range(a, b, true);
+            self.playhead = a;
+        }
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some((ti, ci)) = self.project.find_clip(id) else { return };
+        let mut c = self.project.tracks[ti].clips[ci].clone();
+        c.id = self.project.new_id();
+        c.start = c.end();
+        let nid = c.id;
+        let ti = self.free_track_from(ti, c.start, c.duration);
+        self.project.place_clip(c, ti);
+        self.selected = Some(nid);
+    }
+
+    pub fn separate_audio(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some(c) = self.project.clip(id).cloned() else { return };
+        let Some(m) = c.media_id().and_then(|mid| self.project.media(mid)) else { return };
+        if !(m.has_audio && m.kind == MediaKind::Video) || c.mute_audio {
+            return;
+        }
+        let mut a = c.clone();
+        a.id = self.project.new_id();
+        a.hide_video = true;
+        a.trans_in = None;
+        a.trans_out = None;
+        let (ti, _) = self.project.find_clip(id).unwrap();
+        let target = self.free_track_from(ti + 1, a.start, a.duration);
+        self.project.place_clip(a, target);
+        if let Some(v) = self.project.clip_mut(id) {
+            v.mute_audio = true;
+        }
+    }
+
+    pub fn remove_media(&mut self, id: Id) {
+        for t in &mut self.project.tracks {
+            t.clips.retain(|c| c.media_id() != Some(id));
+        }
+        self.project.media.retain(|m| m.id != id);
+        self.thumbs.remove(&id);
+        self.peaks.remove(&id);
+        if self.selected.and_then(|s| self.project.clip(s)).is_none() {
+            self.selected = None;
+        }
+    }
+
+    pub fn undo(&mut self) {
+        self.edit_base = None;
+        if self.history.undo(&mut self.project) {
+            self.frame_base = self.project.clone();
+        }
+    }
+    pub fn redo(&mut self) {
+        self.edit_base = None;
+        if self.history.redo(&mut self.project) {
+            self.frame_base = self.project.clone();
+        }
+    }
+
+    // ------------------------------------------------------------ playback
+
+    pub fn toggle_play(&mut self) {
+        if self.playing.is_some() {
+            self.stop_playback();
+        } else {
+            let end = self.project.duration();
+            if end <= 0.0 {
+                return;
+            }
+            if self.playhead >= end - 0.01 {
+                self.playhead = 0.0;
+            }
+            self.start_playback();
+        }
+    }
+
+    fn start_playback(&mut self) {
+        let clock = Instant::now();
+        self.audio.start(&self.project, self.playhead);
+        self.preview.play(Arc::new(self.project.clone()), self.playhead, clock, self.preview_width);
+        self.playing = Some((clock, self.playhead));
+    }
+
+    pub fn stop_playback(&mut self) {
+        if self.playing.take().is_some() {
+            self.audio.stop();
+            self.preview.stop();
+            self.last_sent = None;
+        }
+    }
+
+    pub fn seek(&mut self, t: f64) {
+        let t = t.max(0.0);
+        let was = self.playing.is_some();
+        self.stop_playback();
+        self.playhead = t;
+        if was {
+            self.start_playback();
+        }
+    }
+
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        if let Some((clock, t0)) = self.playing {
+            self.playhead = t0 + clock.elapsed().as_secs_f64();
+            if self.playhead >= self.project.duration() {
+                self.playhead = self.project.duration();
+                self.stop_playback();
+            }
+            ctx.request_repaint();
+        }
+        if self.playing.is_none() {
+            let editing_zoom = self.selected_zoom.is_some() && self.left_tab == LeftTab::Effects;
+            let key = (self.project.clone(), self.playhead, self.preview_width, editing_zoom);
+            if self.last_sent.as_ref() != Some(&key) {
+                let mut p = self.project.clone();
+                if editing_zoom {
+                    p.zooms.clear();
+                }
+                self.preview.still(Arc::new(p), self.playhead, self.preview_width);
+                self.last_sent = Some(key);
+            }
+        } else if self.project != self.frame_base {
+            // edits during playback: restart from the current position
+            let t = self.playhead;
+            self.seek(t);
+        }
+        if let Some(f) = self.preview.latest.lock().unwrap().as_ref() {
+            if f.serial != self.preview_serial {
+                self.preview_serial = f.serial;
+                let img = egui::ColorImage::from_rgba_premultiplied([f.w as usize, f.h as usize], &f.rgba);
+                match &mut self.preview_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => self.preview_tex = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ recording
+
+    pub fn open_record_dialog(&mut self) {
+        self.mics = record::list_mics();
+        self.webcams = record::list_webcams();
+        self.rec_dialog = true;
+    }
+
+    pub fn begin_recording(&mut self) {
+        self.rec_dialog = false;
+        self.stop_playback();
+        self.rec_state = if self.rec_settings.countdown > 0 {
+            RecState::Countdown(Instant::now() + std::time::Duration::from_secs(self.rec_settings.countdown as u64))
+        } else {
+            self.launch_recorder();
+            RecState::Starting
+        };
+    }
+
+    fn launch_recorder(&mut self) {
+        let (tx, rx) = channel();
+        let s = self.rec_settings.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(record::start(&s).map_err(|e| format!("{e:#}")));
+        });
+        self.rec_rx = Some(rx);
+    }
+
+    pub fn stop_recording(&mut self) {
+        if let RecState::Recording(_) = &self.rec_state {
+            let RecState::Recording(r) = std::mem::replace(&mut self.rec_state, RecState::Stopping) else { unreachable!() };
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(r.stop());
+            });
+            self.stop_rx = Some(rx);
+        } else if let RecState::Countdown(_) = self.rec_state {
+            self.rec_state = RecState::Idle;
+        }
+    }
+
+    pub fn toggle_recording(&mut self) {
+        match self.rec_state {
+            RecState::Idle => self.begin_recording(),
+            RecState::Countdown(_) | RecState::Recording(_) => self.stop_recording(),
+            _ => {}
+        }
+    }
+
+    fn poll_recording(&mut self, ctx: &egui::Context) {
+        while let Ok(cmd) = self.ipc_rx.try_recv() {
+            match cmd.as_str() {
+                "toggle" => self.toggle_recording(),
+                "stop" => self.stop_recording(),
+                "start" => {
+                    if matches!(self.rec_state, RecState::Idle) {
+                        self.begin_recording()
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let RecState::Countdown(until) = self.rec_state {
+            if Instant::now() >= until {
+                self.launch_recorder();
+                self.rec_state = RecState::Starting;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if let Some(rx) = &self.rec_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.rec_rx = None;
+                match r {
+                    Ok(rec) => {
+                        if !rec.warnings.is_empty() {
+                            self.status = rec.warnings.join(" ");
+                        }
+                        self.rec_state = RecState::Recording(rec);
+                        if self.rec_settings.minimize {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                    }
+                    Err(e) => {
+                        self.rec_state = RecState::Idle;
+                        self.error = Some(format!("Recording could not start:\n{e}"));
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.stop_rx {
+            if let Ok(files) = rx.try_recv() {
+                self.stop_rx = None;
+                self.rec_state = RecState::Idle;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.import_recording(files);
+            }
+        }
+        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting | RecState::Stopping) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn import_recording(&mut self, f: RecordedFiles) {
+        let start = self.project.duration();
+        let place = |app: &mut App, path: Option<PathBuf>, name: &str, role: Role| {
+            if let Some(p) = path {
+                let ti = app.project.add_track();
+                app.project.tracks[ti].name = name.to_string();
+                let tid = app.project.tracks[ti].id;
+                app.import_one(p, Some(Placement { track_id: tid, start, role }));
+            }
+        };
+        let any = f.screen.is_some() || f.mic.is_some() || f.system.is_some() || f.webcam.is_some();
+        // remove empty default tracks so the recording starts at the bottom
+        if self.project.tracks.iter().all(|t| t.clips.is_empty()) {
+            self.project.tracks.clear();
+        }
+        place(self, f.screen, "Screen", Role::Normal);
+        place(self, f.webcam, "Camera", Role::Webcam);
+        place(self, f.mic, "Microphone", Role::Normal);
+        place(self, f.system, "System audio", Role::Normal);
+        if self.project.tracks.is_empty() {
+            self.project.add_track();
+        }
+        if any {
+            self.status = format!("Recording saved in {}", f.dir.display());
+        } else {
+            self.error = Some(format!("The recording produced no usable files ({}).", f.dir.display()));
+        }
+    }
+
+    // ------------------------------------------------------------ export
+
+    pub fn start_export(&mut self) {
+        let Some(d) = &self.export_dialog else { return };
+        let (kind, ext, label) = match d.kind {
+            0 => (ExportKind::Mp4 { crf: d.crf }, "mp4", "MP4 video"),
+            1 => (ExportKind::Mp3 { kbps: d.kbps }, "mp3", "MP3 audio"),
+            _ => (ExportKind::Wav, "wav", "WAV audio"),
+        };
+        let range = if d.only_range { self.range } else { None };
+        let base = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "export".into());
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter(label, &[ext])
+            .set_file_name(format!("{base}.{ext}"))
+            .save_file()
+        else {
+            return;
+        };
+        let out = if out.extension().is_none() { out.with_extension(ext) } else { out };
+        self.export_dialog = None;
+        self.stop_playback();
+        self.export_job = Some(export::start_export(self.project.clone(), out, kind, range));
+    }
+
+    // ------------------------------------------------------------ shortcuts
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let mut actions: Vec<&str> = vec![];
+        ctx.input_mut(|i| {
+            // egui reports Ctrl+X as a clipboard Cut event, not a key press
+            if i.events.iter().any(|e| matches!(e, egui::Event::Cut)) {
+                actions.push("ripple");
+            }
+            let ctrl = Modifiers::COMMAND;
+            let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+            let mut sc = |m: Modifiers, k: Key, name: &'static str| {
+                if i.consume_key(m, k) {
+                    actions.push(name);
+                }
+            };
+            sc(cs, Key::Z, "redo");
+            sc(ctrl, Key::Z, "undo");
+            sc(ctrl, Key::Y, "redo");
+            sc(cs, Key::S, "saveas");
+            sc(ctrl, Key::S, "save");
+            sc(ctrl, Key::O, "open");
+            sc(ctrl, Key::N, "new");
+            sc(ctrl, Key::I, "import");
+            sc(ctrl, Key::E, "export");
+            sc(ctrl, Key::R, "record");
+            sc(ctrl, Key::D, "dup");
+            sc(ctrl, Key::X, "ripple");
+            sc(Modifiers::NONE, Key::Space, "play");
+            sc(Modifiers::NONE, Key::S, "split");
+            sc(Modifiers::NONE, Key::Delete, "delete");
+            sc(Modifiers::NONE, Key::Backspace, "delete");
+            sc(Modifiers::NONE, Key::Home, "home");
+            sc(Modifiers::NONE, Key::End, "end");
+            sc(Modifiers::NONE, Key::ArrowLeft, "left");
+            sc(Modifiers::NONE, Key::ArrowRight, "right");
+            sc(Modifiers::NONE, Key::Escape, "esc");
+        });
+        for a in actions {
+            let frame = 1.0 / self.project.fps as f64;
+            match a {
+                "undo" => self.undo(),
+                "redo" => self.redo(),
+                "save" => {
+                    self.save(false);
+                }
+                "saveas" => {
+                    self.save(true);
+                }
+                "open" => self.request(Pending::Open, ctx),
+                "new" => self.request(Pending::New, ctx),
+                "import" => self.import_dialog(),
+                "export" => self.open_export_dialog(),
+                "record" => self.toggle_recording(),
+                "dup" => self.duplicate_selected(),
+                "ripple" => self.ripple_cut_range(),
+                "play" => self.toggle_play(),
+                "split" => self.split_at_playhead(),
+                "delete" => self.delete_selection(),
+                "home" => self.seek(0.0),
+                "end" => self.seek(self.project.duration()),
+                "left" => self.seek(self.playhead - frame),
+                "right" => self.seek(self.playhead + frame),
+                "esc" => {
+                    self.selected = None;
+                    self.range = None;
+                    self.selected_zoom = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn open_export_dialog(&mut self) {
+        let audio_only = self.project.tracks.iter().flat_map(|t| &t.clips).all(|c| {
+            c.media_id().and_then(|m| self.project.media(m)).map(|m| m.kind == MediaKind::Audio).unwrap_or(false)
+        }) && self.project.duration() > 0.0;
+        self.export_dialog = Some(ExportDialog { kind: if audio_only { 1 } else { 0 }, crf: 20, kbps: 192, only_range: false });
+    }
+
+    // ------------------------------------------------------------ chrome
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("New project        Ctrl+N").clicked() {
+                    self.request(Pending::New, &ctx);
+                }
+                if ui.button("Open project…      Ctrl+O").clicked() {
+                    self.request(Pending::Open, &ctx);
+                }
+                if ui.button("Save               Ctrl+S").clicked() {
+                    self.save(false);
+                }
+                if ui.button("Save as…     Ctrl+Shift+S").clicked() {
+                    self.save(true);
+                }
+                ui.separator();
+                if ui.button("Import media…      Ctrl+I").clicked() {
+                    self.import_dialog();
+                }
+                if ui.button("Project settings…").clicked() {
+                    self.project_dialog = true;
+                }
+                ui.separator();
+                if ui.button("Export…            Ctrl+E").clicked() {
+                    self.open_export_dialog();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    self.request(Pending::Quit, &ctx);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui.button("Undo               Ctrl+Z").clicked() {
+                    self.undo();
+                }
+                if ui.button("Redo               Ctrl+Y").clicked() {
+                    self.redo();
+                }
+                ui.separator();
+                if ui.button("Split at playhead  S").clicked() {
+                    self.split_at_playhead();
+                }
+                if ui.button("Delete             Del").clicked() {
+                    self.delete_selection();
+                }
+                if ui.add_enabled(self.range.is_some(), egui::Button::new("Ripple-cut selection  Ctrl+X")).clicked() {
+                    self.ripple_cut_range();
+                }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate          Ctrl+D")).clicked() {
+                    self.duplicate_selected();
+                }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Separate video and audio")).clicked() {
+                    self.separate_audio();
+                }
+                ui.separator();
+                if ui.button("Add track").clicked() {
+                    self.project.add_track();
+                }
+            });
+            ui.menu_button("Record", |ui| {
+                if ui.button("New recording…     Ctrl+R").clicked() {
+                    self.open_record_dialog();
+                }
+                ui.label(RichText::new("Tip: bind a desktop shortcut to\n`camtux --toggle-record` to start/stop\nfrom anywhere.").small().weak());
+            });
+            ui.menu_button("Help", |ui| {
+                ui.label("CamTux — screen recorder & video editor");
+                ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).weak());
+                ui.separator();
+                ui.label("Space play/pause · S split · Del delete\nShift-drag the ruler to select a range\nCtrl+X ripple-cut the range · Ctrl+wheel zoom");
+            });
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+            match &self.rec_state {
+                RecState::Idle => {
+                    if ui.add(egui::Button::new(RichText::new("●  Record").color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
+                        self.open_record_dialog();
+                    }
+                }
+                RecState::Countdown(_) | RecState::Starting => {
+                    if ui.add(egui::Button::new(RichText::new("Starting…  (cancel)").color(Color32::WHITE)).fill(REC_RED)).clicked() {
+                        self.stop_recording();
+                    }
+                }
+                RecState::Recording(r) => {
+                    let secs = r.started.elapsed().as_secs();
+                    let blink = (r.started.elapsed().as_millis() / 500) % 2 == 0;
+                    let txt = format!("{}  Stop  {:02}:{:02}", if blink { "■" } else { "□" }, secs / 60, secs % 60);
+                    if ui.add(egui::Button::new(RichText::new(txt).color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
+                        self.stop_recording();
+                    }
+                }
+                RecState::Stopping => {
+                    ui.add_enabled(false, egui::Button::new("Finishing recording…"));
+                }
+            }
+            ui.separator();
+            if ui.button("⬆ Import").clicked() {
+                self.import_dialog();
+            }
+            if ui.button("⟲").on_hover_text("Undo").clicked() {
+                self.undo();
+            }
+            if ui.button("⟳").on_hover_text("Redo").clicked() {
+                self.redo();
+            }
+            ui.separator();
+            if ui.button("✂ Split").on_hover_text("Split at playhead (S)").clicked() {
+                self.split_at_playhead();
+            }
+            if ui.button("🗑 Delete").clicked() {
+                self.delete_selection();
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(format!("{}×{} · {} fps", self.project.width, self.project.height, self.project.fps)).weak(),
+            )
+            .on_hover_text("Project settings");
+            if ui.small_button("⚙").clicked() {
+                self.project_dialog = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new("Export ⮕").strong().color(Color32::BLACK)).fill(ACCENT)).clicked() {
+                    self.open_export_dialog();
+                }
+                if self.importing > 0 {
+                    ui.spinner();
+                    ui.label(RichText::new(format!("Importing {}…", self.importing)).weak());
+                }
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        // error
+        if let Some(e) = self.error.clone() {
+            egui::Window::new("CamTux").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(e);
+                if ui.button("OK").clicked() {
+                    self.error = None;
+                }
+            });
+        }
+        // unsaved changes
+        if let Some(p) = self.pending {
+            egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label("Save changes to this project first?");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        self.pending = None;
+                        if self.save(false) {
+                            self.do_pending(p, ctx);
+                        }
+                    }
+                    if ui.button("Don't save").clicked() {
+                        self.pending = None;
+                        self.do_pending(p, ctx);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.pending = None;
+                    }
+                });
+            });
+        }
+        // record
+        if self.rec_dialog {
+            let mut open = true;
+            egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                self.record_dialog_ui(ui);
+            });
+            if !open {
+                self.rec_dialog = false;
+            }
+        }
+        if let RecState::Countdown(until) = self.rec_state {
+            let left = until.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u32;
+            egui::Area::new(egui::Id::unique("countdown")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Frame::new().fill(Color32::from_black_alpha(200)).corner_radius(24.0).inner_margin(40.0).show(ui, |ui| {
+                    ui.label(RichText::new(left.max(1).to_string()).size(120.0).color(Color32::WHITE));
+                    ui.label(RichText::new("Recording starts…  (Esc / click Stop to cancel)").color(Color32::WHITE));
+                });
+            });
+        }
+        // export settings
+        if self.export_dialog.is_some() {
+            let mut open = true;
+            let mut go = false;
+            let has_range = self.range.is_some();
+            egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                let d = self.export_dialog.as_mut().unwrap();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut d.kind, 0, "MP4 video");
+                    ui.selectable_value(&mut d.kind, 1, "MP3 audio");
+                    ui.selectable_value(&mut d.kind, 2, "WAV audio");
+                });
+                ui.separator();
+                match d.kind {
+                    0 => {
+                        ui.horizontal(|ui| {
+                            ui.label("Quality");
+                            ui.add(egui::Slider::new(&mut d.crf, 14..=32).text("CRF (lower = better)"));
+                        });
+                        ui.label(RichText::new("H.264 + AAC, plays everywhere.").weak());
+                    }
+                    1 => {
+                        egui::ComboBox::from_id_salt("kbps").selected_text(format!("{} kbps", d.kbps)).show_ui(ui, |ui| {
+                            for k in [96, 128, 160, 192, 256, 320] {
+                                ui.selectable_value(&mut d.kbps, k, format!("{k} kbps"));
+                            }
+                        });
+                    }
+                    _ => {
+                        ui.label(RichText::new("16-bit PCM, 48 kHz stereo").weak());
+                    }
+                }
+                ui.add_enabled(has_range, egui::Checkbox::new(&mut d.only_range, "Only the selected range"));
+                ui.add_space(6.0);
+                if ui.add(egui::Button::new(RichText::new("Choose file and export…").strong())).clicked() {
+                    go = true;
+                }
+            });
+            if go {
+                self.start_export();
+            } else if !open {
+                self.export_dialog = None;
+            }
+        }
+        // export progress
+        if let Some(job) = self.export_job.clone() {
+            let done = job.result.lock().unwrap().clone();
+            egui::Window::new("Exporting").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(job.out.display().to_string());
+                match &done {
+                    None => {
+                        ui.add(egui::ProgressBar::new(job.fraction()).show_percentage().desired_width(360.0));
+                        if ui.button("Cancel").clicked() {
+                            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    Some(Ok(p)) => {
+                        ui.label(RichText::new("Export finished ✔").color(ACCENT));
+                        ui.horizontal(|ui| {
+                            if ui.button("Open folder").clicked() {
+                                if let Some(dir) = p.parent() {
+                                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                                }
+                            }
+                            if ui.button("Play").clicked() {
+                                let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                            }
+                            if ui.button("Close").clicked() {
+                                self.export_job = None;
+                            }
+                        });
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).color(REC_RED));
+                        if ui.button("Close").clicked() {
+                            self.export_job = None;
+                        }
+                    }
+                }
+            });
+            if done.is_none() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        // project settings
+        if self.project_dialog {
+            let mut open = true;
+            egui::Window::new("Project settings").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                let p = &mut self.project;
+                ui.horizontal_wrapped(|ui| {
+                    for (w, h, n) in [(1920, 1080, "1080p"), (1280, 720, "720p"), (2560, 1440, "1440p"), (3840, 2160, "4K"), (1080, 1920, "Vertical"), (1080, 1080, "Square")] {
+                        if ui.selectable_label(p.width == w && p.height == h, n).clicked() {
+                            p.width = w;
+                            p.height = h;
+                        }
+                    }
+                });
+                egui::Grid::new("ps").num_columns(2).show(ui, |ui| {
+                    ui.label("Width");
+                    ui.add(egui::DragValue::new(&mut p.width).range(16..=7680));
+                    ui.end_row();
+                    ui.label("Height");
+                    ui.add(egui::DragValue::new(&mut p.height).range(16..=4320));
+                    ui.end_row();
+                    ui.label("Frame rate");
+                    egui::ComboBox::from_id_salt("fps").selected_text(p.fps.to_string()).show_ui(ui, |ui| {
+                        for f in [24, 25, 30, 50, 60] {
+                            ui.selectable_value(&mut p.fps, f, f.to_string());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Background");
+                    ui.color_edit_button_srgba_unmultiplied(&mut p.background);
+                    ui.end_row();
+                });
+                p.width &= !1;
+                p.height &= !1;
+            });
+            if !open {
+                self.project_dialog = false;
+            }
+        }
+    }
+
+    fn record_dialog_ui(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.rec_settings;
+        let wayland = record::is_wayland();
+        egui::Grid::new("rec").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Screen");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut s.record_screen, "Record screen");
+                ui.label(
+                    RichText::new(if wayland {
+                        "Wayland: your desktop will ask which screen or window to share."
+                    } else {
+                        "X11: records the whole desktop with the cursor."
+                    })
+                    .small()
+                    .weak(),
+                );
+            });
+            ui.end_row();
+            ui.label("Frame rate");
+            egui::ComboBox::from_id_salt("rfps").selected_text(format!("{} fps", s.fps)).show_ui(ui, |ui| {
+                for f in [15, 24, 30, 60] {
+                    ui.selectable_value(&mut s.fps, f, format!("{f} fps"));
+                }
+            });
+            ui.end_row();
+            ui.label("Microphone");
+            let cur = s
+                .mic
+                .as_ref()
+                .and_then(|m| self.mics.iter().find(|x| &x.0 == m).map(|x| x.1.clone()).or(Some(m.clone())))
+                .unwrap_or_else(|| "Off".into());
+            egui::ComboBox::from_id_salt("mic").width(260.0).selected_text(cur).show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.mic, None, "Off");
+                for (n, d) in &self.mics {
+                    ui.selectable_value(&mut s.mic, Some(n.clone()), d);
+                }
+            });
+            ui.end_row();
+            ui.label("System audio");
+            ui.checkbox(&mut s.system_audio, "Record what you hear");
+            ui.end_row();
+            ui.label("Camera");
+            let cur = s
+                .webcam
+                .as_ref()
+                .and_then(|m| self.webcams.iter().find(|x| &x.0 == m).map(|x| x.1.clone()))
+                .unwrap_or_else(|| "Off".into());
+            egui::ComboBox::from_id_salt("cam").width(260.0).selected_text(cur).show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.webcam, None, "Off");
+                for (n, d) in &self.webcams {
+                    ui.selectable_value(&mut s.webcam, Some(n.clone()), d);
+                }
+            });
+            ui.end_row();
+            ui.label("Countdown");
+            ui.add(egui::Slider::new(&mut s.countdown, 0..=10).suffix(" s"));
+            ui.end_row();
+            ui.label("Window");
+            ui.checkbox(&mut s.minimize, "Minimise CamTux while recording");
+            ui.end_row();
+            ui.label("Save to");
+            ui.horizontal(|ui| {
+                ui.label(s.out_root.display().to_string());
+                if ui.small_button("…").clicked() {
+                    if let Some(d) = rfd::FileDialog::new().set_directory(&s.out_root).pick_folder() {
+                        s.out_root = d;
+                    }
+                }
+            });
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new("Stop with the red button, Ctrl+R, or a desktop shortcut running `camtux --toggle-record`.").small().weak());
+        ui.add_space(4.0);
+        if ui.add(egui::Button::new(RichText::new("●  Start recording").color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
+            self.begin_recording();
+        }
+    }
+
+    fn track_undo(&mut self, ctx: &egui::Context) {
+        if self.project != self.frame_base && self.edit_base.is_none() {
+            self.edit_base = Some(self.frame_base.clone());
+        }
+        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
+        if !busy {
+            if let Some(b) = self.edit_base.take() {
+                if b != self.project {
+                    self.history.push(b);
+                }
+            }
+        }
+        self.frame_base = self.project.clone();
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // window close with unsaved changes
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if let RecState::Recording(_) = self.rec_state {
+                self.stop_recording();
+            }
+            if self.dirty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending = Some(Pending::Quit);
+            }
+        }
+        let title = format!(
+            "{}{} — CamTux",
+            if self.dirty() { "● " } else { "" },
+            self.path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into())
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+
+        // dropped files
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| Some(f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty())).collect());
+        if !dropped.is_empty() {
+            let (proj, media): (Vec<_>, Vec<_>) =
+                dropped.into_iter().partition(|p| p.extension().map(|e| e == PROJECT_EXT).unwrap_or(false));
+            if let Some(p) = proj.first() {
+                self.open_path(p);
+            }
+            if !media.is_empty() {
+                self.import_paths(media, false);
+            }
+        }
+
+        self.poll_imports(&ctx);
+        self.poll_recording(&ctx);
+        self.shortcuts(&ctx);
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.toolbar(ui);
+            ui.add_space(4.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&self.status).small().weak());
+            });
+        });
+        egui::Panel::bottom("timeline").resizable(true).default_size(300.0).min_size(160.0).show(ui, |ui| {
+            self.timeline_ui(ui);
+        });
+        egui::Panel::left("tools").resizable(true).default_size(300.0).min_size(220.0).show(ui, |ui| {
+            self.left_panel(ui);
+        });
+        egui::Panel::right("props").resizable(true).default_size(290.0).min_size(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.properties(ui));
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.canvas_ui(ui);
+        });
+
+        self.dialogs(&ctx);
+        self.track_undo(&ctx);
+        self.update_preview(&ctx);
+    }
+}
+
+fn style(ctx: &egui::Context) {
+    ctx.set_visuals(egui::Visuals::dark());
+    ctx.global_style_mut(|s| {
+        let v = &mut s.visuals;
+        v.selection.bg_fill = ACCENT.linear_multiply(0.6);
+        v.selection.stroke.color = ACCENT;
+        v.hyperlink_color = ACCENT;
+        v.panel_fill = Color32::from_rgb(30, 32, 38);
+        v.window_fill = Color32::from_rgb(36, 38, 46);
+        v.extreme_bg_color = Color32::from_rgb(20, 21, 26);
+        v.widgets.noninteractive.bg_fill = Color32::from_rgb(36, 38, 46);
+        v.widgets.inactive.bg_fill = Color32::from_rgb(48, 51, 61);
+        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(48, 51, 61);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 64, 76);
+        v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.5);
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    });
+}
+
+pub fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0);
+    let h = (t / 3600.0) as u64;
+    let m = ((t % 3600.0) / 60.0) as u64;
+    let s = t % 60.0;
+    if h > 0 { format!("{h}:{m:02}:{s:05.2}") } else { format!("{m:02}:{s:05.2}") }
+}

@@ -1,0 +1,492 @@
+//! Screen / audio / webcam recorder.
+//!
+//! * X11: ffmpeg x11grab, plus a cursor-position log for cursor effects.
+//! * Wayland: xdg-desktop-portal ScreenCast -> PipeWire -> gst-launch
+//!   (pipewiresrc) -> raw frames -> ffmpeg encoder.
+//! * Microphone and system audio via PulseAudio/PipeWire-pulse (ffmpeg -f pulse),
+//!   webcam via V4L2. Each source is written to its own file so they land
+//!   on separate timeline tracks.
+
+use anyhow::{Context, Result, anyhow};
+use x11rb::connection::Connection;
+use std::io::Write;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct RecordSettings {
+    pub fps: u32,
+    pub record_screen: bool,
+    pub mic: Option<String>,
+    pub system_audio: bool,
+    pub webcam: Option<String>,
+    pub countdown: u32,
+    pub minimize: bool,
+    pub out_root: PathBuf,
+}
+
+impl Default for RecordSettings {
+    fn default() -> Self {
+        Self {
+            fps: 30,
+            record_screen: true,
+            mic: Some("default".into()),
+            system_audio: true,
+            webcam: None,
+            countdown: 3,
+            minimize: true,
+            out_root: dirs::video_dir()
+                .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+                .join("CamTux"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RecordedFiles {
+    pub dir: PathBuf,
+    pub screen: Option<PathBuf>,
+    pub mic: Option<PathBuf>,
+    pub system: Option<PathBuf>,
+    pub webcam: Option<PathBuf>,
+}
+
+pub fn is_wayland() -> bool {
+    match std::env::var("XDG_SESSION_TYPE").as_deref() {
+        Ok("wayland") => true,
+        Ok("x11") => false,
+        _ => std::env::var("WAYLAND_DISPLAY").map(|v| !v.is_empty()).unwrap_or(false),
+    }
+}
+
+/// (name, description) of capture sources, excluding monitors.
+pub fn list_mics() -> Vec<(String, String)> {
+    let mut v = vec![("default".to_string(), "Default microphone".to_string())];
+    if let Ok(out) = Command::new("pactl").args(["list", "sources"]).output() {
+        let s = String::from_utf8_lossy(&out.stdout);
+        let mut name = String::new();
+        for line in s.lines() {
+            let l = line.trim();
+            if let Some(n) = l.strip_prefix("Name: ") {
+                name = n.to_string();
+            } else if let Some(d) = l.strip_prefix("Description: ") {
+                if !name.ends_with(".monitor") && !name.is_empty() {
+                    v.push((name.clone(), d.to_string()));
+                }
+            }
+        }
+    }
+    v
+}
+
+pub fn default_monitor() -> Option<String> {
+    let out = Command::new("pactl").arg("get-default-sink").output().ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(format!("{s}.monitor")) }
+}
+
+pub fn list_webcams() -> Vec<(String, String)> {
+    let mut v = vec![];
+    if let Ok(rd) = std::fs::read_dir("/sys/class/video4linux") {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            // only capture nodes (index 0) of each device
+            let idx = std::fs::read_to_string(e.path().join("index")).unwrap_or_default();
+            if idx.trim() != "0" && !idx.trim().is_empty() {
+                continue;
+            }
+            let label = std::fs::read_to_string(e.path().join("name")).unwrap_or_else(|_| n.clone());
+            v.push((format!("/dev/{n}"), label.trim().to_string()));
+        }
+    }
+    v.sort();
+    v
+}
+
+enum Stop {
+    /// Write "q" to ffmpeg's stdin.
+    Quit,
+    /// Send SIGINT (gst-launch -e turns it into EOS).
+    Interrupt,
+    /// Wait for it to exit on its own (stage after a SIGINT'd producer).
+    Wait,
+}
+
+struct Proc {
+    name: &'static str,
+    child: Child,
+    stop: Stop,
+}
+
+pub struct Recording {
+    procs: Vec<Proc>,
+    portal_stop: Option<Sender<()>>,
+    _fd: Option<OwnedFd>,
+    cursor: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    pub started: Instant,
+    pub files: RecordedFiles,
+    pub warnings: Vec<String>,
+}
+
+fn ff() -> Command {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
+}
+
+fn audio_cmd(source: &str, out: &Path) -> Command {
+    let mut c = ff();
+    c.args(["-f", "pulse", "-i", source, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"]).arg(out);
+    c
+}
+
+fn x11_screen_size() -> Option<(u32, u32)> {
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let s = &conn.setup().roots[screen];
+    Some((s.width_in_pixels as u32, s.height_in_pixels as u32))
+}
+
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let Ok((conn, screen)) = x11rb::connect(None) else { return };
+        let root = conn.setup().roots[screen].root;
+        let t0 = Instant::now();
+        let mut log: Vec<(f32, f32, f32)> = vec![];
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok(cookie) = conn.query_pointer(root) {
+                if let Ok(r) = cookie.reply() {
+                    let t = t0.elapsed().as_secs_f32();
+                    let p = (t, r.root_x as f32, r.root_y as f32);
+                    if log.last().map(|l| l.1 != p.1 || l.2 != p.2).unwrap_or(true) {
+                        log.push(p);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let _ = std::fs::write(&path, serde_json::to_string(&log).unwrap_or_default());
+    })
+}
+
+fn token_path() -> PathBuf {
+    let d = dirs::config_dir().unwrap_or_default().join("camtux");
+    let _ = std::fs::create_dir_all(&d);
+    d.join("portal-restore-token")
+}
+
+/// Ask the portal for a screencast. Returns (pipewire fd, node id, size) and
+/// a sender that ends the portal session when the recording stops.
+fn open_portal() -> Result<(OwnedFd, u32, Option<(i32, i32)>, Sender<()>)> {
+    let (tx, rx) = channel::<Result<(OwnedFd, u32, Option<(i32, i32)>)>>();
+    let (stop_tx, stop_rx) = channel::<()>();
+    std::thread::spawn(move || {
+        use ashpd::desktop::PersistMode;
+        use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+        pollster::block_on(async move {
+            let res: Result<_> = async {
+                let proxy = Screencast::new().await.context("screen-cast portal unavailable")?;
+                let session = proxy.create_session(Default::default()).await?;
+                let token = std::fs::read_to_string(token_path()).ok();
+                let cursor = proxy.available_cursor_modes().await.unwrap_or(CursorMode::EMBEDDED);
+                let mode = if cursor.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
+                let opts = SelectSourcesOptions::default()
+                    .set_cursor_mode(mode)
+                    .set_sources(SourceType::MONITOR | SourceType::WINDOW)
+                    .set_multiple(false)
+                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                    .set_restore_token(token.as_deref().map(str::trim));
+                proxy.select_sources(&session, opts).await?.response()?;
+                let streams = proxy.start(&session, None, Default::default()).await?.response()?;
+                if let Some(tok) = streams.restore_token() {
+                    let _ = std::fs::write(token_path(), tok);
+                }
+                let stream = streams.streams().first().ok_or_else(|| anyhow!("no stream selected"))?;
+                let node = stream.pipe_wire_node_id();
+                let size = stream.size();
+                let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await?;
+                Ok((fd, node, size, session))
+            }
+            .await;
+            match res {
+                Ok((fd, node, size, session)) => {
+                    let _ = tx.send(Ok((fd, node, size)));
+                    let _ = stop_rx.recv();
+                    let _ = session.close().await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                }
+            }
+        });
+    });
+    let (fd, node, size) = rx.recv().map_err(|_| anyhow!("portal thread died"))??;
+    Ok((fd, node, size, stop_tx))
+}
+
+/// Start everything. Blocks while the Wayland portal dialog is open, so call
+/// from a worker thread.
+pub fn start(settings: &RecordSettings) -> Result<Recording> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dir = settings.out_root.join(format!("recording-{stamp}"));
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let mut files = RecordedFiles { dir: dir.clone(), ..Default::default() };
+    let mut procs: Vec<Proc> = vec![];
+    let mut portal_stop = None;
+    let mut keep_fd = None;
+    let mut cursor = None;
+    let fps = settings.fps.clamp(5, 120);
+
+    if settings.record_screen {
+        let screen = dir.join("screen.mp4");
+        if is_wayland() {
+            if !crate::export::which("gst-launch-1.0") {
+                anyhow::bail!(
+                    "Wayland recording needs GStreamer with the PipeWire plugin.\nOn CachyOS/Arch: sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire"
+                );
+            }
+            let (fd, node, size, stop) = open_portal()?;
+            let (w, h) = size.map(|(w, h)| (w.max(2) as u32, h.max(2) as u32)).unwrap_or((1920, 1080));
+            let (w, h) = (w & !1, h & !1);
+            let raw = fd.as_raw_fd();
+            let mut gst = Command::new("gst-launch-1.0");
+            gst.args(["-q", "-e", "pipewiresrc"])
+                .arg(format!("fd={raw}"))
+                .arg(format!("path={node}"))
+                .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert", "!", "videoscale", "!", "videorate", "!"])
+                .arg(format!("video/x-raw,format=I420,width={w},height={h},framerate={fps}/1"))
+                .args(["!", "fdsink", "fd=1", "sync=false"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            unsafe {
+                gst.pre_exec(move || {
+                    let flags = libc::fcntl(raw, libc::F_GETFD);
+                    if flags >= 0 {
+                        libc::fcntl(raw, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                    }
+                    Ok(())
+                });
+            }
+            let mut gchild = gst.spawn().context("could not start gst-launch-1.0")?;
+            let pipe = gchild.stdout.take().unwrap();
+            let mut enc = ff();
+            enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+                .arg(&screen)
+                .stdin(Stdio::from(pipe));
+            let echild = enc.spawn().context("could not start ffmpeg")?;
+            procs.push(Proc { name: "screen-capture", child: gchild, stop: Stop::Interrupt });
+            procs.push(Proc { name: "screen-encode", child: echild, stop: Stop::Wait });
+            portal_stop = Some(stop);
+            keep_fd = Some(fd);
+        } else {
+            let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+            let (w, h) = x11_screen_size().unwrap_or((1920, 1080));
+            let mut c = ff();
+            c.args(["-f", "x11grab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
+                .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
+                .args(["-i", &format!("{display}+0,0")])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+                .arg(&screen);
+            procs.push(Proc { name: "screen", child: c.spawn().context("could not start ffmpeg")?, stop: Stop::Quit });
+            let stop = Arc::new(AtomicBool::new(false));
+            cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop)));
+        }
+        files.screen = Some(screen);
+    }
+
+    if let Some(src) = &settings.mic {
+        let p = dir.join("microphone.wav");
+        if let Ok(c) = audio_cmd(src, &p).spawn() {
+            procs.push(Proc { name: "mic", child: c, stop: Stop::Quit });
+            files.mic = Some(p);
+        }
+    }
+    if settings.system_audio {
+        if let Some(mon) = default_monitor() {
+            let p = dir.join("system-audio.wav");
+            if let Ok(c) = audio_cmd(&mon, &p).spawn() {
+                procs.push(Proc { name: "system", child: c, stop: Stop::Quit });
+                files.system = Some(p);
+            }
+        }
+    }
+    if let Some(dev) = &settings.webcam {
+        let p = dir.join("webcam.mp4");
+        let mut c = ff();
+        c.args(["-f", "v4l2", "-i", dev])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"])
+            .arg(&p);
+        if let Ok(ch) = c.spawn() {
+            procs.push(Proc { name: "webcam", child: ch, stop: Stop::Quit });
+            files.webcam = Some(p);
+        }
+    }
+    if procs.is_empty() {
+        anyhow::bail!("Nothing to record: enable the screen, a microphone, system audio or a webcam");
+    }
+
+    // early failure check (bad device, missing pulse support, …): optional
+    // sources are dropped with a warning, a failing screen capture aborts.
+    std::thread::sleep(Duration::from_millis(600));
+    let mut warnings = vec![];
+    let mut fatal = None;
+    procs.retain_mut(|p| match p.child.try_wait() {
+        Ok(Some(st)) => {
+            match p.name {
+                "mic" => {
+                    files.mic = None;
+                    warnings.push("Microphone could not be opened; recording without it.".to_string());
+                }
+                "system" => {
+                    files.system = None;
+                    warnings.push("System audio could not be captured; recording without it.".to_string());
+                }
+                "webcam" => {
+                    files.webcam = None;
+                    warnings.push("Camera could not be opened; recording without it.".to_string());
+                }
+                name => fatal = Some(format!("The {name} recorder stopped immediately ({st}).")),
+            }
+            false
+        }
+        _ => true,
+    });
+    let mut rec = Recording { procs, portal_stop, _fd: keep_fd, cursor, started: Instant::now(), files, warnings };
+    if let Some(f) = fatal {
+        let _ = rec.stop_inner();
+        anyhow::bail!("{f} Check that ffmpeg is installed with x11grab/libx264 support.");
+    }
+    if rec.procs.is_empty() {
+        let _ = rec.stop_inner();
+        anyhow::bail!("None of the selected sources could be opened.\n{}", rec.warnings.join("\n"));
+    }
+    Ok(rec)
+}
+
+impl Recording {
+    fn stop_inner(&mut self) -> RecordedFiles {
+        for p in &mut self.procs {
+            match p.stop {
+                Stop::Quit => {
+                    if let Some(stdin) = p.child.stdin.as_mut() {
+                        let _ = stdin.write_all(b"q");
+                        let _ = stdin.flush();
+                    }
+                }
+                Stop::Interrupt => unsafe {
+                    libc::kill(p.child.id() as i32, libc::SIGINT);
+                },
+                Stop::Wait => {}
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        for p in &mut self.procs {
+            loop {
+                match p.child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                    _ => {
+                        let _ = p.child.kill();
+                        let _ = p.child.wait();
+                        break;
+                    }
+                }
+            }
+        }
+        self.procs.clear();
+        if let Some((stop, h)) = self.cursor.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = h.join();
+        }
+        if let Some(s) = self.portal_stop.take() {
+            let _ = s.send(());
+        }
+        // fragmented writes need a moment to flush
+        let mut f = self.files.clone();
+        let ok = |p: &Option<PathBuf>| p.clone().filter(|p| std::fs::metadata(p).map(|m| m.len() > 1024).unwrap_or(false));
+        f.screen = ok(&f.screen);
+        f.mic = ok(&f.mic);
+        f.system = ok(&f.system);
+        f.webcam = ok(&f.webcam);
+        f
+    }
+
+    pub fn stop(mut self) -> RecordedFiles {
+        self.stop_inner()
+    }
+}
+
+// ------------------------------------------------------------ global toggle
+
+fn socket_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("camtux.sock")
+}
+
+/// Send a command to a running CamTux (`camtux --toggle-record`).
+pub fn ipc_send(cmd: &str) -> bool {
+    match std::os::unix::net::UnixStream::connect(socket_path()) {
+        Ok(mut s) => s.write_all(cmd.as_bytes()).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Listen for commands; each received line is forwarded on the channel.
+pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = channel();
+    let path = socket_path();
+    let _ = std::fs::remove_file(&path);
+    if let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut s = String::new();
+                let _ = std::io::Read::read_to_string(&mut { stream }, &mut s);
+                if tx.send(s.trim().to_string()).is_err() {
+                    break;
+                }
+                on_msg();
+            }
+        });
+    }
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    /// Needs an X server in $DISPLAY: CAMTUX_REC_TEST=1 cargo test record_x11
+    #[test]
+    fn record_x11() {
+        if std::env::var_os("CAMTUX_REC_TEST").is_none() {
+            return;
+        }
+        let s = super::RecordSettings {
+            mic: Some("nonexistent-source".into()),
+            system_audio: true,
+            countdown: 0,
+            out_root: std::env::temp_dir().join("camtux-rec"),
+            ..Default::default()
+        };
+        let r = super::start(&s).expect("start");
+        eprintln!("warnings: {:?}", r.warnings);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let f = r.stop();
+        eprintln!("{f:?}");
+        let screen = f.screen.expect("screen file");
+        let m = crate::media::probe(&screen, 1).unwrap();
+        eprintln!("duration {} {}x{}", m.duration, m.width, m.height);
+        assert!(m.duration > 2.0);
+        let log = crate::media::load_cursor_log(&f.dir.join("cursor.json"));
+        eprintln!("cursor samples: {}", log.len());
+    }
+}
