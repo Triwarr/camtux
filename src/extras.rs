@@ -114,6 +114,11 @@ fn merge(mut v: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
     out
 }
 
+thread_local! {
+    /// Tests: a private state folder for this thread (no process-wide env).
+    pub static STATE_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 impl App {
     // ------------------------------------------------------------ markers
 
@@ -573,8 +578,9 @@ impl App {
     /// Recovery data lives in the data dir (cache cleaners don't touch it),
     /// one file per running instance.
     pub fn autosave_dir() -> PathBuf {
-        let base = std::env::var_os("CAMTUX_STATE_DIR")
-            .map(PathBuf::from)
+        let base = STATE_OVERRIDE
+            .with(|s| s.borrow().clone())
+            .or_else(|| std::env::var_os("CAMTUX_STATE_DIR").map(PathBuf::from))
             .or_else(|| dirs::state_dir().or_else(dirs::data_dir).map(|d| d.join("camtux")))
             .unwrap_or_else(|| std::env::temp_dir().join("camtux"));
         let d = base.join("autosave");
@@ -717,8 +723,7 @@ mod tests {
     fn autosave_orphans_use_locks_not_pids() {
         // never touch the real recovery folder
         let tmp = std::env::temp_dir().join(format!("camtux-state-test-{}", std::process::id()));
-        // SAFETY: only this test reads CAMTUX_STATE_DIR.
-        unsafe { std::env::set_var("CAMTUX_STATE_DIR", &tmp) };
+        STATE_OVERRIDE.with(|s| *s.borrow_mut() = Some(tmp.clone()));
         let dir = App::autosave_dir();
         assert!(dir.starts_with(&tmp));
         // a stray lock without an autosave is cleaned up

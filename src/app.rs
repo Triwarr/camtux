@@ -169,6 +169,8 @@ pub struct App {
     pub narration: Option<crate::studio::Narration>,
     pub narr_mic: Option<String>,
     pub narr_mute: bool,
+    /// Waiting for a click track built in the background.
+    pub clicks_wait: bool,
     pub emoji_index: Option<Vec<crate::emoji::Entry>>,
     pub emoji_group: usize,
     pub emoji_search: String,
@@ -317,6 +319,7 @@ impl App {
             narration: None,
             narr_mic: None,
             narr_mute: true,
+            clicks_wait: false,
             emoji_index: None,
             emoji_group: 0,
             emoji_search: String::new(),
@@ -1945,6 +1948,22 @@ impl eframe::App for App {
     /// working during a minimised recording.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let ctx = ctx.clone();
+        // click sounds still being prepared: say so, and restart the
+        // preview's audio once they're ready so this very play has them
+        if self.playing.is_some() {
+            if crate::export::click_tracks_building() {
+                self.clicks_wait = true;
+                self.status = "Preparing click sounds…".into();
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            } else if self.clicks_wait {
+                self.clicks_wait = false;
+                self.status = "Click sounds ready".into();
+                self.stop_playback();
+                self.toggle_play();
+            }
+        } else {
+            self.clicks_wait = false;
+        }
         // window close with unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             let recording = !matches!(self.rec_state, RecState::Idle);

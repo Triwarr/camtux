@@ -828,6 +828,10 @@ pub struct ZoomKey {
     pub scale: f32,
     pub cx: f32,
     pub cy: f32,
+    /// Made by smart focus (replaced when it runs again); hand-placed keys
+    /// are never touched by it.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

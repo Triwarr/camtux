@@ -154,6 +154,8 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
 }
 
 thread_local! {
+    /// Tests: a private cache folder for this thread (no process-wide env).
+    static CACHE_OVERRIDE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
     /// Set on export threads: click tracks may be built there and then.
     /// On the UI thread a missing track is built in the background instead.
     static MAY_BLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -161,6 +163,9 @@ thread_local! {
 
 /// Where click tracks are cached (`CAMTUX_CACHE_DIR` overrides, for tests).
 pub fn clicks_dir() -> std::path::PathBuf {
+    if let Some(d) = CACHE_OVERRIDE.with(|c| c.borrow().clone()) {
+        return d.join("camtux").join("clicks");
+    }
     std::env::var_os("CAMTUX_CACHE_DIR")
         .map(std::path::PathBuf::from)
         .or_else(dirs::cache_dir)
@@ -204,10 +209,8 @@ pub fn click_track(log_path: &std::path::Path, volume: f32) -> Option<std::path:
         // a background build of the same track may finish first: either works
         return (build_click_track(log_path, volume, &path) || path.exists()).then_some(path);
     }
-    // build it in the background; the next preview start picks it up
-    use std::sync::{Mutex, OnceLock};
-    static BUSY: OnceLock<Mutex<std::collections::HashSet<std::path::PathBuf>>> = OnceLock::new();
-    let busy = BUSY.get_or_init(|| Mutex::new(Default::default()));
+    // build it in the background; the app restarts preview audio when done
+    let busy = building();
     if busy.lock().map(|mut b| b.insert(path.clone())).unwrap_or(false) {
         let (lp, out) = (log_path.to_path_buf(), path.clone());
         std::thread::spawn(move || {
@@ -218,6 +221,17 @@ pub fn click_track(log_path: &std::path::Path, volume: f32) -> Option<std::path:
         });
     }
     None
+}
+
+fn building() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
+    use std::sync::{Mutex, OnceLock};
+    static BUSY: OnceLock<Mutex<std::collections::HashSet<std::path::PathBuf>>> = OnceLock::new();
+    BUSY.get_or_init(|| Mutex::new(Default::default()))
+}
+
+/// True while click tracks are being built in the background.
+pub fn click_tracks_building() -> bool {
+    building().lock().map(|b| !b.is_empty()).unwrap_or(false)
 }
 
 /// The click sound itself: a short noise tick over a fast-fading 3 kHz ping.
@@ -902,9 +916,9 @@ mod tests {
         sp.xform = Xform { cx: 640.0, cy: 360.0, scale: 0.8, rotation: 0.0 };
         p.place_clip(sp, ti);
         let zid = p.new_id();
-        p.zooms.push(ZoomKey { id: zid, time: 2.0, ramp: 0.5, scale: 2.0, cx: 300.0, cy: 300.0 });
+        p.zooms.push(ZoomKey { id: zid, time: 2.0, ramp: 0.5, scale: 2.0, cx: 300.0, cy: 300.0, auto: false });
         let zid = p.new_id();
-        p.zooms.push(ZoomKey { id: zid, time: 3.0, ramp: 0.5, scale: 1.0, cx: 640.0, cy: 360.0 });
+        p.zooms.push(ZoomKey { id: zid, time: 3.0, ramp: 0.5, scale: 1.0, cx: 640.0, cy: 360.0, auto: false });
 
         // project round trip
         let out_dir = std::env::temp_dir().join("camtux-test");
@@ -1099,7 +1113,7 @@ mod click_tests {
         let dir = std::env::temp_dir().join(format!("camtux-clicks-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // the test's cache stays in its own folder
-        unsafe { std::env::set_var("CAMTUX_CACHE_DIR", &dir) };
+        CACHE_OVERRIDE.with(|c| *c.borrow_mut() = Some(dir.clone()));
         let mut samples = vec![crate::media::CursorSample(0.0, 0.0, 0.0, 0, 0)];
         // a press at 1 s, at 3 s, and one an hour in
         for t in [1.0f32, 3.0, 3600.0] {
@@ -1136,7 +1150,14 @@ mod click_tests {
         assert!(loud(2.0) < 50, "noise between clicks");
         // same log, same file: no rebuild per play position
         assert_eq!(click_track(&lp, 1.0).unwrap(), flac);
-        unsafe { std::env::remove_var("CAMTUX_CACHE_DIR") };
+        // the background build finished too
+        for _ in 0..200 {
+            if !click_tracks_building() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        CACHE_OVERRIDE.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

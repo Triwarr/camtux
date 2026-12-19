@@ -1525,17 +1525,7 @@ mod letter_tests {
         q.tracks[0].clips.push(c);
         // 3 of 7 characters typed ("A B"): A and B show, C doesn't
         let three = r.render(&q, 2.5, 640);
-        let plain = {
-            let mut q2 = q.clone();
-            if let ClipContent::Text(t) = &mut q2.tracks[0].clips[0].content {
-                t.text = "A B    ".into();
-                t.typewriter = 0.0;
-            }
-            q2.tracks[0].clips[0].behavior = None;
-            r.render(&q2, 2.5, 640)
-        };
         let cols = |pm: &Pixmap| (0..640u32).filter(|&x| (150..210).any(|y| pm.pixel(x, y).map(|p| p.red() > 120).unwrap_or(false))).count();
-        let _ = plain;
         let full = r.render(&q, 8.5, 640);
         assert!(cols(&three) > 0 && cols(&three) < cols(&full) * 3 / 4, "typed {} of {} columns", cols(&three), cols(&full));
         // the callout shapes all draw something

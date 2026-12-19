@@ -554,16 +554,16 @@ impl App {
         if spots.is_empty() {
             return 0;
         }
-        // replace earlier zooms inside this clip instead of interleaving
-        let (c0, c1) = (c.start, c.end());
-        self.project.zooms.retain(|z| z.time < c0 || z.time > c1);
+        // replace smart focus's own earlier zooms inside this clip; zooms
+        // placed by hand stay
+        drop_auto_zooms(&mut self.project.zooms, c.start, c.end());
         let mut n = 0;
         for (s, e, rx, ry) in spots {
             let (ts, te) = (c.start + (s - c.src_in) / c.speed, c.start + (e - c.src_in) / c.speed);
             let (cx, cy) = (ox + rx * k, oy + ry * k);
             let (id1, id2) = (self.project.new_id(), self.project.new_id());
-            self.project.zooms.push(ZoomKey { id: id1, time: ts, ramp: 0.6, scale: 1.8, cx, cy });
-            self.project.zooms.push(ZoomKey { id: id2, time: te, ramp: 0.6, scale: 1.0, cx: self.project.width as f32 / 2.0, cy: self.project.height as f32 / 2.0 });
+            self.project.zooms.push(ZoomKey { id: id1, time: ts, ramp: 0.6, scale: 1.8, cx, cy, auto: true });
+            self.project.zooms.push(ZoomKey { id: id2, time: te, ramp: 0.6, scale: 1.0, cx: self.project.width as f32 / 2.0, cy: self.project.height as f32 / 2.0, auto: true });
             n += 1;
         }
         self.project.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -946,6 +946,11 @@ impl App {
     }
 }
 
+/// Remove smart focus's own zoom keys in `[c0, c1]`; hand-placed keys stay.
+pub fn drop_auto_zooms(zooms: &mut Vec<ZoomKey>, c0: f64, c1: f64) {
+    zooms.retain(|z| !z.auto || z.time < c0 || z.time > c1);
+}
+
 fn stage_combo(ui: &mut egui::Ui, label: &str, id: &str, s: &mut Stage) -> bool {
     let mut changed = false;
     ui.label(label);
@@ -956,4 +961,21 @@ fn stage_combo(ui: &mut egui::Ui, label: &str, id: &str, s: &mut Stage) -> bool 
     });
     ui.end_row();
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_focus_keeps_manual_zooms() {
+        let k = |id, time, auto| ZoomKey { id, time, ramp: 0.5, scale: 2.0, cx: 0.0, cy: 0.0, auto };
+        let mut z = vec![k(1, 1.0, false), k(2, 2.0, true), k(3, 3.0, false), k(4, 9.0, true)];
+        drop_auto_zooms(&mut z, 0.0, 5.0);
+        let ids: Vec<Id> = z.iter().map(|z| z.id).collect();
+        assert_eq!(ids, vec![1, 3, 4]);
+        // older projects' keys (no "auto" field) load as hand-placed
+        let old: ZoomKey = serde_json::from_str(r#"{"id":9,"time":1.0,"ramp":0.5,"scale":2.0,"cx":0.0,"cy":0.0}"#).unwrap();
+        assert!(!old.auto);
+    }
 }

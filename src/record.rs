@@ -77,9 +77,19 @@ pub fn is_wayland() -> bool {
 }
 
 /// (name, description) of capture sources, excluding monitors.
+/// Run `pactl` with untranslated labels but UTF-8 intact (`C.UTF-8`),
+/// falling back to plain `C` where that locale doesn't exist.
+fn pactl(args: &[&str]) -> std::io::Result<std::process::Output> {
+    let run = |loc: &str| Command::new("pactl").env("LC_ALL", loc).args(args).output();
+    match run("C.UTF-8") {
+        Ok(o) if o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("locale") => Ok(o),
+        _ => run("C"),
+    }
+}
+
 pub fn list_mics() -> Vec<(String, String)> {
     let mut v = vec![("default".to_string(), "Default microphone".to_string())];
-    if let Ok(out) = Command::new("pactl").env("LC_ALL", "C").args(["list", "sources"]).output() {
+    if let Ok(out) = pactl(&["list", "sources"]) {
         let s = String::from_utf8_lossy(&out.stdout);
         let mut name = String::new();
         for line in s.lines() {
@@ -98,7 +108,7 @@ pub fn list_mics() -> Vec<(String, String)> {
 /// (sink name, description) of the outputs whose sound can be recorded.
 pub fn list_outputs() -> Vec<(String, String)> {
     let mut v = vec![];
-    if let Ok(out) = Command::new("pactl").env("LC_ALL", "C").args(["list", "sinks"]).output() {
+    if let Ok(out) = pactl(&["list", "sinks"]) {
         let s = String::from_utf8_lossy(&out.stdout);
         let mut name = String::new();
         for line in s.lines() {
@@ -122,8 +132,7 @@ pub fn monitor_source(output: Option<&str>) -> String {
     match output {
         Some(sink) if !sink.is_empty() => format!("{sink}.monitor"),
         _ => {
-            let out = Command::new("pactl").env("LC_ALL", "C").arg("get-default-sink").output().ok();
-            let s = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let s = pactl(&["get-default-sink"]).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
             if s.is_empty() { "@DEFAULT_MONITOR@".into() } else { format!("{s}.monitor") }
         }
     }
@@ -295,7 +304,13 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
             let _ = conn.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR);
             let _ = x11rb::connection::Connection::flush(&conn);
         }
+        let mut last_fetch = Instant::now();
+        let mut last_child = 0u32;
         while !stop.load(Ordering::Relaxed) {
+            // safety net for X servers that don't send cursor events
+            if layer && last_fetch.elapsed() >= Duration::from_secs(1) {
+                changed = true;
+            }
             while let Ok(Some(ev)) = x11rb::connection::Connection::poll_for_event(&conn) {
                 if let x11rb::protocol::Event::XfixesCursorNotify(n) = ev {
                     serial = n.cursor_serial;
@@ -308,6 +323,7 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 && let Ok(img) = c.reply()
             {
                 changed = false;
+                last_fetch = Instant::now();
                 serial = img.cursor_serial;
                 if !log.images.iter().any(|i| i.serial == serial) && log.images.len() < 256 {
                     log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
@@ -316,6 +332,11 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
             if let Ok(cookie) = conn.query_pointer(root)
                 && let Ok(r) = cookie.reply()
             {
+                if layer && r.child != last_child {
+                    // pointer moved onto another window: its cursor may differ
+                    last_child = r.child;
+                    changed = true;
+                }
                 let t = t0.elapsed().as_secs_f32();
                 let m = u16::from(r.mask);
                 let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1);
@@ -337,10 +358,19 @@ fn shift_cursor_log(path: &Path, lead: f32) {
         return;
     }
     let mut log = crate::media::load_cursor_log(path);
+    if log.samples.is_empty() {
+        return;
+    }
     for s in &mut log.samples {
         s.0 -= lead;
     }
-    let _ = std::fs::write(path, serde_json::to_string(&log).unwrap_or_default());
+    // the log may be the only copy of the cursor: never leave it half-written
+    let Ok(json) = serde_json::to_string(&log) else { return };
+    let tmp = path.with_extension("json.part");
+    if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
 }
 
 fn token_path() -> PathBuf {
@@ -790,6 +820,12 @@ mod sync_tests {
         assert!((l.samples[1].0 - 0.7).abs() < 1e-5);
         assert!(l.layer);
         assert_eq!(l.presses(0.0, 1.0), vec![(0.7, 1)]);
+        // written atomically: no temporary file left behind
+        assert!(!dir.join("cursor.json.part").exists());
+        // an unreadable log is left exactly as it is
+        std::fs::write(&p, "not json").unwrap();
+        super::shift_cursor_log(&p, 0.3);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

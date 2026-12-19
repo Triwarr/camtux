@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.2 — 2026-12-19
+
+**Fixes from re-review #6 (#1)** — every note and nit fixed
+- Smart focus only replaces the zooms it made itself (zoom keys now remember whether
+  they were generated); zooms you placed by hand stay. Older projects' keys count as
+  hand-placed
+- Editable cursor: the cursor image is also refreshed every second and whenever the
+  pointer moves onto another window, so it keeps up even on X servers that don't send
+  cursor-change events
+- Moving the cursor log onto the video's clock writes a temporary file and renames it,
+  and leaves the log untouched if it can't be read or written — it's the only copy of
+  the cursor in editable-cursor recordings
+- While click sounds are still being prepared the status bar says "Preparing click
+  sounds…", and preview audio restarts by itself when they're ready, so the first play
+  already has them
+- `pactl` runs with `LC_ALL=C.UTF-8` (untranslated labels, UTF-8 device names kept),
+  falling back to `C` where that locale doesn't exist
+- Tests no longer change process-wide environment variables (per-thread overrides for
+  the click and autosave folders); an unused test render was removed
+
 ## 0.7.1 — 2026-12-19
 
 **Fixes from re-review #5 (#1)** — every finding fixed

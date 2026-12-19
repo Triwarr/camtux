@@ -419,13 +419,13 @@ impl App {
                     .map(|c| (c.xform.cx, c.xform.cy))
                     .unwrap_or((self.project.width as f32 / 2.0, self.project.height as f32 / 2.0));
                 let id = self.project.new_id();
-                self.project.zooms.push(ZoomKey { id, time: self.playhead, ramp: 0.8, scale: 2.0, cx, cy });
+                self.project.zooms.push(ZoomKey { id, time: self.playhead, ramp: 0.8, scale: 2.0, cx, cy, auto: false });
                 self.selected_zoom = Some(id);
             }
             if ui.button("+ Zoom back out").clicked() {
                 let id = self.project.new_id();
                 let (cx, cy) = (self.project.width as f32 / 2.0, self.project.height as f32 / 2.0);
-                self.project.zooms.push(ZoomKey { id, time: self.playhead, ramp: 0.8, scale: 1.0, cx, cy });
+                self.project.zooms.push(ZoomKey { id, time: self.playhead, ramp: 0.8, scale: 1.0, cx, cy, auto: false });
                 self.selected_zoom = Some(id);
             }
         });
