@@ -237,6 +237,12 @@ impl From<&str> for SaveError {
     }
 }
 
+/// The name a library asset is saved under (also its file name).
+pub fn clean_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
+    clean.trim().to_string()
+}
+
 pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str, replace: bool) -> Result<PathBuf, SaveError> {
     let mut picked: Vec<(usize, Clip)> = vec![];
     for (ti, t) in p.tracks.iter().enumerate() {
@@ -264,8 +270,8 @@ pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str, replace: boo
             media.push(m.clone());
         }
     }
-    let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
-    let clean = clean.trim();
+    let clean = clean_name(name);
+    let clean = clean.as_str();
     if clean.is_empty() {
         return Err("Give it a name.".into());
     }

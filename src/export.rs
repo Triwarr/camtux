@@ -105,12 +105,13 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
     }
     // click sounds: one compact track per recording, laid out on the
     // recording's own timeline, trimmed and timed like the clip's audio
+    // (same mute rules as the clip's own audio: muted track, muted clip)
     for track in &p.tracks {
-        if track.muted || track.hidden {
+        if track.muted {
             continue;
         }
         for c in &track.clips {
-            if !c.cursor.click_sound || c.cursor.click_volume <= 0.0 {
+            if !c.cursor.click_sound || c.cursor.click_volume <= 0.0 || c.mute_audio {
                 continue;
             }
             let Some(m) = c.media_id().and_then(|id| p.media(id)) else { continue };
@@ -120,7 +121,14 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
             if ve - vs < 0.005 {
                 continue;
             }
-            let Some(track_file) = click_track(log_path, c.cursor.click_volume) else {
+            let off = c.src_at(vs);
+            let src_dur = (ve - vs) * c.speed;
+            // only when this stretch of the recording has a click: an input
+            // that's empty after seeking stalls ffmpeg's mixer
+            if media::cursor_log_cached(log_path).presses(off as f32 - 0.05, (off + src_dur) as f32).is_empty() {
+                continue;
+            }
+            let Some(track_file) = click_track(log_path, c.cursor.click_volume, m.duration) else {
                 if let Some(pth) = click_track_path(log_path, c.cursor.click_volume)
                     && click_state(&pth) == ClickState::Building
                 {
@@ -128,8 +136,6 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
                 }
                 continue;
             };
-            let off = c.src_at(vs);
-            let src_dur = (ve - vs) * c.speed;
             let idx = first + labels.len();
             inputs.extend([
                 "-ss".into(),
@@ -193,7 +199,9 @@ pub fn prune_clicks() {
         // leftovers from interrupted builds (older than a day)
         let partial = e.path().extension().is_some_and(|x| x == "part")
             && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400);
-        if stale || partial {
+        // tracks from before 0.7.4 were raw FLAC, which ffmpeg can't seek
+        let old_format = e.path().extension().is_some_and(|x| x == "flac");
+        if stale || partial || old_format {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -201,10 +209,11 @@ pub fn prune_clicks() {
 
 /// The click track for a recording's cursor log: a short synthesised click
 /// at every mouse press, on the recording's own timeline (source time), as a
-/// mono FLAC (silence costs next to nothing). One file per log and volume,
-/// whatever is trimmed or played. Returns None while it is still being built
+/// mono FLAC in Matroska (silence costs next to nothing, and its index lets
+/// ffmpeg seek into it: a raw piped FLAC has no seek table). One file per
+/// log and volume, whatever is trimmed or played. Returns None while it is still being built
 /// in the background (UI thread) or when there are no clicks.
-pub fn click_track(log_path: &std::path::Path, volume: f32) -> Option<std::path::PathBuf> {
+pub fn click_track(log_path: &std::path::Path, volume: f32, media_len: f64) -> Option<std::path::PathBuf> {
     let path = click_track_path(log_path, volume)?;
     if path.exists() {
         if let Ok(f) = std::fs::File::options().write(true).open(&path) {
@@ -216,13 +225,16 @@ pub fn click_track(log_path: &std::path::Path, volume: f32) -> Option<std::path:
     if matches!(click_state(&path), ClickState::Failed(_) | ClickState::NoClicks) {
         return None;
     }
-    if media::cursor_log_cached(log_path).presses(f32::MIN, f32::MAX).is_empty() {
+    // clicks only within the recording itself (a crafted log can't make an
+    // endless track)
+    let limit = media_len.clamp(0.0, 24.0 * 3600.0) as f32 + 0.5;
+    if media::cursor_log_cached(log_path).presses(0.0, limit).is_empty() {
         set_outcome(&path, ClickState::NoClicks);
         return None;
     }
     if MAY_BLOCK.with(|b| b.get()) {
         // a background build of the same track may finish first: either works
-        let r = build_click_track(log_path, volume, &path);
+        let r = build_click_track(log_path, volume, limit, &path);
         if path.exists() {
             return Some(path);
         }
@@ -236,7 +248,7 @@ pub fn click_track(log_path: &std::path::Path, volume: f32) -> Option<std::path:
     if busy.lock().map(|mut b| b.insert(path.clone())).unwrap_or(false) {
         let (lp, out) = (log_path.to_path_buf(), path.clone());
         std::thread::spawn(move || {
-            if let Err(e) = build_click_track(&lp, volume, &out)
+            if let Err(e) = build_click_track(&lp, volume, limit, &out)
                 && !out.exists()
             {
                 set_outcome(&out, ClickState::Failed(e));
@@ -253,7 +265,7 @@ pub fn click_track(log_path: &std::path::Path, volume: f32) -> Option<std::path:
 pub fn click_track_path(log_path: &std::path::Path, volume: f32) -> Option<std::path::PathBuf> {
     let mtime = std::fs::metadata(log_path).and_then(|m| m.modified()).ok()?;
     let key = media::hash_str(&format!("{}|{mtime:?}|{volume:.3}", log_path.display()));
-    Some(clicks_dir().join(format!("{key:016x}.flac")))
+    Some(clicks_dir().join(format!("{key:016x}.mka")))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -316,11 +328,11 @@ fn click_sample(sr: usize) -> Vec<f32> {
 
 /// Write the click track, streaming one second at a time into ffmpeg's
 /// FLAC encoder (no full-length buffer in memory).
-fn build_click_track(log_path: &std::path::Path, volume: f32, out: &std::path::Path) -> Result<(), String> {
+fn build_click_track(log_path: &std::path::Path, volume: f32, limit: f32, out: &std::path::Path) -> Result<(), String> {
     use std::io::Write;
     const SR: usize = 48000;
     let log = media::cursor_log_cached(log_path);
-    let presses: Vec<f64> = log.presses(f32::MIN, f32::MAX).into_iter().map(|(t, _)| t.max(0.0) as f64).collect();
+    let presses: Vec<f64> = log.presses(0.0, limit).into_iter().map(|(t, _)| t as f64).collect();
     if presses.is_empty() {
         return Err("no mouse clicks in this recording".into());
     }
@@ -330,7 +342,7 @@ fn build_click_track(log_path: &std::path::Path, volume: f32, out: &std::path::P
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = out.with_extension(format!("{}-{}.part", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let Ok(mut child) = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "flac"])
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "matroska"])
         .arg(&tmp)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -708,6 +720,8 @@ pub fn run_export(
                 }
             }
         }
+        // backstop: never longer than the export range, whatever an input does
+        cmd.args(["-t", &format!("{total:.3}")]);
         cmd.arg(out).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
         let err = collect_stderr(&mut child);
@@ -762,6 +776,7 @@ pub fn run_export(
         ExportKind::Flac => cmd.args(["-c:a", "flac"]),
         _ => cmd.args(["-c:a", "pcm_s16le"]),
     };
+    cmd.args(["-t", &format!("{total:.3}")]);
     cmd.arg(out).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
     let err = collect_stderr(&mut child);
@@ -1176,7 +1191,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let samples: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let samples: Vec<f32> = out.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         for i in (0..samples.len()).step_by(97) {
             let t = i as f64 / 8000.0;
             let want = c.env_gain(t);
@@ -1188,6 +1203,71 @@ mod tests {
 #[cfg(test)]
 mod click_tests {
     use super::*;
+
+    /// H2 from re-review #7: a recording with no other audio, split in two;
+    /// the first piece has no clicks, the second does. The export must finish.
+    #[test]
+    fn click_only_export_with_an_empty_first_piece_finishes() {
+        let dir = std::env::temp_dir().join(format!("camtux-h2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        CACHE_OVERRIDE.with(|c| *c.borrow_mut() = Some(dir.clone()));
+        let video = dir.join("screen.mp4");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=160x90:d=4", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return;
+        }
+        let log = crate::media::CursorLog {
+            layer: false,
+            samples: vec![crate::media::CursorSample(0.0, 0.0, 0.0, 0, 0), crate::media::CursorSample(3.0, 0.0, 0.0, 1, 0), crate::media::CursorSample(3.1, 0.0, 0.0, 0, 0)],
+            images: vec![],
+        };
+        let lp = dir.join("cursor.json");
+        std::fs::write(&lp, serde_json::to_string(&log).unwrap()).unwrap();
+        let mut p = Project { width: 160, height: 90, ..Default::default() };
+        let id = p.new_id();
+        p.media.push(MediaItem { id, path: video, kind: MediaKind::Video, duration: 4.0, width: 160, height: 90, has_audio: false, cursor_log: Some(lp), cursor_layer: false });
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 4.0);
+        c.cursor.click_sound = true;
+        let cid = c.id;
+        p.tracks[0].clips.push(c);
+        p.split_clip(cid, 2.0).unwrap();
+        let graph = audio_graph(&p, 0.0, 4.0, 0);
+        assert_eq!(graph.inputs.iter().filter(|a| a.to_string_lossy().ends_with(".mka")).count() + graph.pending_clicks.len(), 1, "only the piece with a click gets an input");
+        for (name, kind) in [("h2.wav", ExportKind::Wav), ("h2.mp4", ExportKind::Mp4 { crf: 30 })] {
+            let out = dir.join(name);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (p2, o2) = (p.clone(), out.clone());
+            let d2 = dir.clone();
+            std::thread::spawn(move || {
+                CACHE_OVERRIDE.with(|c| *c.borrow_mut() = Some(d2));
+                let job = ExportJob::new(o2.clone());
+                let _ = tx.send(run_export(&p2, &o2, kind, None, 1.0, None, &job).map_err(|e| e.to_string()));
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("export hung");
+            r.unwrap();
+            let m = crate::media::probe(&out, 1).unwrap();
+            assert!((m.duration - 4.0).abs() < 0.2, "{name}: {}", m.duration);
+        }
+        // the click really is at 3 s
+        let pcm = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-i"])
+            .arg(dir.join("h2.wav"))
+            .args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        let s: Vec<i16> = pcm.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
+        let loud = |t: f64| s[(t * 48000.0) as usize..((t + 0.02) * 48000.0) as usize].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        assert!(loud(3.0) > 2000, "no click at 3 s");
+        assert!(loud(1.0) < 50);
+        CACHE_OVERRIDE.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn failed_or_empty_tracks_are_not_retried() {
@@ -1201,7 +1281,7 @@ mod click_tests {
         std::fs::write(&lp, serde_json::to_string(&log).unwrap()).unwrap();
         let path = click_track_path(&lp, 1.0).unwrap();
         for _ in 0..5 {
-            assert!(click_track(&lp, 1.0).is_none());
+            assert!(click_track(&lp, 1.0, 7200.0).is_none());
             assert_eq!(click_state(&path), ClickState::NoClicks, "no build should start");
         }
         // a graph for it has nothing pending, so playback never waits/restarts
@@ -1220,7 +1300,7 @@ mod click_tests {
         let log2 = crate::media::CursorLog { layer: false, samples: vec![crate::media::CursorSample(1.0, 0.0, 0.0, 1, 0), crate::media::CursorSample(1.1, 0.0, 0.0, 0, 0)], images: vec![] };
         std::fs::write(&lp2, serde_json::to_string(&log2).unwrap()).unwrap();
         let path2 = click_track_path(&lp2, 1.0).unwrap();
-        assert!(click_track(&lp2, 1.0).is_none());
+        assert!(click_track(&lp2, 1.0, 7200.0).is_none());
         for _ in 0..100 {
             if click_state(&path2) != ClickState::Building {
                 break;
@@ -1229,7 +1309,7 @@ mod click_tests {
         }
         assert!(matches!(click_state(&path2), ClickState::Failed(_)), "{:?}", click_state(&path2));
         // and it isn't retried
-        assert!(click_track(&lp2, 1.0).is_none());
+        assert!(click_track(&lp2, 1.0, 7200.0).is_none());
         assert!(matches!(click_state(&path2), ClickState::Failed(_)));
         CACHE_OVERRIDE.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1253,11 +1333,11 @@ mod click_tests {
         // the UI thread doesn't wait: it starts a background build
         MAY_BLOCK.with(|b| b.set(false));
         let started = std::time::Instant::now();
-        let first = click_track(&lp, 1.0);
+        let first = click_track(&lp, 1.0, 7200.0);
         assert!(started.elapsed().as_millis() < 200, "UI thread blocked");
         MAY_BLOCK.with(|b| b.set(true));
         let t = std::time::Instant::now();
-        let flac = first.or_else(|| click_track(&lp, 1.0)).expect("track");
+        let flac = first.or_else(|| click_track(&lp, 1.0, 7200.0)).expect("track");
         let built = t.elapsed();
         let size = std::fs::metadata(&flac).unwrap().len();
         assert!(size < 4 << 20, "an hour of mostly silence should be tiny, got {size} bytes");
@@ -1270,13 +1350,13 @@ mod click_tests {
             .output()
             .unwrap()
             .stdout;
-        let s: Vec<i16> = pcm.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let s: Vec<i16> = pcm.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
         let loud = |t: f64| s[(t * 48000.0) as usize..((t + 0.01) * 48000.0) as usize].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
         assert!(loud(1.0) > 3000, "no click at 1 s");
         assert!(loud(3.0) > 3000, "no click at 3 s");
         assert!(loud(2.0) < 50, "noise between clicks");
         // same log, same file: no rebuild per play position
-        assert_eq!(click_track(&lp, 1.0).unwrap(), flac);
+        assert_eq!(click_track(&lp, 1.0, 7200.0).unwrap(), flac);
         // the background build finished too
         for _ in 0..200 {
             if !click_tracks_building() {

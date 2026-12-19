@@ -72,11 +72,11 @@ impl Cube {
         let n = (self.size - 1) as f32;
         let mut idx = [0usize; 3];
         let mut frac = [0f32; 3];
-        for i in 0..3 {
+        for (i, (ix, fr)) in idx.iter_mut().zip(frac.iter_mut()).enumerate() {
             let v = ((c[i] - self.min[i]) / (self.max[i] - self.min[i]).max(1e-6)).clamp(0.0, 1.0) * n;
             let f = v.floor().min(n - 1.0);
-            idx[i] = f as usize;
-            frac[i] = v - f;
+            *ix = f as usize;
+            *fr = v - f;
         }
         let (r, g, b) = (idx[0], idx[1], idx[2]);
         let (fr, fg, fb) = (frac[0], frac[1], frac[2]);

@@ -456,10 +456,17 @@ impl App {
         let mid = self.project.new_id();
         let Ok(img) = media::probe(&png, mid) else { return };
         self.project.media.push(img);
-        self.project.split_clip(c.id, t);
-        self.project.insert_gap(t, secs);
-        let (ti, _) = self.project.find_clip(c.id).unwrap();
-        let mut f = self.project.make_clip(ClipContent::Media { media_id: mid }, t, secs);
+        // too close to an edge to split: freeze before or after the clip
+        let at = if self.project.split_clip(c.id, t).is_some() {
+            t
+        } else if t - c.start < c.end() - t {
+            c.start
+        } else {
+            c.end()
+        };
+        self.project.insert_gap(at, secs);
+        let Some((ti, _)) = self.project.find_clip(c.id) else { return };
+        let mut f = self.project.make_clip(ClipContent::Media { media_id: mid }, at, secs);
         f.xform = c.xform_at(t);
         f.look = c.look;
         let fid = f.id;
@@ -475,6 +482,7 @@ impl App {
 
     pub fn copy_selected(&mut self, ctx: &eframe::egui::Context) {
         if let Some(c) = self.selected.and_then(|id| self.project.clip(id)) {
+            self.clipboard_media = c.media_id().and_then(|m| self.project.media(m)).cloned().into_iter().collect();
             self.clipboard = vec![c.clone()];
             ctx.copy_text("camtux clip".into());
         }
@@ -486,14 +494,48 @@ impl App {
         }
         let t = self.playhead;
         let mut last = None;
+        let mut gone = 0;
         for mut c in self.clipboard.clone() {
+            // media ids belong to one project: find the copied clip's file
+            // in this one by path (adding it if needed)
+            if let Some(mid) = c.media_id() {
+                match self.paste_media(mid) {
+                    Some(id) => c.set_media_id(id),
+                    None => {
+                        gone += 1;
+                        continue;
+                    }
+                }
+            }
             c.id = self.project.new_id();
             c.start = t;
             let ti = self.free_track_from(0, t, c.duration);
             last = Some(c.id);
             self.project.place_clip(c, ti);
         }
-        self.selected = last;
+        if gone > 0 {
+            self.status = "The copied clip's media file is missing, so it wasn't pasted.".into();
+        }
+        if last.is_some() {
+            self.selected = last;
+        }
+    }
+
+    /// This project's media item for the clipboard's media `mid`.
+    fn paste_media(&mut self, mid: Id) -> Option<Id> {
+        let src = self.clipboard_media.iter().find(|m| m.id == mid)?.clone();
+        if let Some(m) = self.project.media.iter().find(|m| m.path == src.path && m.kind == src.kind) {
+            return Some(m.id);
+        }
+        if !media::is_safe_media_path(&src.path) {
+            return None;
+        }
+        let mut m = src;
+        m.id = self.project.new_id();
+        let id = m.id;
+        self.project.media.push(m.clone());
+        self.spawn_assets(m);
+        Some(id)
     }
 
     // ------------------------------------------------------------ jobs

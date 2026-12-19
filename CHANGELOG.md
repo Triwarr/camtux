@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.4 — 2026-12-20
+
+**Fixes from re-review #7 of 0.7.2 @ 628aeb3 (#1)** — every high, medium and low fixed
+- H1: a multiline Speech callout (tall, narrow box) no longer panics the compositor; the
+  tail's clamp bounds stay ordered for every box shape and tail position (regression
+  test covers every callout style × tail × tall text)
+- H2: an export whose first piece has no clicks no longer hangs ffmpeg. A clip only
+  gets a click input when it has presses in its range, the output is capped at the
+  project length, and click tracks are now FLAC in Matroska, which ffmpeg can seek
+  (a raw FLAC piped from the builder had no seek table, so `-ss` into it read silence).
+  New test: click-only export with an empty first piece finishes and has the click
+- M1: click-track builds are bounded by the recording's length (max 24 h), and cursor
+  logs are sanitised on load (finite, in-range, sorted samples; sane cursor images)
+- M2: split, cut and trims continue a clip's start→end move instead of replaying it:
+  each piece goes from where the whole clip was at its start to where it was at its end
+- M3: cutting through animation arrows keeps every arrow that crosses the cut (also
+  ones still waiting behind another) and continues each on its original curve from
+  where it was, including eased ones (arrows remember their phase)
+- M4: File › Quit goes through the window's close path, so a running recording is
+  finished and imported first; New, Open and Open recent are disabled while recording
+- M5: pasting finds the copied clip's media by file path (adding it to the project if
+  needed), so a clip copied from another project never picks up the wrong footage;
+  a clip whose file is gone isn't pasted
+- M6: a click track becoming ready no longer restarts playback during a narration take
+- L1: Library Replace works for names with characters that get sanitised
+- L2: the text raster cache is capped at 128 MB, not just by count
+- L3: freeze frame at a clip's very start or end no longer overlaps clips
+- L4: switching projects clears the editable-cursor cache and the selected arrow
+- L5: click sounds follow the clip's audio: muted clips and muted tracks are silent,
+  hidden tracks keep their clicks like their audio
+- L6: the cursor logger caps its size (lower sample rate after ~4 h of motion, a hard
+  stop well under the reader's limit, bounded cursor images), writes the log
+  atomically, and importing a recording whose log is too big says so
+- L7: the `.cube` LUT cache keeps at most 8 LUTs
+- Rust 1.100 clippy: `as_chunks` instead of `chunks_exact`, one range loop rewritten
+- CI: GitHub Actions runs clippy (warnings are errors) and the tests on current stable
+
 ## 0.7.3 — 2026-12-20
 
 **Fixes from re-review #7 (#1)**

@@ -99,8 +99,13 @@ impl Drop for VideoDecoder {
 pub struct TextEngine {
     fonts: HashMap<String, FontArc>,
     cache: HashMap<u64, Pixmap>,
+    /// Bytes held by `cache` (each entry can be up to 4096² RGBA).
+    cache_bytes: usize,
     letters: HashMap<u64, LetterParts>,
 }
+
+/// Text rasters kept between frames, at most.
+const TEXT_CACHE_BYTES: usize = 128 << 20;
 
 
 fn find_font_file(family: &str) -> Option<PathBuf> {
@@ -137,6 +142,7 @@ impl TextEngine {
             // the font box is free text: don't keep a font for every keystroke
             self.fonts.clear();
             self.cache.clear();
+            self.cache_bytes = 0;
         }
         let f = find_font_file(family)
             .and_then(|p| std::fs::read(p).ok())
@@ -258,8 +264,9 @@ impl TextEngine {
         let scale = (scale * 64.0).round() / 64.0;
         let key = media::hash_str(&format!("{:?}|{:.3}|{visible}", ann, scale));
         if !self.cache.contains_key(&key) {
-            if self.cache.len() > 64 {
+            if self.cache.len() > 64 || self.cache_bytes > TEXT_CACHE_BYTES {
                 self.cache.clear();
+                self.cache_bytes = 0;
             }
             let (font, px, lines, tw, th) = self.layout(ann, scale);
             let pad = ann.padding * scale;
@@ -311,6 +318,7 @@ impl TextEngine {
                     }
                 }
             }
+            self.cache_bytes += pm.data().len();
             self.cache.insert(key, pm);
         }
         self.cache.get(&key)
@@ -371,12 +379,15 @@ fn draw_callout(pm: &mut Pixmap, ann: &TextAnn, x: f32, y: f32, bw: f32, bh: f32
             // the tail leaves from the side facing the tip
             let vertical = (ann.tail.1.abs() * bh) / (bh / 2.0) >= (ann.tail.0.abs() * bw) / (bw / 2.0);
             let base = if vertical {
-                let ex = (cx + ann.tail.0 * bw * 0.4).clamp(x + bh * 0.3, x + bw - bh * 0.3);
+                // tall, narrow boxes (several short lines): keep the bounds ordered
+                let lo = x + (bh * 0.3).min(bw * 0.3);
+                let hi = (x + bw - (bh * 0.3).min(bw * 0.3)).max(lo);
+                let ex = (cx + ann.tail.0 * bw * 0.4).clamp(lo, hi);
                 let ey = if ann.tail.1 > 0.0 { y + bh - 2.0 } else { y + 2.0 };
-                let half = (bw * 0.07).clamp(bh * 0.12, bh * 0.35);
+                let half = (bw * 0.07).clamp(bh * 0.12, bh * 0.35).min(bw * 0.4);
                 [(ex - half, ey), (ex + half, ey)]
             } else {
-                let ey = (cy + ann.tail.1 * bh * 0.4).clamp(y + bh * 0.25, y + bh - bh * 0.25);
+                let ey = (cy + ann.tail.1 * bh * 0.4).clamp(y + bh * 0.25, (y + bh - bh * 0.25).max(y + bh * 0.25));
                 let ex = if ann.tail.0 > 0.0 { x + bw - 2.0 } else { x + 2.0 };
                 let half = bh * 0.16;
                 [(ex, ey - half), (ex, ey + half)]
@@ -646,7 +657,7 @@ fn cursor_pixmaps(img: &media::CursorImage) -> Option<(Pixmap, Pixmap)> {
     }
     let mut pm = Pixmap::new(w, h)?;
     let mut sh = Pixmap::new(w, h)?;
-    for ((d, s), v) in pm.data_mut().chunks_exact_mut(4).zip(sh.data_mut().chunks_exact_mut(4)).zip(&img.argb) {
+    for ((d, s), v) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(sh.data_mut().as_chunks_mut::<4>().0.iter_mut()).zip(&img.argb) {
         let a = (v >> 24) as u8;
         d[0] = ((v >> 16) as u8).min(a);
         d[1] = ((v >> 8) as u8).min(a);
@@ -750,6 +761,9 @@ impl Renderer {
 
     fn lut(&mut self, look: &Look) -> Option<std::sync::Arc<crate::color::Cube>> {
         let p = look.lut.as_ref()?;
+        if self.luts.len() >= 8 && !self.luts.contains_key(p) {
+            self.luts.clear();
+        }
         self.luts
             .entry(p.clone())
             .or_insert_with(|| crate::color::Cube::load(p).ok().map(std::sync::Arc::new))
@@ -762,7 +776,7 @@ impl Renderer {
                 self.images.clear();
             }
             let (w, h, mut data) = media::grab_frame(&m.path, 0.0, 4096, 4096).ok()?;
-            for px in data.chunks_exact_mut(4) {
+            for px in data.as_chunks_mut::<4>().0.iter_mut() {
                 let a = px[3] as u32;
                 for c in &mut px[..3] {
                     *c = ((*c as u32 * a + 127) / 255) as u8;
@@ -1223,7 +1237,7 @@ fn adjust_pixels(fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>) ->
     let key = look.chroma_color.map(|c| c as f32);
     let tol = look.chroma_tolerance.clamp(0.01, 1.0) * 441.0;
     let soft = 0.15 * 441.0;
-    for px in pm.data_mut().chunks_exact_mut(4) {
+    for px in pm.data_mut().as_chunks_mut::<4>().0.iter_mut() {
         let a = px[3];
         if a == 0 {
             continue;
@@ -1492,6 +1506,20 @@ mod letter_tests {
     use super::*;
 
     #[test]
+    fn tall_callouts_with_any_tail_do_not_panic() {
+        // a tall, narrow speech bubble used to give clamp() min > max
+        let mut te = TextEngine::default();
+        for style in [BoxStyle::Speech, BoxStyle::Thought, BoxStyle::Burst, BoxStyle::Banner, BoxStyle::ArrowTag, BoxStyle::Ribbon] {
+            for tail in [(-1.0, -1.0), (1.0, 1.0), (0.0, 0.0), (-1.0, 1.0)] {
+                for text in ["Hello\nworld\nagain\nnow", "I", "a\nb\nc\nd\ne\nf\ng\nh"] {
+                    let t = TextAnn { text: text.into(), size: 40.0, style, tail, ..Default::default() };
+                    assert!(te.render(&t, 1.0, usize::MAX).is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn letters_arrive_one_by_one() {
         let mut p = Project { width: 640, height: 360, background: [0, 0, 0, 255], ..Default::default() };
         let t = TextAnn { text: "ABCDEFGH".into(), size: 60.0, background: [0, 0, 0, 0], ..Default::default() };
@@ -1535,7 +1563,7 @@ mod letter_tests {
             c.xform = Xform { cx: 320.0, cy: 180.0, scale: 1.0, rotation: 0.0 };
             q.tracks[0].clips.push(c);
             let pm = r.render(&q, 1.0, 320);
-            assert!(pm.data().chunks_exact(4).filter(|p| p[0] > 60 || p[1] > 60 || p[2] > 60).count() > 200, "{st:?} draws nothing");
+            assert!(pm.data().as_chunks::<4>().0.iter().filter(|p| p[0] > 60 || p[1] > 60 || p[2] > 60).count() > 200, "{st:?} draws nothing");
         }
     }
 

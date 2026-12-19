@@ -574,6 +574,14 @@ pub struct Anim {
     pub ease: Ease,
     /// State at the end of the arrow.
     pub to: AnimState,
+    /// How far along the arrow already was when its clip was cut (0..1):
+    /// the arrow continues from there instead of starting over.
+    #[serde(default)]
+    pub phase: f32,
+    /// For an arrow that was mid-way at a cut, the eased value it had
+    /// reached, so it continues the original curve from the baked state.
+    #[serde(default)]
+    pub norm: f32,
 }
 
 /// State at clip-local time `lt`: each arrow eases from the state the
@@ -586,14 +594,36 @@ pub fn anim_state(anims: &[Anim], lt: f64) -> AnimState {
         if lt < a.start {
             break;
         }
-        let k = if a.duration <= 0.0 { 1.0 } else { ((lt - a.start) / a.duration).clamp(0.0, 1.0) as f32 };
-        let done = k >= 1.0;
-        cur = AnimState::lerp(cur, a.to, a.ease.apply(k));
+        let u = if a.duration <= 0.0 { 1.0 } else { ((lt - a.start) / a.duration).clamp(0.0, 1.0) as f32 };
+        let done = u >= 1.0;
+        let f = a.progress(u);
+        cur = AnimState::lerp(cur, a.to, f);
         if !done {
             break;
         }
     }
     cur
+}
+
+impl Anim {
+    /// Overall progress (0..1, including the part before a cut) at local
+    /// progress `u` through what's left of the arrow.
+    pub fn overall(&self, u: f32) -> f32 {
+        let p = self.phase.clamp(0.0, 1.0);
+        p + (1.0 - p) * u.clamp(0.0, 1.0)
+    }
+    /// Blend factor from the state before this arrow to its end state.
+    pub fn progress(&self, u: f32) -> f32 {
+        let e = self.ease.apply(self.overall(u));
+        let n = self.norm;
+        if n == 0.0 {
+            e
+        } else if (1.0 - n).abs() < 1e-6 {
+            1.0
+        } else {
+            (e - n) / (1.0 - n)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -602,7 +632,7 @@ mod tests {
 
     #[test]
     fn arrows_chain_and_restore() {
-        let mk = |id, start, to| Anim { id, kind: AnimKind::Custom, start, duration: 1.0, ease: Ease::Linear, to };
+        let mk = |id, start, to| Anim { id, kind: AnimKind::Custom, start, duration: 1.0, ease: Ease::Linear, to, phase: 0.0, norm: 0.0 };
         let up = AnimState { scale: 2.0, ..Default::default() };
         let anims = vec![mk(2, 3.0, AnimState::default()), mk(1, 1.0, up)];
         assert_eq!(anim_state(&anims, 0.5), AnimState::default());
@@ -618,7 +648,7 @@ mod tests {
         let mut p = Project::default();
         let mut c = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 10.0);
         let up = AnimState { scale: 2.0, ..Default::default() };
-        c.anims = vec![Anim { id: 1, kind: AnimKind::ScaleUp, start: 5.0, duration: 1.0, ease: Ease::Linear, to: up }, Anim { id: 2, kind: AnimKind::Restore, start: 8.0, duration: 1.0, ease: Ease::Linear, to: AnimState::default() }];
+        c.anims = vec![Anim { id: 1, kind: AnimKind::ScaleUp, start: 5.0, duration: 1.0, ease: Ease::Linear, to: up, phase: 0.0, norm: 0.0 }, Anim { id: 2, kind: AnimKind::Restore, start: 8.0, duration: 1.0, ease: Ease::Linear, to: AnimState::default(), phase: 0.0, norm: 0.0 }];
         let before = |lt: f64| anim_state(&c.anims, lt).scale;
         let (s55, s7, s85) = (before(5.5), before(7.0), before(8.5));
         // trim 2 s off the head: the same footage moments keep their state

@@ -702,6 +702,7 @@ impl Clip {
     /// keep every arrow on the same moment of the footage. An arrow already
     /// under way at the cut becomes the clip's starting state.
     pub fn cut_head_anims(&mut self, cut: f64) {
+        use crate::motion::{Anim, AnimKind, Ease};
         if self.anims.is_empty() || cut == 0.0 {
             return;
         }
@@ -712,20 +713,63 @@ impl Clip {
             return;
         }
         let at_cut = crate::motion::anim_state(&self.anims, cut);
+        let mut sorted = self.anims.clone();
+        sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+        // the arrow under way at the cut (arrows apply one after another:
+        // the first unfinished one blocks the ones after it)
+        let mut active = None;
+        for (i, a) in sorted.iter().enumerate() {
+            if cut < a.start {
+                break;
+            }
+            let u = if a.duration <= 0.0 { 1.0 } else { ((cut - a.start) / a.duration) as f32 };
+            if u < 1.0 {
+                active = Some(i);
+                break;
+            }
+        }
         let first_id = self.anims.iter().map(|a| a.id).max().unwrap_or(0);
-        let mut later: Vec<crate::motion::Anim> = self.anims.iter().filter(|a| a.start >= cut).copied().collect();
-        for a in &mut later {
-            a.start -= cut;
-        }
-        // an arrow cut in half keeps its remaining part
-        if let Some(mid) = self.anims.iter().find(|a| a.start < cut && a.start + a.duration > cut) {
-            let rest = mid.start + mid.duration - cut;
-            later.insert(0, crate::motion::Anim { start: 0.0, duration: rest, ..*mid });
-        }
+        let mut out: Vec<Anim> = vec![];
         if !at_cut.is_identity() {
-            later.insert(0, crate::motion::Anim { id: first_id.wrapping_add(1) | (1 << 62), kind: crate::motion::AnimKind::Custom, start: 0.0, duration: 0.0, ease: crate::motion::Ease::Linear, to: at_cut });
+            out.push(Anim { id: first_id.wrapping_add(1) | (1 << 62), kind: AnimKind::Custom, start: 0.0, duration: 0.0, ease: Ease::Linear, to: at_cut, phase: 0.0, norm: 0.0 });
         }
-        self.anims = later;
+        for (i, a) in sorted.iter().enumerate() {
+            let before_active = match active {
+                Some(ai) => i < ai,
+                None => a.start < cut,
+            };
+            if before_active {
+                continue; // finished before the cut: baked into the state
+            }
+            let mut n = *a;
+            if a.start >= cut {
+                n.start = a.start - cut;
+            } else {
+                // crosses the cut: continue from how far along it was
+                let u = if a.duration <= 0.0 { 1.0 } else { ((cut - a.start) / a.duration).clamp(0.0, 1.0) as f32 };
+                let k = a.overall(u);
+                n.start = 0.0;
+                n.duration = (a.start + a.duration - cut).max(0.0);
+                n.phase = k;
+                if Some(i) == active {
+                    // its starting point is now the baked state: keep the
+                    // original curve from the value it had reached
+                    n.norm = a.ease.apply(k);
+                }
+            }
+            out.push(n);
+        }
+        self.anims = out;
+    }
+
+    /// The clip's own start and end positions for the piece `[a, b]` of it
+    /// (clip-local seconds): with a start→end animation, each piece goes
+    /// from where the whole clip was at `a` to where it was at `b`.
+    pub fn piece_xforms(&self, a: f64, b: f64) -> (Xform, Option<Xform>) {
+        match self.end_xform {
+            None => (self.xform, None),
+            Some(_) => (self.base_xform_at(self.start + a), Some(self.base_xform_at(self.start + b))),
+        }
     }
 
     /// Drop arrows past the clip's end and shorten one that runs over it.
@@ -781,6 +825,11 @@ impl Clip {
         match self.content {
             ClipContent::Media { media_id } => Some(media_id),
             _ => None,
+        }
+    }
+    pub fn set_media_id(&mut self, id: Id) {
+        if let ClipContent::Media { media_id } = &mut self.content {
+            *media_id = id;
         }
     }
     pub fn label(&self, project: &Project) -> String {
@@ -1022,7 +1071,10 @@ impl Project {
         // at the cut, then continues with the later arrows
         right.anims = c.anims.clone();
         right.cut_head_anims(left_dur);
+        // a start→end animation: each half keeps its part of the motion
+        (right.xform, right.end_xform) = c.piece_xforms(left_dur, c.duration);
         let left = &mut self.tracks[ti].clips[ci];
+        (left.xform, left.end_xform) = c.piece_xforms(0.0, left_dur);
         left.duration = left_dur;
         left.trans_out = None;
         left.fade_out = 0.0;
@@ -1066,12 +1118,14 @@ impl Project {
                 } else if cs < a && ce > b {
                     // spans the range: keep both sides
                     let mut left = c.clone();
+                    (left.xform, left.end_xform) = c.piece_xforms(0.0, a - cs);
                     left.duration = a - cs;
                     left.trans_out = None;
                     left.fade_out = 0.0;
                     left.clip_tail_anims();
                     let mut right = c;
                     let cut = b - cs;
+                    (right.xform, right.end_xform) = right.piece_xforms(cut, right.duration);
                     right.src_in += cut * right.speed;
                     right.duration -= cut;
                     right.cut_head_anims(cut);
@@ -1083,6 +1137,7 @@ impl Project {
                 } else if cs < a {
                     // overlaps the start of the range: trim tail
                     let mut c = c;
+                    (c.xform, c.end_xform) = c.piece_xforms(0.0, a - cs);
                     c.duration = a - cs;
                     c.trans_out = None;
                     c.fade_out = 0.0;
@@ -1092,6 +1147,7 @@ impl Project {
                     // overlaps the end of the range: trim head
                     let mut c = c;
                     let cut = b - cs;
+                    (c.xform, c.end_xform) = c.piece_xforms(cut, c.duration);
                     c.src_in += cut * c.speed;
                     c.duration -= cut;
                     c.cut_head_anims(cut);
@@ -1456,9 +1512,9 @@ impl Project {
             self.tracks[ti].clips = keep;
         }
         let mut tids = std::collections::HashSet::new();
-        for ti in 0..self.tracks.len() {
-            if !tids.insert(self.tracks[ti].id) {
-                self.tracks[ti].id = self.next_id;
+        for t in &mut self.tracks {
+            if !tids.insert(t.id) {
+                t.id = self.next_id;
                 self.next_id += 1;
             }
         }
@@ -1588,6 +1644,82 @@ mod tests {
         let id = c.id;
         p.place_clip(c, 0);
         (p, id)
+    }
+
+    fn arrow(id: u64, start: f64, duration: f64, ease: crate::motion::Ease, scale: f32) -> crate::motion::Anim {
+        crate::motion::Anim { id, kind: crate::motion::AnimKind::Custom, start, duration, ease, to: crate::motion::AnimState { scale, ..Default::default() }, phase: 0.0, norm: 0.0 }
+    }
+
+    #[test]
+    fn cut_keeps_blocked_arrows_and_their_progress() {
+        use crate::motion::{Ease, anim_state};
+        // A 0–4 s → scale 2, B 1–11 s → scale 0.5 (blocked until A ends)
+        let (mut p, id) = proj_with_clip(20.0);
+        p.clip_mut(id).unwrap().anims = vec![arrow(1, 0.0, 4.0, Ease::Linear, 2.0), arrow(2, 1.0, 10.0, Ease::Linear, 0.5)];
+        let whole = p.clip(id).unwrap().anims.clone();
+        assert!((anim_state(&whole, 5.0).scale - 1.4).abs() < 1e-4);
+        for cut in [0.5, 2.0, 3.5, 4.5, 6.0] {
+            let (mut q, qid) = (p.clone(), id);
+            let r = q.split_clip(qid, cut).unwrap();
+            let right = q.clip(r).unwrap();
+            for t in [cut + 0.01, 4.0, 5.0, 7.0, 10.0, 12.0] {
+                if t < cut {
+                    continue;
+                }
+                let want = anim_state(&whole, t).scale;
+                let got = anim_state(&right.anims, t - cut).scale;
+                assert!((want - got).abs() < 1e-3, "cut {cut} t {t}: {want} vs {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn cut_through_an_eased_arrow_follows_the_curve() {
+        use crate::motion::{Ease, anim_state};
+        let (mut p, id) = proj_with_clip(20.0);
+        p.clip_mut(id).unwrap().anims = vec![arrow(1, 0.0, 10.0, Ease::In, 3.0)];
+        let whole = p.clip(id).unwrap().anims.clone();
+        assert!((anim_state(&whole, 6.0).scale - 1.432).abs() < 1e-3);
+        let r = p.split_clip(id, 4.0).unwrap();
+        let right = p.clip(r).unwrap();
+        for t in [4.0, 5.0, 6.0, 8.0, 10.0, 15.0] {
+            let want = anim_state(&whole, t).scale;
+            let got = anim_state(&right.anims, t - 4.0).scale;
+            assert!((want - got).abs() < 1e-3, "t {t}: {want} vs {got}");
+        }
+        // cut again inside the piece: still on the curve
+        let r2 = p.split_clip(r, 7.0).unwrap();
+        let again = p.clip(r2).unwrap();
+        assert!((anim_state(&again.anims, 1.0).scale - anim_state(&whole, 8.0).scale).abs() < 1e-3);
+    }
+
+    #[test]
+    fn split_keeps_a_start_to_end_move_continuous() {
+        let (mut p, id) = proj_with_clip(10.0);
+        {
+            let c = p.clip_mut(id).unwrap();
+            c.xform = Xform { cx: 100.0, cy: 100.0, scale: 1.0, rotation: 0.0 };
+            c.end_xform = Some(Xform { cx: 900.0, cy: 500.0, scale: 2.0, rotation: 90.0 });
+        }
+        let at_cut = p.clip(id).unwrap().base_xform_at(4.0);
+        let r = p.split_clip(id, 4.0).unwrap();
+        let (l, rc) = (p.clip(id).unwrap(), p.clip(r).unwrap());
+        assert_eq!(l.end_xform, Some(at_cut));
+        assert_eq!(rc.xform, at_cut);
+        assert_eq!(l.base_xform_at(4.0 - 1e-9).cx.round(), at_cut.cx.round());
+        assert_eq!(rc.end_xform.unwrap().cx, 900.0);
+        assert_eq!(l.xform.cx, 100.0);
+        // cut_range too
+        let (mut p, id) = proj_with_clip(10.0);
+        {
+            let c = p.clip_mut(id).unwrap();
+            c.end_xform = Some(Xform { cx: 900.0, ..c.xform });
+        }
+        let orig = p.clip(id).unwrap().clone();
+        p.cut_range(2.0, 5.0, false);
+        let clips = &p.tracks[0].clips;
+        assert_eq!(clips[0].end_xform, Some(orig.base_xform_at(2.0)));
+        assert_eq!(clips[1].xform, orig.base_xform_at(5.0));
     }
 
     #[test]

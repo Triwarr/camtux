@@ -55,9 +55,9 @@ fn anim_demo(k: AnimKind) -> Project {
     let to = if k == AnimKind::Restore { AnimState::default() } else { to };
     // Restore needs something to undo: tilt and grow first
     if k == AnimKind::Restore {
-        c.anims.push(Anim { id: 1, kind: AnimKind::Custom, start: 0.0, duration: 0.0, ease: Ease::Linear, to: AnimState { scale: 1.3, rot: -10.0, ..Default::default() } });
+        c.anims.push(Anim { id: 1, kind: AnimKind::Custom, start: 0.0, duration: 0.0, ease: Ease::Linear, to: AnimState { scale: 1.3, rot: -10.0, ..Default::default() }, phase: 0.0, norm: 0.0 });
     }
-    c.anims.push(Anim { id: 2, kind: k, start: 0.3, duration: 1.0, ease: Ease::InOut, to });
+    c.anims.push(Anim { id: 2, kind: k, start: 0.3, duration: 1.0, ease: Ease::InOut, to, phase: 0.0, norm: 0.0 });
     p
 }
 
@@ -241,10 +241,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.lib_name).hint_text("Asset name").desired_width(ui.available_width() - 60.0));
             let can = self.selected.is_some() && !self.lib_name.trim().is_empty();
-            let replacing = self.lib_confirm_replace.as_deref() == Some(self.lib_name.trim());
+            let replacing = self.lib_confirm_replace.as_deref() == Some(library::clean_name(&self.lib_name).as_str());
             if ui.add_enabled(can, egui::Button::new(if replacing { "Replace" } else { "Save" })).clicked() {
                 let ids: Vec<Id> = self.selected.into_iter().collect();
-                let replace = self.lib_confirm_replace.as_deref() == Some(self.lib_name.trim());
+                let replace = replacing;
                 match library::save_user(&self.project, &ids, &self.lib_name, replace) {
                     Ok(_) => {
                         self.status = format!("Saved \"{}\" to your library", self.lib_name.trim());
@@ -504,7 +504,7 @@ impl App {
         let fit = size.map(|(sw, sh)| (w / sw.max(1.0)).min(h / sh.max(1.0))).unwrap_or(1.0);
         let to = k.target(prev, base, fit, (w, h));
         let duration = dur.min((c.duration - lt).max(0.05));
-        c.anims.push(Anim { id, kind: k, start: lt, duration, ease, to });
+        c.anims.push(Anim { id, kind: k, start: lt, duration, ease, to, phase: 0.0, norm: 0.0 });
         self.sel_anim = Some(id);
         self.status = format!("Added {} at {}", k.label(), fmt_time(c.start + lt));
     }

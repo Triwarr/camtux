@@ -545,7 +545,7 @@ impl App {
                     Drag::Move { id, grab, .. } => {
                         let dur = self.project.clip(id).map(|c| c.duration).unwrap_or(0.0);
                         let start = self.snap((t - grab).max(0.0), Some(id), dur);
-                        let to_track = track_at(p.y.clamp(rect.top() + RULER_H + 1.0, rect.bottom() - 1.0)).unwrap_or(0);
+                        let to_track = track_at(p.y.clamp(rect.top() + RULER_H + 1.0, (rect.bottom() - 1.0).max(rect.top() + RULER_H + 1.0))).unwrap_or(0);
                         self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start });
                     }
                     Drag::EnvPoint { id, idx } => {
@@ -697,6 +697,12 @@ impl App {
             if let Some(o) = self.tl.trim_orig.as_ref().filter(|o| o.id == id) {
                 cm.anims = o.anims.clone();
                 cm.cut_head_anims(ns - o.start);
+                // a start→end animation keeps its positions on the content
+                if ns > o.start {
+                    (cm.xform, cm.end_xform) = o.piece_xforms(ns - o.start, o.duration);
+                } else {
+                    (cm.xform, cm.end_xform) = (o.xform, o.end_xform);
+                }
             }
         } else {
             let mut hi = next_start;
@@ -709,6 +715,11 @@ impl App {
             if let Some(o) = self.tl.trim_orig.as_ref().filter(|o| o.id == id) {
                 cm.anims = o.anims.clone();
                 cm.clip_tail_anims();
+                if cm.duration < o.duration {
+                    (cm.xform, cm.end_xform) = o.piece_xforms(0.0, cm.duration);
+                } else {
+                    (cm.xform, cm.end_xform) = (o.xform, o.end_xform);
+                }
             }
         }
     }

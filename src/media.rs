@@ -409,12 +409,25 @@ pub fn cursor_log_cached(path: &Path) -> std::sync::Arc<CursorLog> {
 
 /// Read a cursor log: the current format, or the older plain list of
 /// (t, x, y) samples.
+/// Largest cursor log CamTux reads (the recorder stays well under it).
+pub const CURSOR_LOG_MAX_BYTES: u64 = 64 << 20;
+
+/// A cursor log is present but too large to read.
+pub fn cursor_log_too_big(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > CURSOR_LOG_MAX_BYTES)
+}
+
 pub fn load_cursor_log(path: &Path) -> CursorLog {
-    if std::fs::metadata(path).map(|m| m.len() > 64 << 20).unwrap_or(true) {
+    if std::fs::metadata(path).map(|m| m.len() > CURSOR_LOG_MAX_BYTES).unwrap_or(true) {
         return CursorLog::default();
     }
     let Ok(s) = std::fs::read_to_string(path) else { return CursorLog::default() };
-    if let Ok(l) = serde_json::from_str::<CursorLog>(&s) {
+    if let Ok(mut l) = serde_json::from_str::<CursorLog>(&s) {
+        // finite, sane, in-order samples only (a hand-edited log can't make
+        // effects or click tracks run off to absurd times)
+        l.samples.retain(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite() && (-60.0..=7.0 * 86400.0).contains(&s.0));
+        l.samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        l.images.retain(|i| i.w <= 512 && i.h <= 512 && i.argb.len() == i.w as usize * i.h as usize);
         return l;
     }
     let old = serde_json::from_str::<Vec<(f32, f32, f32)>>(&s).unwrap_or_default();

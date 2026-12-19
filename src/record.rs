@@ -306,6 +306,7 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
         }
         let mut last_fetch = Instant::now();
         let mut last_child = 0u32;
+        let mut image_px = 0usize;
         while !stop.load(Ordering::Relaxed) {
             // safety net for X servers that don't send cursor events
             if layer && last_fetch.elapsed() >= Duration::from_secs(1) {
@@ -325,7 +326,13 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 changed = false;
                 last_fetch = Instant::now();
                 serial = img.cursor_serial;
-                if !log.images.iter().any(|i| i.serial == serial) && log.images.len() < 256 {
+                if !log.images.iter().any(|i| i.serial == serial)
+                    && log.images.len() < 256
+                    && img.width <= 512
+                    && img.height <= 512
+                    && image_px + img.cursor_image.len() <= MAX_IMAGE_PX
+                {
+                    image_px += img.cursor_image.len();
                     log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
                 }
             }
@@ -341,15 +348,37 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 let m = u16::from(r.mask);
                 let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1);
                 let p = CursorSample(t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1, buttons, serial);
-                if log.samples.last().map(|l| l.1 != p.1 || l.2 != p.2 || l.3 != p.3 || l.4 != p.4).unwrap_or(true) {
+                // keep the log readable however long the recording runs:
+                // past SOFT samples only ~10 a second (button changes
+                // always), and nothing past HARD
+                let n = log.samples.len();
+                let keep = match log.samples.last() {
+                    None => true,
+                    Some(l) if l.3 != p.3 => n < HARD_SAMPLES,
+                    Some(l) if n >= SOFT_SAMPLES => n < HARD_SAMPLES - 50_000 && p.0 - l.0 >= 0.1 && (l.1 != p.1 || l.2 != p.2 || l.4 != p.4),
+                    Some(l) => l.1 != p.1 || l.2 != p.2 || l.4 != p.4,
+                };
+                if keep {
                     log.samples.push(p);
                 }
             }
             std::thread::sleep(Duration::from_millis(16));
         }
-        let _ = std::fs::write(&path, serde_json::to_string(&log).unwrap_or_default());
+        // atomic: a reader never sees half a log
+        let tmp = path.with_extension("json.part");
+        if std::fs::write(&tmp, serde_json::to_string(&log).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
     })
 }
+
+/// Cursor samples a recording logs at full rate (~4 h of constant
+/// movement), and in total: each is ~40 bytes of JSON, so a full log stays
+/// under [`crate::media::CURSOR_LOG_MAX_BYTES`].
+const SOFT_SAMPLES: usize = 900_000;
+const HARD_SAMPLES: usize = 1_300_000;
+/// Cursor image pixels kept (each is up to ~11 bytes of JSON).
+const MAX_IMAGE_PX: usize = 600_000;
 
 /// Move a cursor log's samples `lead` seconds earlier, so they line up with
 /// a video whose first frame arrived `lead` seconds after logging began.
@@ -501,7 +530,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
                 Some((x, y, w, h)) => {
                     let x = x.min(sw.saturating_sub(16));
                     let y = y.min(sh.saturating_sub(16));
-                    (x, y, w.clamp(16, sw - x), h.clamp(16, sh - y))
+                    (x, y, w.clamp(16, sw.saturating_sub(x).max(16)), h.clamp(16, sh.saturating_sub(y).max(16)))
                 }
                 None => (0, 0, sw, sh),
             };

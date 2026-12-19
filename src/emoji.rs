@@ -249,7 +249,7 @@ mod tests {
             assert!(svg_path(&thumbs.slug_for(t)).unwrap().exists(), "{}", thumbs.slug_for(t));
         }
         let pm = rasterize("grinning-face", 128).expect("render");
-        let opaque = pm.data().chunks_exact(4).filter(|p| p[3] > 200).count();
+        let opaque = pm.data().as_chunks::<4>().0.iter().filter(|p| p[3] > 200).count();
         assert!(opaque > 128 * 128 / 3, "grinning face mostly empty");
         // every group has something
         for g in &GROUPS[..9] {

@@ -206,6 +206,9 @@ pub struct App {
     pub jobs: crate::extras::Jobs,
     pub duck_db: f32,
     pub clipboard: Vec<Clip>,
+    /// The media the copied clips use, so a paste (in this project or
+    /// another one) finds the same file by path, never by a stale id.
+    pub clipboard_media: Vec<MediaItem>,
     pub snapping: bool,
     pub last_autosave: Instant,
     pub recents: Vec<PathBuf>,
@@ -347,6 +350,7 @@ impl App {
             jobs: Default::default(),
             duck_db: -14.0,
             clipboard: vec![],
+            clipboard_media: vec![],
             snapping: true,
             last_autosave: Instant::now(),
             recents: App::load_recents(),
@@ -397,6 +401,9 @@ impl App {
         self.thumbs.clear();
         self.peaks.clear();
         self.last_sent = None;
+        // (the clipboard stays: paste finds its media by path)
+        self.cursor_layer_cache.clear();
+        self.sel_anim = None;
         // regenerate thumbnails and waveforms
         for m in self.project.media.clone() {
             self.spawn_assets(m);
@@ -420,6 +427,10 @@ impl App {
     }
 
     pub fn open_path(&mut self, p: &Path) {
+        if self.recording_busy() {
+            self.status = "Stop the recording before opening another project.".into();
+            return;
+        }
         self.open_path_inner(p);
         // emoji need the pack on this machine
         let uses_emoji = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| matches!(&c.content, ClipContent::Shape(s) if s.kind == ShapeKind::Emoji));
@@ -485,7 +496,23 @@ impl App {
         }
     }
 
+    /// A recording is under way (or still being stopped and imported):
+    /// switching projects now would lose it.
+    pub fn recording_busy(&self) -> bool {
+        !matches!(self.rec_state, RecState::Idle) || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop
+    }
+
     fn request(&mut self, what: Pending, ctx: &egui::Context) {
+        if matches!(what, Pending::Quit) {
+            // the window's close handler finishes a recording before quitting
+            // and asks about unsaved changes
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.recording_busy() {
+            self.status = "Stop the recording before opening another project.".into();
+            return;
+        }
         if self.dirty() {
             self.pending = Some(what);
         } else {
@@ -494,6 +521,10 @@ impl App {
     }
 
     fn do_pending(&mut self, what: Pending, ctx: &egui::Context) {
+        if !matches!(what, Pending::Quit) && self.recording_busy() {
+            self.status = "Stop the recording before opening another project.".into();
+            return;
+        }
         match what {
             Pending::New => self.reset_with(Project::default(), None),
             Pending::OpenPath(p) => self.open_path(&p),
@@ -639,6 +670,9 @@ impl App {
                     if self.project.media(m.id).is_none() {
                         self.project.media.push(m.clone());
                         self.status = format!("Imported {}", m.name());
+                        if m.cursor_log.as_deref().is_some_and(crate::media::cursor_log_too_big) {
+                            self.status = format!("Imported {} (its cursor log is too large to use: cursor effects and click sounds are off)", m.name());
+                        }
                     }
                     if let Some(pl) = r.place {
                         self.add_media_clip(m.id, pl);
@@ -1320,14 +1354,15 @@ impl App {
             ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
             ui.style_mut().visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
             ui.menu_button("File", |ui| {
-                if ui.button("New project        Ctrl+N").clicked() {
+                let busy = self.recording_busy();
+                if ui.add_enabled(!busy, egui::Button::new("New project        Ctrl+N")).clicked() {
                     self.request(Pending::New, &ctx);
                 }
-                if ui.button("Open project…      Ctrl+O").clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Open project…      Ctrl+O")).clicked() {
                     self.request(Pending::Open, &ctx);
                 }
                 let recents = self.recents.clone();
-                ui.add_enabled_ui(!recents.is_empty(), |ui| {
+                ui.add_enabled_ui(!busy && !recents.is_empty(), |ui| {
                     ui.menu_button("Open recent", |ui| {
                         for r in recents {
                             if ui.button(r.display().to_string()).clicked() {
@@ -1971,7 +2006,9 @@ impl eframe::App for App {
                 } else if states.contains(&ClickState::Ready) {
                     self.status = "Click sounds ready".into();
                 }
-                if states.contains(&ClickState::Ready) {
+                // never restart under a narration take: its timing is tied
+                // to this playback; the clicks are there next time
+                if states.contains(&ClickState::Ready) && self.narration.is_none() {
                     self.restart_playback();
                 }
             }

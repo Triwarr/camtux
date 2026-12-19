@@ -702,7 +702,7 @@ pub fn apply_overlays(pm: &mut Pixmap, overlays: &[([u8; 3], f32, BlendMode)]) {
         }
         let o = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
         let screen = mode == BlendMode::Screen;
-        for px in pm.data_mut().chunks_exact_mut(4) {
+        for px in pm.data_mut().as_chunks_mut::<4>().0.iter_mut() {
             let a = px[3] as f32;
             if a == 0.0 {
                 continue;
@@ -867,7 +867,7 @@ fn noise(pm: &mut Pixmap, s: f32, seed: u32) {
         return;
     }
     let mut st = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453) | 1;
-    for px in pm.data_mut().chunks_exact_mut(4) {
+    for px in pm.data_mut().as_chunks_mut::<4>().0.iter_mut() {
         st ^= st << 13;
         st ^= st >> 17;
         st ^= st << 5;
