@@ -33,6 +33,8 @@ pub struct RecordSettings {
     pub out_root: PathBuf,
     /// X11 only: (x, y, w, h) instead of the whole screen.
     pub area: Option<(u32, u32, u32, u32)>,
+    /// X11: record the cursor as its own layer (resize, hide, smooth later).
+    pub cursor_layer: bool,
 }
 
 impl Default for RecordSettings {
@@ -50,6 +52,7 @@ impl Default for RecordSettings {
                 .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
                 .join("CamTux"),
             area: None,
+            cursor_layer: true,
         }
     }
 }
@@ -228,28 +231,82 @@ fn audio_cmd(source: &str, out: &Path) -> Command {
     c
 }
 
+/// Voice narration: record a microphone (None = the default one) to a WAV
+/// file. Stop with [`stop_narration`].
+pub fn start_narration(mic: Option<&str>, out: &Path) -> Result<std::process::Child> {
+    if let Some(d) = out.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    audio_cmd(mic.unwrap_or("default"), out).spawn().context("could not start ffmpeg for the microphone")
+}
+
+/// Ask a narration recorder to finish its file, then wait for it (≤ 5 s).
+pub fn stop_narration(mut child: std::process::Child) {
+    if let Some(stdin) = child.stdin.as_mut() {
+        let _ = stdin.write_all(b"q");
+        let _ = stdin.flush();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn x11_screen_size() -> Option<(u32, u32)> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let s = &conn.setup().roots[screen];
     Some((s.width_in_pixels as u32, s.height_in_pixels as u32))
 }
 
-fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32)) -> std::thread::JoinHandle<()> {
+/// True when the X server can hand out cursor images (XFixes 4+), so the
+/// cursor can be recorded as its own editable layer.
+fn xfixes_cursor_images() -> bool {
+    use x11rb::protocol::xfixes::ConnectionExt;
+    let Ok((conn, _)) = x11rb::connect(None) else { return false };
+    conn.xfixes_query_version(4, 0).ok().and_then(|c| c.reply().ok()).is_some_and(|v| v.major_version >= 2)
+}
+
+/// Log cursor position, pressed buttons and (when `layer`) every cursor
+/// image, ~60 times a second, into `path` as a [`crate::media::CursorLog`].
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        use crate::media::{CursorImage, CursorLog, CursorSample};
+        use x11rb::protocol::xfixes::ConnectionExt as _;
         use x11rb::protocol::xproto::ConnectionExt;
         let Ok((conn, screen)) = x11rb::connect(None) else { return };
+        if layer {
+            let _ = conn.xfixes_query_version(4, 0).map(|c| c.reply());
+        }
         let root = conn.setup().roots[screen].root;
         let t0 = Instant::now();
-        let mut log: Vec<(f32, f32, f32)> = vec![];
+        let mut log = CursorLog { layer, ..Default::default() };
+        let mut serial = 0u32;
         while !stop.load(Ordering::Relaxed) {
-            if let Ok(cookie) = conn.query_pointer(root)
-                && let Ok(r) = cookie.reply() {
-                    let t = t0.elapsed().as_secs_f32();
-                    let p = (t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1);
-                    if log.last().map(|l| l.1 != p.1 || l.2 != p.2).unwrap_or(true) {
-                        log.push(p);
-                    }
+            if layer
+                && let Ok(c) = conn.xfixes_get_cursor_image()
+                && let Ok(img) = c.reply()
+            {
+                serial = img.cursor_serial;
+                if !log.images.iter().any(|i| i.serial == serial) && log.images.len() < 256 {
+                    log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
                 }
+            }
+            if let Ok(cookie) = conn.query_pointer(root)
+                && let Ok(r) = cookie.reply()
+            {
+                let t = t0.elapsed().as_secs_f32();
+                let m = u16::from(r.mask);
+                let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1);
+                let p = CursorSample(t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1, buttons, serial);
+                if log.samples.last().map(|l| l.1 != p.1 || l.2 != p.2 || l.3 != p.3 || l.4 != p.4).unwrap_or(true) {
+                    log.samples.push(p);
+                }
+            }
             std::thread::sleep(Duration::from_millis(16));
         }
         let _ = std::fs::write(&path, serde_json::to_string(&log).unwrap_or_default());
@@ -388,15 +445,18 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
                 }
                 None => (0, 0, sw, sh),
             };
+            // with an editable cursor layer the video has no cursor and
+            // CamTux draws the logged one (resizable, hideable, smoothable)
+            let layer = settings.cursor_layer && xfixes_cursor_images();
             let mut c = ff();
-            c.args(["-f", "x11grab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
+            c.args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
                 .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                 .args(["-i", &format!("{display}+{x},{y}")])
                 .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
                 .arg(&screen);
             procs.push(Proc::new("screen", c.spawn().context("could not start ffmpeg")?, Stop::Quit, Some(screen.clone())));
             let stop = Arc::new(AtomicBool::new(false));
-            cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop, (x as f32, y as f32))));
+            cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop, (x as f32, y as f32), layer)));
         }
         files.screen = Some(screen);
     }
@@ -674,6 +734,6 @@ mod tests {
         eprintln!("duration {} {}x{}", m.duration, m.width, m.height);
         assert!(m.duration > 2.0);
         let log = crate::media::load_cursor_log(&f.dir.join("cursor.json"));
-        eprintln!("cursor samples: {}", log.len());
+        eprintln!("cursor samples: {} images: {} layer: {}", log.samples.len(), log.images.len(), log.layer);
     }
 }

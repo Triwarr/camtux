@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.6.0 — 2026-12-19
+
+Five new sections in the left rail, all written from scratch for CamTux.
+
+**Library**
+- 19 ready-made, animated assets in 7 groups: titles (title card, bold, light, quote),
+  lower thirds (classic, pill, right-side), chapters (chapter, step label), calls to
+  action (button, like & share, social handle), callouts (click here, highlight + label,
+  headline banner), intros & outros (3-2-1 countdown, end card) and backdrops
+- Live preview tiles; double-click or "Add at playhead" puts the asset on free tracks
+- Save any selected clip to your own library and reuse it in any project
+
+**Behaviors**
+- 18 presets (pop up, fade, fly in, shift, drift, pulse, wiggle, jump & fall, explode,
+  reveal, spin, float, heartbeat, swing, shake, blink, unfold, dream)
+- Each has an In, a During (looping) and an Out stage; change any stage's style, timing,
+  loop time and intensity. Works on text, shapes, images and video
+- A badge on the clip shows its behavior
+
+**Animations**
+- Animation arrows on clips: scale up/down, scale to fit, tilt left/right, fade in/out,
+  move left/right/up/down, restore and custom, with 7 easing curves
+- Edit each arrow's start, length, easing and end values; dragging the clip on the
+  canvas after an arrow changes where that arrow ends
+- Smart focus: zooms in automatically wherever the cursor settles in a screen recording
+
+**Cursor Effects**
+- Highlight, glow, spotlight (dims the rest) and a magnifying lens that follows the cursor
+- Left- and right-click effects: rings, ripple, burst, target, dot
+- New "Editable cursor" recording option (X11): the cursor is logged with its real
+  images instead of being burnt into the video, so you can resize, hide, shadow and
+  smooth it afterwards
+- Cursor logs now record clicks; older recordings keep working
+
+**Voice Narration**
+- Record your voice while the timeline plays; the recording goes on its own Narration
+  track at the right time. Optionally mutes the timeline (no echo without headphones)
+
 ## 0.5.0 — 2026-12-18
 
 **Drag and drop from the desktop**

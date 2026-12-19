@@ -391,16 +391,120 @@ impl Look {
     }
 }
 
+/// What happens where the mouse is clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ClickFx {
+    #[default]
+    None,
+    Rings,
+    Ripple,
+    Burst,
+    Target,
+    Dot,
+}
+
+impl ClickFx {
+    pub const ALL: [ClickFx; 6] = [ClickFx::None, ClickFx::Rings, ClickFx::Ripple, ClickFx::Burst, ClickFx::Target, ClickFx::Dot];
+    pub fn label(self) -> &'static str {
+        match self {
+            ClickFx::None => "None",
+            ClickFx::Rings => "Rings",
+            ClickFx::Ripple => "Ripple",
+            ClickFx::Burst => "Burst",
+            ClickFx::Target => "Target",
+            ClickFx::Dot => "Dot",
+        }
+    }
+}
+
+fn d_dim() -> f32 {
+    0.6
+}
+fn d_spot_r() -> f32 {
+    170.0
+}
+fn d_mag() -> f32 {
+    2.0
+}
+fn d_mag_r() -> f32 {
+    120.0
+}
+fn d_click_color() -> [u8; 4] {
+    [255, 255, 255, 230]
+}
+fn one32() -> f32 {
+    1.0
+}
+
+/// Cursor effects for a screen recording with a cursor log.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CursorFx {
     pub highlight: bool,
     pub color: [u8; 4],
     pub radius: f32,
+    /// Dim everything but a circle around the cursor.
+    #[serde(default)]
+    pub spotlight: bool,
+    #[serde(default = "d_dim")]
+    pub spot_dim: f32,
+    #[serde(default = "d_spot_r")]
+    pub spot_radius: f32,
+    /// A magnifying lens that follows the cursor.
+    #[serde(default)]
+    pub magnify: bool,
+    #[serde(default = "d_mag")]
+    pub mag_zoom: f32,
+    #[serde(default = "d_mag_r")]
+    pub mag_radius: f32,
+    /// Soft glow around the cursor.
+    #[serde(default)]
+    pub glow: bool,
+    #[serde(default)]
+    pub left_click: ClickFx,
+    #[serde(default)]
+    pub right_click: ClickFx,
+    #[serde(default = "d_click_color")]
+    pub click_color: [u8; 4],
+    /// Editable-cursor recordings only: size, hiding, drop shadow.
+    #[serde(default = "one32")]
+    pub cursor_scale: f32,
+    #[serde(default)]
+    pub hide_cursor: bool,
+    #[serde(default)]
+    pub shadow: bool,
+    /// Seconds of smoothing either side (0 = off).
+    #[serde(default)]
+    pub smoothing: f32,
 }
 
 impl Default for CursorFx {
     fn default() -> Self {
-        Self { highlight: false, color: [255, 220, 40, 110], radius: 34.0 }
+        Self {
+            highlight: false,
+            color: [255, 220, 40, 110],
+            radius: 34.0,
+            spotlight: false,
+            spot_dim: d_dim(),
+            spot_radius: d_spot_r(),
+            magnify: false,
+            mag_zoom: d_mag(),
+            mag_radius: d_mag_r(),
+            glow: false,
+            left_click: ClickFx::None,
+            right_click: ClickFx::None,
+            click_color: d_click_color(),
+            cursor_scale: 1.0,
+            hide_cursor: false,
+            shadow: false,
+            smoothing: 0.0,
+        }
+    }
+}
+
+impl CursorFx {
+    /// Anything to draw on top of the video?
+    pub fn any(&self) -> bool {
+        self.highlight || self.spotlight || self.magnify || self.glow || self.left_click != ClickFx::None || self.right_click != ClickFx::None
     }
 }
 
@@ -442,6 +546,12 @@ pub struct Clip {
     /// Animate from `xform` at the clip start to this at the clip end.
     #[serde(default)]
     pub end_xform: Option<Xform>,
+    /// In / During / Out motion preset.
+    #[serde(default)]
+    pub behavior: Option<crate::motion::Behavior>,
+    /// Animation arrows (scale up, tilt, restore…).
+    #[serde(default)]
+    pub anims: Vec<crate::motion::Anim>,
 }
 
 fn one() -> f64 {
@@ -474,6 +584,35 @@ impl Clip {
     }
     /// Position/size at timeline time `t`, including any animation.
     pub fn xform_at(&self, t: f64) -> Xform {
+        let base = self.base_xform_at(t);
+        if self.anims.is_empty() {
+            base
+        } else {
+            crate::motion::anim_state(&self.anims, t - self.start).apply(base)
+        }
+    }
+    /// Animation-arrow state at timeline time `t`.
+    pub fn anim_state(&self, t: f64) -> crate::motion::AnimState {
+        crate::motion::anim_state(&self.anims, t - self.start)
+    }
+    /// Make the clip appear at `want` at time `t`. Edits after an animation
+    /// arrow change that arrow's end position (so the move stays animated);
+    /// otherwise the clip's own position changes.
+    pub fn set_visible_xform(&mut self, t: f64, want: Xform) {
+        let lt = t - self.start;
+        let base = self.base_xform_at(t);
+        let last = self.anims.iter_mut().filter(|a| a.start < lt).max_by(|a, b| a.start.total_cmp(&b.start));
+        if let Some(a) = last {
+            a.to.scale = want.scale / base.scale.max(0.001);
+            a.to.dx = want.cx - base.cx;
+            a.to.dy = want.cy - base.cy;
+            a.to.rot = want.rotation - base.rotation;
+            return;
+        }
+        *self.xform_mut_at(t) = want;
+    }
+    /// Position before animation arrows (includes the start→end animation).
+    pub fn base_xform_at(&self, t: f64) -> Xform {
         match self.end_xform {
             None => self.xform,
             Some(e) => {
@@ -701,6 +840,8 @@ impl Project {
             speed: 1.0,
             look: Look::default(),
             end_xform: None,
+            behavior: None,
+            anims: vec![],
         }
     }
 
@@ -741,10 +882,31 @@ impl Project {
         right.src_in = c.src_in + left_dur * c.speed;
         right.trans_in = None;
         right.fade_in = 0.0;
+        // behaviors: the left half keeps the entrance, the right the exit
+        if let Some(b) = &mut right.behavior {
+            b.in_style = crate::motion::Stage::None;
+        }
+        // animation arrows: the right half starts where the left one was
+        // at the cut, then continues with the later arrows
+        if !c.anims.is_empty() {
+            let at_cut = crate::motion::anim_state(&c.anims, left_dur);
+            let mut later: Vec<crate::motion::Anim> = c.anims.iter().filter(|a| a.start >= left_dur).copied().collect();
+            for a in &mut later {
+                a.start -= left_dur;
+            }
+            if !at_cut.is_identity() {
+                later.insert(0, crate::motion::Anim { id: self.new_id(), kind: crate::motion::AnimKind::Custom, start: 0.0, duration: 0.0, ease: crate::motion::Ease::Linear, to: at_cut });
+            }
+            right.anims = later;
+        }
         let left = &mut self.tracks[ti].clips[ci];
         left.duration = left_dur;
         left.trans_out = None;
         left.fade_out = 0.0;
+        if let Some(b) = &mut left.behavior {
+            b.out_style = crate::motion::Stage::None;
+        }
+        left.anims.retain(|a| a.start < left_dur);
         self.tracks[ti].clips.push(right);
         self.tracks[ti].sort();
         Some(new_id)
@@ -1108,6 +1270,28 @@ impl Project {
                         l.lut = None;
                     }
                 c.cursor.radius = finf(c.cursor.radius, 1.0, 500.0, 34.0);
+                c.cursor.spot_dim = finf(c.cursor.spot_dim, 0.0, 1.0, 0.6);
+                c.cursor.spot_radius = finf(c.cursor.spot_radius, 10.0, 2000.0, 170.0);
+                c.cursor.mag_zoom = finf(c.cursor.mag_zoom, 1.0, 6.0, 2.0);
+                c.cursor.mag_radius = finf(c.cursor.mag_radius, 10.0, 1000.0, 120.0);
+                c.cursor.cursor_scale = finf(c.cursor.cursor_scale, 0.25, 8.0, 1.0);
+                c.cursor.smoothing = finf(c.cursor.smoothing, 0.0, 2.0, 0.0);
+                if let Some(b) = &mut c.behavior {
+                    b.in_dur = finf(b.in_dur, 0.0, 30.0, 0.6);
+                    b.out_dur = finf(b.out_dur, 0.0, 30.0, 0.5);
+                    b.loop_secs = finf(b.loop_secs, 0.1, 60.0, 1.6);
+                    b.intensity = finf(b.intensity, 0.1, 3.0, 1.0);
+                }
+                c.anims.truncate(500);
+                for a in &mut c.anims {
+                    a.start = fin(a.start, 0.0, 1e6, 0.0);
+                    a.duration = fin(a.duration, 0.0, 600.0, 1.0);
+                    a.to.scale = finf(a.to.scale, 0.01, 50.0, 1.0);
+                    a.to.dx = finf(a.to.dx, -1e5, 1e5, 0.0);
+                    a.to.dy = finf(a.to.dy, -1e5, 1e5, 0.0);
+                    a.to.rot = finf(a.to.rot, -3600.0, 3600.0, 0.0);
+                    a.to.opacity = finf(a.to.opacity, 0.0, 1.0, 1.0);
+                }
                 match &mut c.content {
                     ClipContent::Text(t) => {
                         t.size = finf(t.size, 4.0, 600.0, 64.0);

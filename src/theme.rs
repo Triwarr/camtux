@@ -140,7 +140,7 @@ pub fn record(text: String) -> egui::Button<'static> {
 
 /// Vertical tool-rail button: big icon with a small label underneath.
 pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(64.0, 58.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(64.0, 46.0), egui::Sense::click());
     let p = ui.painter();
     let hovered = resp.hovered();
     if selected {
@@ -150,7 +150,7 @@ pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -
         p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 10.0, BG2);
     }
     let col = if selected { ACCENT } else if hovered { TEXT } else { MUTED };
-    p.text(rect.center() - vec2(0.0, 8.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(20.0), col);
-    p.text(rect.center() + vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
+    p.text(rect.center() - vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0), col);
+    p.text(rect.center() + vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
     resp
 }

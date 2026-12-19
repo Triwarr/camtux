@@ -20,10 +20,15 @@ pub const REC_RED: Color32 = theme::REC;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeftTab {
     Media,
+    Library,
     Annotations,
     Transitions,
+    Behaviors,
+    Animations,
     Effects,
+    Cursor,
     Audio,
+    Narration,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -144,6 +149,22 @@ pub struct App {
     /// Preview tiles: renderer + sample cards, still thumbnails, and the
     /// animated tile under the pointer.
     pub trans_prev: Option<crate::render::Renderer>,
+    /// Library, behavior and animation preview tiles.
+    pub asset_thumbs: HashMap<String, egui::TextureHandle>,
+    pub asset_anim: Option<(String, f64, egui::TextureHandle)>,
+    pub lib_assets: Option<Vec<crate::library::Asset>>,
+    pub lib_search: String,
+    pub lib_cat: Option<String>,
+    pub lib_pick: Option<String>,
+    pub lib_confirm_delete: Option<String>,
+    pub lib_name: String,
+    pub anim_dur: f32,
+    pub anim_ease: crate::motion::Ease,
+    pub sel_anim: Option<u64>,
+    pub cursor_layer_cache: HashMap<Id, bool>,
+    pub narration: Option<crate::studio::Narration>,
+    pub narr_mic: Option<String>,
+    pub narr_mute: bool,
     /// Files dragged in from the desktop: native Wayland events, hover
     /// position, and the drop zones drawn last frame.
     dnd_rx: Receiver<crate::wayland_dnd::DndEvent>,
@@ -268,6 +289,21 @@ impl App {
             trans_prev: None,
             trans_thumbs: HashMap::new(),
             trans_anim: None,
+            asset_thumbs: HashMap::new(),
+            asset_anim: None,
+            lib_assets: None,
+            lib_search: String::new(),
+            lib_cat: None,
+            lib_pick: None,
+            lib_confirm_delete: None,
+            lib_name: String::new(),
+            anim_dur: 1.0,
+            anim_ease: crate::motion::Ease::InOut,
+            sel_anim: None,
+            cursor_layer_cache: HashMap::new(),
+            narration: None,
+            narr_mic: None,
+            narr_mute: true,
             dnd_rx,
             dnd_hover: None,
             tools_rect: egui::Rect::NOTHING,
@@ -520,7 +556,7 @@ impl App {
         }
     }
 
-    fn import_one(&mut self, path: PathBuf, place: Option<Placement>) {
+    pub fn import_one(&mut self, path: PathBuf, place: Option<Placement>) {
         let id = 0; // real id assigned when the result is merged
         let generation = self.generation;
         let tx = self.import_tx.clone();
@@ -1821,6 +1857,11 @@ impl App {
             ui.label("Window");
             ui.checkbox(&mut s.minimize, "Minimise CamTux while recording");
             ui.end_row();
+            if !record::is_wayland() {
+                ui.label("Cursor");
+                ui.checkbox(&mut s.cursor_layer, "Editable cursor").on_hover_text("Record the cursor as its own layer so you can resize, hide or smooth it later in Cursor Effects.");
+                ui.end_row();
+            }
             ui.label("Save to");
             ui.horizontal(|ui| {
                 ui.label(s.out_root.display().to_string());
@@ -1964,7 +2005,9 @@ impl eframe::App for App {
             });
         self.timeline_rect = tl.response.rect;
         egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 10))).show(ui, |ui| {
-            self.tool_rail(ui);
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                self.tool_rail(ui);
+            });
         });
         let tools = egui::Panel::left("tools")
             .resizable(true)

@@ -22,10 +22,15 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             for (t, icon, name) in [
                 (LeftTab::Media, "🎞", "Media"),
+                (LeftTab::Library, "📚", "Library"),
                 (LeftTab::Annotations, "T", "Annotate"),
                 (LeftTab::Transitions, "◧", "Transitions"),
+                (LeftTab::Behaviors, "✦", "Behaviors"),
+                (LeftTab::Animations, "➚", "Animations"),
                 (LeftTab::Effects, "✨", "Effects"),
+                (LeftTab::Cursor, "⌖", "Cursor"),
                 (LeftTab::Audio, "♫", "Audio"),
+                (LeftTab::Narration, "◉", "Narration"),
             ] {
                 if crate::theme::rail_button(ui, icon, name, self.left_tab == t).clicked() {
                     self.left_tab = t;
@@ -37,19 +42,29 @@ impl App {
     pub fn left_panel(&mut self, ui: &mut egui::Ui) {
         let title = match self.left_tab {
             LeftTab::Media => "Media",
+            LeftTab::Library => "Library",
             LeftTab::Annotations => "Annotations",
             LeftTab::Transitions => "Transitions",
+            LeftTab::Behaviors => "Behaviors",
+            LeftTab::Animations => "Animations",
             LeftTab::Effects => "Effects",
+            LeftTab::Cursor => "Cursor Effects",
             LeftTab::Audio => "Audio",
+            LeftTab::Narration => "Voice Narration",
         };
         ui.label(RichText::new(title).heading().strong());
         ui.add_space(4.0);
         egui::ScrollArea::vertical().show(ui, |ui| match self.left_tab {
             LeftTab::Media => self.media_bin(ui),
+            LeftTab::Library => self.library_tab(ui),
             LeftTab::Annotations => self.annotations_tab(ui),
             LeftTab::Transitions => self.transitions_tab(ui),
+            LeftTab::Behaviors => self.behaviors_tab(ui),
+            LeftTab::Animations => self.animations_tab(ui),
             LeftTab::Effects => self.effects_tab(ui),
+            LeftTab::Cursor => self.cursor_tab(ui),
             LeftTab::Audio => self.audio_tab(ui),
+            LeftTab::Narration => self.narration_tab(ui),
         });
     }
 
@@ -490,25 +505,8 @@ impl App {
         }
 
         section(ui, "Cursor");
-        let sel = self.selected.and_then(|id| self.project.clip(id)).cloned();
-        let has_log = sel
-            .as_ref()
-            .and_then(|c| c.media_id())
-            .and_then(|m| self.project.media(m))
-            .map(|m| m.cursor_log.is_some())
-            .unwrap_or(false);
-        if has_log {
-            if let Some(c) = self.selected.and_then(|id| self.project.clip_mut(id)) {
-                ui.checkbox(&mut c.cursor.highlight, "Highlight cursor");
-                ui.horizontal(|ui| {
-                    ui.label("Colour");
-                    ui.color_edit_button_srgba_unmultiplied(&mut c.cursor.color);
-                    ui.label("Size");
-                    ui.add(egui::DragValue::new(&mut c.cursor.radius).range(5.0..=200.0));
-                });
-            }
-        } else {
-            ui.label(RichText::new("Select a screen recording made on X11 to highlight the cursor. (Wayland portals don't report cursor positions to apps, so the cursor is baked into the video there.)").weak().small());
+        if ui.link("Cursor highlights, spotlight, magnifier and click effects are in Cursor Effects →").clicked() {
+            self.left_tab = LeftTab::Cursor;
         }
 
         section(ui, "Clip");

@@ -221,28 +221,32 @@ impl App {
                                 if dx.abs() > dy.abs() { dy = 0.0 } else { dx = 0.0 }
                             }
                             let ph = self.playhead;
-                            let x = c.xform_mut_at(ph);
+                            let mut x = orig;
                             x.cx = orig.cx + dx;
                             x.cy = orig.cy + dy;
+                            c.set_visible_xform(ph, x);
                         }
                         // snap to canvas centre
                         let (w, h) = (self.project.width as f32, self.project.height as f32);
                         let ph = self.playhead;
                         if let Some(c) = self.project.clip_mut(id) {
-                            let x = c.xform_mut_at(ph);
+                            let mut x = c.xform_at(ph);
                             if (x.cx - w / 2.0).abs() < 8.0 / k {
                                 x.cx = w / 2.0;
                             }
                             if (x.cy - h / 2.0).abs() < 8.0 / k {
                                 x.cy = h / 2.0;
                             }
+                            c.set_visible_xform(ph, x);
                         }
                     }
                     CDrag::Scale { id, orig, d0, center } => {
                         let d = (p - center).length();
                         let ph = self.playhead;
                         if let Some(c) = self.project.clip_mut(id) {
-                            c.xform_mut_at(ph).scale = (orig.scale * d / d0).clamp(0.02, 20.0);
+                            let mut x = c.xform_at(ph);
+                            x.scale = (orig.scale * d / d0).clamp(0.02, 20.0);
+                            c.set_visible_xform(ph, x);
                         }
                     }
                     CDrag::ZoomMove { id, start, orig } => {

@@ -271,7 +271,9 @@ pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia:
 pub struct Renderer {
     decoders: HashMap<Id, VideoDecoder>,
     images: HashMap<Id, Pixmap>,
-    cursor_logs: HashMap<Id, Vec<(f32, f32, f32)>>,
+    cursor_logs: HashMap<Id, std::sync::Arc<media::CursorLog>>,
+    /// Cursor images from editable-cursor recordings, by (media, serial).
+    cursor_imgs: HashMap<(Id, u32), (Pixmap, Pixmap)>,
     luts: HashMap<PathBuf, Option<std::sync::Arc<crate::color::Cube>>>,
     /// Reused clip mask (crop / rounded corners), cleared per use.
     mask_buf: Option<tiny_skia::Mask>,
@@ -380,6 +382,80 @@ pub(crate) fn reveal_mask(buf: &mut Option<tiny_skia::Mask>, reveals: &[transiti
     have_mask
 }
 
+/// XFixes cursor image (premultiplied ARGB) to a pixmap plus a black
+/// silhouette for its drop shadow.
+fn cursor_pixmaps(img: &media::CursorImage) -> Option<(Pixmap, Pixmap)> {
+    let (w, h) = (img.w as u32, img.h as u32);
+    if w == 0 || h == 0 || img.argb.len() < (w * h) as usize {
+        return None;
+    }
+    let mut pm = Pixmap::new(w, h)?;
+    let mut sh = Pixmap::new(w, h)?;
+    for ((d, s), v) in pm.data_mut().chunks_exact_mut(4).zip(sh.data_mut().chunks_exact_mut(4)).zip(&img.argb) {
+        let a = (v >> 24) as u8;
+        d[0] = ((v >> 16) as u8).min(a);
+        d[1] = ((v >> 8) as u8).min(a);
+        d[2] = (*v as u8).min(a);
+        d[3] = a;
+        s[3] = a;
+    }
+    Some((pm, sh))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_click(out: &mut Pixmap, kind: crate::model::ClickFx, px: f32, py: f32, prog: f32, sc: f32, color: [u8; 4], opacity: f32) {
+    use crate::model::ClickFx as C;
+    let fade = (1.0 - prog) * opacity;
+    let mut paint = paint_rgba([color[0], color[1], color[2], (color[3] as f32 * fade) as u8]);
+    paint.anti_alias = true;
+    let stroke = |w: f32| tiny_skia::Stroke { width: (w * sc).max(1.0), line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+    let ease = 1.0 - (1.0 - prog).powi(3);
+    match kind {
+        C::None => {}
+        C::Rings => {
+            for (delay, w) in [(0.0, 3.0), (0.2, 2.0)] {
+                let p = ((prog - delay) / (1.0 - delay)).clamp(0.0, 1.0);
+                if p <= 0.0 {
+                    continue;
+                }
+                if let Some(c) = PathBuilder::from_circle(px, py, (8.0 + 38.0 * (1.0 - (1.0 - p).powi(3))) * sc) {
+                    out.stroke_path(&c, &paint, &stroke(w), Transform::identity(), None);
+                }
+            }
+        }
+        C::Ripple => {
+            let mut p2 = paint.clone();
+            p2.set_color_rgba8(color[0], color[1], color[2], (color[3] as f32 * fade * 0.45) as u8);
+            if let Some(c) = PathBuilder::from_circle(px, py, (6.0 + 44.0 * ease) * sc) {
+                out.fill_path(&c, &p2, FillRule::Winding, Transform::identity(), None);
+                out.stroke_path(&c, &paint, &stroke(1.5), Transform::identity(), None);
+            }
+        }
+        C::Burst => {
+            let mut pb = PathBuilder::new();
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::PI / 4.0;
+                let (r0, r1) = ((10.0 + 22.0 * ease) * sc, (10.0 + 22.0 * ease + 14.0 * (1.0 - prog)) * sc);
+                pb.move_to(px + r0 * a.cos(), py + r0 * a.sin());
+                pb.line_to(px + r1 * a.cos(), py + r1 * a.sin());
+            }
+            if let Some(p) = pb.finish() {
+                out.stroke_path(&p, &paint, &stroke(3.0), Transform::identity(), None);
+            }
+        }
+        C::Target => {
+            if let Some(c) = PathBuilder::from_circle(px, py, (50.0 - 40.0 * ease) * sc) {
+                out.stroke_path(&c, &paint, &stroke(3.0), Transform::identity(), None);
+            }
+        }
+        C::Dot => {
+            if let Some(c) = PathBuilder::from_circle(px, py, 10.0 * sc * (1.0 + 0.3 * prog)) {
+                out.fill_path(&c, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    }
+}
+
 fn soft_mask(w: u32, h: u32, from: (f32, f32), to: (f32, f32), size: (f32, f32), ts: Transform) -> Option<tiny_skia::Mask> {
     let mut pm = Pixmap::new(w, h)?;
     let paint = Paint {
@@ -456,6 +532,138 @@ impl Renderer {
         self.decoders.get_mut(&clip_id)?.frame_at(src_t)
     }
 
+    /// Cursor effects for a screen recording with a cursor log: spotlight,
+    /// magnifier, glow, highlight, the cursor itself (editable-cursor
+    /// recordings) and click effects.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cursor_fx(&mut self, out: &mut Pixmap, m: &crate::model::MediaItem, c: &crate::model::CursorFx, t: f32, ts: Transform, size: (f32, f32), opacity: f32) {
+        let Some(path) = &m.cursor_log else { return };
+        let log = self.cursor_logs.entry(m.id).or_insert_with(|| std::sync::Arc::new(media::load_cursor_log(path))).clone();
+        let draw_cursor = log.layer && !c.hide_cursor && !log.images.is_empty();
+        if !c.any() && !draw_cursor {
+            return;
+        }
+        let Some((cx, cy)) = log.smooth_at(t, c.smoothing) else { return };
+        let mut pt = [tiny_skia::Point::from_xy(cx, cy)];
+        ts.map_points(&mut pt);
+        let (px, py) = (pt[0].x, pt[0].y);
+        // device pixels per recording pixel
+        let sc = (ts.sx * ts.sx + ts.ky * ts.ky).sqrt().max(0.01);
+        // the clip's outline on screen
+        let quad = {
+            let mut q = [(0.0, 0.0), (size.0, 0.0), (size.0, size.1), (0.0, size.1)].map(|(x, y)| tiny_skia::Point::from_xy(x, y));
+            ts.map_points(&mut q);
+            let mut pb = PathBuilder::new();
+            pb.move_to(q[0].x, q[0].y);
+            for p in &q[1..] {
+                pb.line_to(p.x, p.y);
+            }
+            pb.close();
+            pb.finish()
+        };
+        let col = |c: [u8; 4], a: f32| Color::from_rgba8(c[0], c[1], c[2], (c[3] as f32 * a.clamp(0.0, 1.0)) as u8);
+        if c.spotlight
+            && let Some(q) = &quad
+        {
+            let r = c.spot_radius * sc;
+            let mut paint = Paint { anti_alias: true, ..Default::default() };
+            if let Some(sh) = tiny_skia::RadialGradient::new(
+                tiny_skia::Point::from_xy(px, py),
+                0.0,
+                tiny_skia::Point::from_xy(px, py),
+                r,
+                vec![
+                    tiny_skia::GradientStop::new(0.0, Color::TRANSPARENT),
+                    tiny_skia::GradientStop::new(0.75, Color::TRANSPARENT),
+                    tiny_skia::GradientStop::new(1.0, Color::from_rgba(0.0, 0.0, 0.0, (c.spot_dim * opacity).clamp(0.0, 1.0)).unwrap_or(Color::BLACK)),
+                ],
+                tiny_skia::SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                paint.shader = sh;
+                out.fill_path(q, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        if c.glow {
+            let r = c.radius * 2.2 * sc;
+            let mut paint = Paint { anti_alias: true, ..Default::default() };
+            if let Some(sh) = tiny_skia::RadialGradient::new(
+                tiny_skia::Point::from_xy(px, py),
+                0.0,
+                tiny_skia::Point::from_xy(px, py),
+                r,
+                vec![tiny_skia::GradientStop::new(0.0, col(c.color, 1.4 * opacity)), tiny_skia::GradientStop::new(1.0, Color::TRANSPARENT)],
+                tiny_skia::SpreadMode::Pad,
+                Transform::identity(),
+            ) && let Some(circ) = PathBuilder::from_circle(px, py, r)
+            {
+                paint.shader = sh;
+                out.fill_path(&circ, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        if c.highlight
+            && let Some(circ) = PathBuilder::from_circle(px, py, c.radius * sc)
+        {
+            out.fill_path(&circ, &paint_rgba(with_alpha(c.color, opacity)), FillRule::Winding, Transform::identity(), None);
+        }
+        if draw_cursor {
+            let serial = log.sample(t).map(|s| s.4).unwrap_or(0);
+            let img = log.images.iter().find(|i| i.serial == serial).or(log.images.first());
+            if let Some(img) = img {
+                let key = (m.id, img.serial);
+                if !self.cursor_imgs.contains_key(&key)
+                    && let Some(pair) = cursor_pixmaps(img)
+                {
+                    self.cursor_imgs.insert(key, pair);
+                }
+                if let Some((pm, shadow)) = self.cursor_imgs.get(&key) {
+                    let s = sc * c.cursor_scale;
+                    let at = Transform::from_translate(px, py).pre_scale(s, s).pre_translate(-(img.xhot as f32), -(img.yhot as f32));
+                    let paint = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bicubic };
+                    if c.shadow {
+                        let sp = PixmapPaint { opacity: opacity * 0.45, ..paint };
+                        out.draw_pixmap(0, 0, shadow.as_ref(), &sp, at.post_translate(3.0 * s, 4.0 * s), None);
+                    }
+                    out.draw_pixmap(0, 0, pm.as_ref(), &paint, at, None);
+                }
+            }
+        }
+        if c.magnify {
+            let r = (c.mag_radius * sc).max(4.0);
+            let src_r = r / c.mag_zoom.max(1.0);
+            let (x0, y0) = ((px - src_r).floor() as i32, (py - src_r).floor() as i32);
+            let side = (src_r * 2.0).ceil() as u32 + 2;
+            if let Some(mut region) = Pixmap::new(side, side) {
+                region.draw_pixmap(-x0, -y0, out.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                let z = c.mag_zoom.max(1.0);
+                let st = Transform::from_translate(px, py).pre_scale(z, z).pre_translate(x0 as f32 - px, y0 as f32 - py);
+                let paint = Paint {
+                    anti_alias: true,
+                    shader: tiny_skia::Pattern::new(region.as_ref(), tiny_skia::SpreadMode::Pad, FilterQuality::Bilinear, opacity, st),
+                    ..Default::default()
+                };
+                if let Some(circ) = PathBuilder::from_circle(px, py, r) {
+                    let mut shadow = paint_rgba([0, 0, 0, (70.0 * opacity) as u8]);
+                    shadow.anti_alias = true;
+                    if let Some(sh) = PathBuilder::from_circle(px + 3.0, py + 5.0, r + 2.0) {
+                        out.fill_path(&sh, &shadow, FillRule::Winding, Transform::identity(), None);
+                    }
+                    out.fill_path(&circ, &paint, FillRule::Winding, Transform::identity(), None);
+                    let mut ring = paint_rgba([255, 255, 255, (220.0 * opacity) as u8]);
+                    ring.anti_alias = true;
+                    out.stroke_path(&circ, &ring, &tiny_skia::Stroke { width: (2.5 * sc).max(1.5), ..Default::default() }, Transform::identity(), None);
+                }
+            }
+        }
+        // click effects
+        const CLICK: f32 = 0.7;
+        for (when, bit) in log.presses(t - CLICK, t) {
+            let kind = if bit == 1 { c.left_click } else { c.right_click };
+            let prog = ((t - when) / CLICK).clamp(0.0, 1.0);
+            draw_click(out, kind, px, py, prog, sc, c.click_color, opacity);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_clip(&mut self, out: &mut Pixmap, p: &Project, clip: &Clip, t: f64, ts: Transform, size: (f32, f32), opacity: f32, k: f32, z: f32, used: &mut Vec<Id>) {
         match &clip.content {
@@ -490,27 +698,7 @@ impl Renderer {
                             draw_media(out, &mut mask_buf, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                         }
                         self.mask_buf = mask_buf;
-                        if clip.cursor.highlight
-                            && let Some(log_path) = &m.cursor_log {
-                                let log = self
-                                    .cursor_logs
-                                    .entry(m.id)
-                                    .or_insert_with(|| media::load_cursor_log(log_path));
-                                if let Some((cx, cy)) = media::cursor_at(log, src_t as f32) {
-                                    let mut pt = [tiny_skia::Point::from_xy(cx, cy)];
-                                    ts.map_points(&mut pt);
-                                    let r = clip.cursor.radius * k * z;
-                                    if let Some(c) = PathBuilder::from_circle(pt[0].x, pt[0].y, r) {
-                                        out.fill_path(
-                                            &c,
-                                            &paint_rgba(with_alpha(clip.cursor.color, opacity)),
-                                            FillRule::Winding,
-                                            Transform::identity(),
-                                            None,
-                                        );
-                                    }
-                                }
-                            }
+                        self.draw_cursor_fx(out, m, &clip.cursor, src_t as f32, ts, size, opacity);
                     }
                 }
             }
@@ -892,5 +1080,74 @@ fn blur_line(src: &[u8], dst: &mut [u8], n: usize, step: usize, r: usize) {
             sum += at(i as isize + r as isize + 1);
             sum -= at(i as isize - r as isize);
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    
+
+    #[test]
+    fn cursor_effects_draw() {
+        let dir = std::env::temp_dir().join(format!("camtux-cursor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("screen.mp4");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=320x180:d=2", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("no ffmpeg");
+            return;
+        }
+        // a 4x4 opaque red cursor, a click at 0.5 s, cursor at (100, 60)
+        let log = crate::media::CursorLog {
+            layer: true,
+            samples: vec![crate::media::CursorSample(0.0, 100.0, 60.0, 0, 7), crate::media::CursorSample(0.5, 100.0, 60.0, 1, 7), crate::media::CursorSample(0.6, 100.0, 60.0, 0, 7)],
+            images: vec![crate::media::CursorImage { serial: 7, w: 4, h: 4, xhot: 0, yhot: 0, argb: vec![0xFFFF0000; 16] }],
+        };
+        let lp = dir.join("cursor.json");
+        std::fs::write(&lp, serde_json::to_string(&log).unwrap()).unwrap();
+        let mut p = Project { width: 320, height: 180, ..Default::default() };
+        let id = p.new_id();
+        p.media.push(MediaItem { id, path: video.clone(), kind: MediaKind::Video, duration: 2.0, width: 320, height: 180, has_audio: false, cursor_log: Some(lp) });
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 2.0);
+        c.xform = Xform { cx: 160.0, cy: 90.0, scale: 1.0, rotation: 0.0 };
+        p.tracks[0].clips.push(c);
+        let mut r = Renderer::new(false);
+        let plain = r.render(&p, 0.7, 320);
+        // the cursor itself is drawn from the log (red at its hotspot)
+        let cur = plain.pixel(101, 61).unwrap();
+        assert!(cur.red() > 200 && cur.green() < 60, "cursor not drawn: {cur:?}");
+        // hidden cursor: grey again
+        p.tracks[0].clips[0].cursor.hide_cursor = true;
+        let hidden = r.render(&p, 0.7, 320);
+        assert!(hidden.pixel(101, 61).unwrap().red() < 160);
+        // spotlight dims the far corner, not the cursor area
+        let fx = &mut p.tracks[0].clips[0].cursor;
+        fx.spotlight = true;
+        fx.spot_radius = 40.0;
+        let lit = r.render(&p, 0.7, 320);
+        assert!(lit.pixel(310, 170).unwrap().red() < plain.pixel(310, 170).unwrap().red(), "corner not dimmed");
+        assert_eq!(lit.pixel(100, 60).unwrap().red(), hidden.pixel(100, 60).unwrap().red(), "cursor area dimmed");
+        // click rings appear right after the click and are gone later
+        let fx = &mut p.tracks[0].clips[0].cursor;
+        fx.spotlight = false;
+        fx.left_click = ClickFx::Ripple;
+        let during = r.render(&p, 0.75, 320);
+        let after = r.render(&p, 1.6, 320);
+        assert!(during.data() != after.data(), "no click effect");
+        // the magnifier changes the picture around the cursor
+        let fx = &mut p.tracks[0].clips[0].cursor;
+        fx.left_click = ClickFx::None;
+        fx.hide_cursor = false;
+        fx.magnify = true;
+        fx.mag_radius = 30.0;
+        let mag = r.render(&p, 1.6, 320);
+        assert!(mag.pixel(104, 64).unwrap().red() > 200, "magnified cursor should be bigger");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

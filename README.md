@@ -35,6 +35,10 @@ formats are used (.cube LUTs, SRT, ffmpeg filters).
 - Crop, rounded corners, border, drop shadow ("picture-in-picture look")
 - Green-screen / colour removal, blurred background fill for vertical video
 - Annotations: text, titles, typewriter text, lower thirds, captions, arrows, lines, rectangles, ellipses, highlight, spotlight, blur
+- Library of animated titles, lower thirds, calls to action and more, plus your own saved assets
+- Behaviors (In / During / Out motion presets) and animation arrows with easing
+- Cursor effects: highlight, spotlight, magnifier, click rings/ripples, editable cursor (X11)
+- Voice narration recorded over the timeline
 - 89 transitions in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live preview tiles
 - Zoom-n-pan keyframes with a draggable frame on the canvas
 - Video scopes: luma waveform + RGB histogram
@@ -114,6 +118,9 @@ double-click a point to remove it.
 | --- | --- |
 | `model.rs` | Project, tracks, clips, annotations, zoom keys; split / ripple-cut; undo history |
 | `render.rs` | Compositor (tiny-skia): video frames, text (ab_glyph + fontconfig), shapes, blur, zoom |
+| `motion.rs` | Behaviors and animation arrows |
+| `library.rs` | Built-in and saved library assets |
+| `studio.rs` | Library, Behaviors, Animations, Cursor and Narration panels |
 | `transitions.rs` | Transition engine: motion, reveal masks, layer effects, colour dips, preview tiles |
 | `preview.rs` | Background thread rendering preview frames for scrubbing and playback |
 | `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), all exports, silence detection, audio preview |

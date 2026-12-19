@@ -293,26 +293,102 @@ pub fn hash_str(s: &str) -> u64 {
 }
 
 /// Cursor samples recorded on X11: (seconds, x, y) in screen pixels.
-pub fn load_cursor_log(path: &Path) -> Vec<(f32, f32, f32)> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<(f32, f32, f32)>>(&s).ok())
-        .unwrap_or_default()
+/// One cursor sample: time (s), position (recording pixels), pressed
+/// buttons (bit 0 = left, bit 1 = right) and the cursor image's serial.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CursorSample(pub f32, pub f32, pub f32, #[serde(default)] pub u8, #[serde(default)] pub u32);
+
+/// A cursor image as XFixes reports it (premultiplied ARGB).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CursorImage {
+    pub serial: u32,
+    pub w: u16,
+    pub h: u16,
+    pub xhot: u16,
+    pub yhot: u16,
+    pub argb: Vec<u32>,
 }
 
-pub fn cursor_at(log: &[(f32, f32, f32)], t: f32) -> Option<(f32, f32)> {
-    if log.is_empty() {
-        return None;
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CursorLog {
+    /// True when the cursor is NOT in the video and CamTux draws it.
+    #[serde(default)]
+    pub layer: bool,
+    pub samples: Vec<CursorSample>,
+    #[serde(default)]
+    pub images: Vec<CursorImage>,
+}
+
+impl CursorLog {
+    pub fn at(&self, t: f32) -> Option<(f32, f32)> {
+        let log = &self.samples;
+        if log.is_empty() {
+            return None;
+        }
+        let i = log.partition_point(|s| s.0 <= t);
+        if i == 0 {
+            return Some((log[0].1, log[0].2));
+        }
+        if i >= log.len() {
+            let l = log[log.len() - 1];
+            return Some((l.1, l.2));
+        }
+        let (a, b) = (log[i - 1], log[i]);
+        let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+        Some((a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k))
     }
-    let i = log.partition_point(|s| s.0 <= t);
-    if i == 0 {
-        return Some((log[0].1, log[0].2));
+    /// Position averaged over `window` seconds either side (smoothing).
+    pub fn smooth_at(&self, t: f32, window: f32) -> Option<(f32, f32)> {
+        if window <= 0.01 {
+            return self.at(t);
+        }
+        let n = 15;
+        let (mut x, mut y, mut wsum) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            let u = i as f32 / (n - 1) as f32 * 2.0 - 1.0;
+            let w = 1.0 - u.abs() * 0.8;
+            let (px, py) = self.at(t + u * window)?;
+            x += px * w;
+            y += py * w;
+            wsum += w;
+        }
+        Some((x / wsum, y / wsum))
     }
-    if i >= log.len() {
-        let l = log[log.len() - 1];
-        return Some((l.1, l.2));
+    /// The sample in force at `t`.
+    pub fn sample(&self, t: f32) -> Option<CursorSample> {
+        let i = self.samples.partition_point(|s| s.0 <= t);
+        self.samples.get(i.saturating_sub(1)).copied()
     }
-    let (a, b) = (log[i - 1], log[i]);
-    let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
-    Some((a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k))
+    /// Button presses (time, button bit) in `[t0, t1]`.
+    pub fn presses(&self, t0: f32, t1: f32) -> Vec<(f32, u8)> {
+        let mut out = vec![];
+        let mut prev = 0u8;
+        for s in &self.samples {
+            let newly = s.3 & !prev;
+            prev = s.3;
+            if s.0 < t0 {
+                continue;
+            }
+            if s.0 > t1 {
+                break;
+            }
+            for bit in [1u8, 2] {
+                if newly & bit != 0 {
+                    out.push((s.0, bit));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Read a cursor log: the current format, or the older plain list of
+/// (t, x, y) samples.
+pub fn load_cursor_log(path: &Path) -> CursorLog {
+    let Ok(s) = std::fs::read_to_string(path) else { return CursorLog::default() };
+    if let Ok(l) = serde_json::from_str::<CursorLog>(&s) {
+        return l;
+    }
+    let old = serde_json::from_str::<Vec<(f32, f32, f32)>>(&s).unwrap_or_default();
+    CursorLog { layer: false, samples: old.into_iter().map(|(t, x, y)| CursorSample(t, x, y, 0, 0)).collect(), images: vec![] }
 }

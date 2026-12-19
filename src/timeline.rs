@@ -727,6 +727,24 @@ impl App {
         let pill = Rect::from_min_size(lp - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0));
         inner.rect_filled(pill, 4.0, Color32::from_black_alpha(70));
         inner.galley(lp, galley, Color32::WHITE);
+        // behavior badge
+        if let Some(b) = &c.behavior {
+            let g = inner.layout_no_wrap(format!("✦ {}", b.name.label()), egui::FontId::proportional(10.0), Color32::WHITE);
+            let bp = pos2(cr.left().max(inner.clip_rect().left()) + 7.0, cr.bottom() - g.size().y - 4.0);
+            inner.rect_filled(Rect::from_min_size(bp - vec2(3.0, 1.0), g.size() + vec2(6.0, 2.0)), 4.0, Color32::from_rgba_unmultiplied(120, 70, 200, 200));
+            inner.galley(bp, g, Color32::WHITE);
+        }
+        // animation arrows
+        for an in &c.anims {
+            let x0 = cr.left() + an.start as f32 * pps;
+            let x1 = (x0 + an.duration as f32 * pps).max(x0 + 6.0);
+            let y = cr.top() + cr.height() * 0.62;
+            let col = if self.sel_anim == Some(an.id) { ACCENT } else { Color32::from_rgb(255, 214, 64) };
+            inner.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.5, Color32::from_black_alpha(120)));
+            inner.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.8, col));
+            inner.circle_stroke(pos2(x0, y), 3.5, Stroke::new(1.5, col));
+            inner.add(egui::Shape::convex_polygon(vec![pos2(x1 + 2.0, y), pos2(x1 - 6.0, y - 5.0), pos2(x1 - 6.0, y + 5.0)], col, Stroke::NONE));
+        }
         if Some(c.id) == self.selected {
             painter.rect_stroke(cr.expand(2.0), 8.0, Stroke::new(3.0, ACCENT.linear_multiply(0.25)), StrokeKind::Outside);
             painter.rect_stroke(cr, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);

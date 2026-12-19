@@ -143,6 +143,12 @@ pub fn clip_fx(p: &Project, c: &Clip, t: f64, size: (f32, f32)) -> Fx {
     {
         apply(&mut fx, tr, rem / (tr.duration * fit), false, p, size, seed);
     }
+    if let Some(b) = &c.behavior {
+        crate::motion::apply_behavior(&mut fx, b, lt, c.duration as f32, (p.width as f32, p.height as f32), size, seed);
+    }
+    if !c.anims.is_empty() {
+        fx.opacity *= c.anim_state(t).opacity;
+    }
     fx
 }
 
