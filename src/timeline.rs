@@ -36,6 +36,8 @@ fn env_g(cr: Rect, y: f32) -> f32 {
 #[derive(Default)]
 pub struct TimelineState {
     drag: Option<Drag>,
+    /// The clip as it was when a trim started (arrows are rebased from it).
+    trim_orig: Option<Clip>,
 }
 
 const HEADER_W: f32 = 168.0;
@@ -517,6 +519,7 @@ impl App {
                     self.selected_zoom = None;
                     if !self.project.tracks[ti].locked {
                         let c = self.project.clip(id).unwrap();
+                        self.tl.trim_orig = (edge != 0).then(|| c.clone());
                         self.tl.drag = Some(match edge {
                             -1 => Drag::TrimL { id },
                             1 => Drag::TrimR { id },
@@ -689,6 +692,12 @@ impl App {
             if media_dur.is_some() || c.media_id().is_some() {
                 cm.src_in = (c.src_in + d * c.speed).max(0.0);
             }
+            // arrows stay on the same moment of the clip's content: rebase
+            // from the clip as it was when the drag began
+            if let Some(o) = self.tl.trim_orig.as_ref().filter(|o| o.id == id) {
+                cm.anims = o.anims.clone();
+                cm.cut_head_anims(ns - o.start);
+            }
         } else {
             let mut hi = next_start;
             if let Some(md) = media_dur {
@@ -697,6 +706,10 @@ impl App {
             let lo = (c.start + min_len).min(hi.max(c.start));
             let ne = t.clamp(lo, hi.max(lo));
             cm.duration = ne - c.start;
+            if let Some(o) = self.tl.trim_orig.as_ref().filter(|o| o.id == id) {
+                cm.anims = o.anims.clone();
+                cm.clip_tail_anims();
+            }
         }
     }
 

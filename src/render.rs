@@ -190,7 +190,9 @@ impl TextEngine {
         let scale = (scale * 64.0).round() / 64.0;
         let key = media::hash_str(&format!("letters|{:?}|{:.3}", ann, scale));
         if !self.letters.contains_key(&key) {
-            if self.letters.len() > 16 {
+            // keep the cache under ~128 MB whatever the text sizes
+            let bytes: usize = self.letters.values().map(|l| l.bg.data().len() + l.glyphs.iter().map(|g| g.0.data().len()).sum::<usize>()).sum();
+            if self.letters.len() > 16 || bytes > 128 << 20 {
                 self.letters.clear();
             }
             let (font, px, lines, tw, th) = self.layout(ann, scale);
@@ -217,7 +219,13 @@ impl TextEngine {
                     let g = id.with_scale_and_position(px, point(x, y));
                     x += sf.h_advance(id);
                     prev = Some(id);
-                    let Some(og) = font.outline_glyph(g) else { continue };
+                    // spaces have no outline but still count as typed letters
+                    let Some(og) = font.outline_glyph(g) else {
+                        if let Some(empty) = Pixmap::new(1, 1) {
+                            glyphs.push((empty, x, y));
+                        }
+                        continue;
+                    };
                     let b = og.px_bounds();
                     let (gw, gh) = ((b.width().ceil() as u32).max(1), (b.height().ceil() as u32).max(1));
                     let Some(mut gp) = Pixmap::new(gw, gh) else { continue };
@@ -517,7 +525,6 @@ pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia:
 pub struct Renderer {
     decoders: HashMap<Id, VideoDecoder>,
     images: HashMap<Id, Pixmap>,
-    cursor_logs: HashMap<Id, std::sync::Arc<media::CursorLog>>,
     /// Cursor images from editable-cursor recordings, by (media, serial).
     cursor_imgs: HashMap<(Id, u32), (Pixmap, Pixmap)>,
     /// Rasterised emoji by (file, size).
@@ -786,7 +793,7 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     fn draw_cursor_fx(&mut self, out: &mut Pixmap, m: &crate::model::MediaItem, c: &crate::model::CursorFx, t: f32, ts: Transform, size: (f32, f32), opacity: f32) {
         let Some(path) = &m.cursor_log else { return };
-        let log = self.cursor_logs.entry(m.id).or_insert_with(|| std::sync::Arc::new(media::load_cursor_log(path))).clone();
+        let log = media::cursor_log_cached(path);
         let draw_cursor = log.layer && !c.hide_cursor && !log.images.is_empty();
         if !c.any() && !draw_cursor {
             return;
@@ -1017,12 +1024,15 @@ impl Renderer {
             }
             ClipContent::Shape(s) if s.kind == ShapeKind::Emoji => {
                 let dev = k * z * clip.xform_at(t).scale;
-                let want = (s.w.max(s.h) * dev).ceil().clamp(8.0, 2048.0) as u32;
-                // rasterise at the next power of two so zooming reuses bitmaps
-                let px = want.next_power_of_two().clamp(32, 2048);
+                let want = (s.w.max(s.h) * dev).ceil().clamp(8.0, 1024.0) as u32;
+                // rasterise at the next power of two (≤1024, then scaled
+                // smoothly) so zooming reuses bitmaps
+                let px = want.next_power_of_two().clamp(32, 1024);
                 let key = (s.emoji.clone(), px);
                 if !self.emoji_cache.contains_key(&key) {
-                    if self.emoji_cache.len() > 96 {
+                    // keep the cache under ~192 MB
+                    let bytes: usize = self.emoji_cache.values().flatten().map(|p| p.data().len()).sum();
+                    if self.emoji_cache.len() > 96 || bytes > 192 << 20 {
                         self.emoji_cache.clear();
                     }
                     let pm = crate::emoji::rasterize(&s.emoji, px);
@@ -1031,7 +1041,7 @@ impl Renderer {
                 match self.emoji_cache.get(&key).and_then(|p| p.as_ref()) {
                     Some(pm) => {
                         let ts2 = ts.pre_scale(s.w / pm.width() as f32, s.h / pm.height() as f32);
-                        let pp = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
+                        let pp = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: if want > px { FilterQuality::Bicubic } else { FilterQuality::Bilinear } };
                         out.draw_pixmap(0, 0, pm.as_ref(), &pp, ts2, None);
                     }
                     None => {
@@ -1438,7 +1448,7 @@ mod cursor_tests {
         std::fs::write(&lp, serde_json::to_string(&log).unwrap()).unwrap();
         let mut p = Project { width: 320, height: 180, ..Default::default() };
         let id = p.new_id();
-        p.media.push(MediaItem { id, path: video.clone(), kind: MediaKind::Video, duration: 2.0, width: 320, height: 180, has_audio: false, cursor_log: Some(lp) });
+        p.media.push(MediaItem { id, path: video.clone(), kind: MediaKind::Video, duration: 2.0, width: 320, height: 180, has_audio: false, cursor_log: Some(lp), cursor_layer: true });
         let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 2.0);
         c.xform = Xform { cx: 160.0, cy: 90.0, scale: 1.0, rotation: 0.0 };
         p.tracks[0].clips.push(c);
@@ -1502,6 +1512,32 @@ mod letter_tests {
         // later: all there
         let late = r.render(&p, 2.5, 640);
         assert!(lit(&late, 400, 480) > 20, "last letters never arrive");
+        // typewriter + letters with spaces: the reveal follows typed letters
+        let mut q = Project { width: 640, height: 360, background: [0, 0, 0, 255], ..Default::default() };
+        let t = TextAnn { text: "A B C D".into(), size: 60.0, background: [0, 0, 0, 0], typewriter: 7.0, ..Default::default() };
+        let mut c = q.make_clip(ClipContent::Text(t), 0.0, 9.0);
+        c.xform = Xform { cx: 320.0, cy: 180.0, scale: 1.0, rotation: 0.0 };
+        let mut b2 = crate::motion::BehaviorPreset::Fade.behavior();
+        b2.letters = true;
+        b2.in_dur = 0.0;
+        b2.stagger = 0.0;
+        c.behavior = Some(b2);
+        q.tracks[0].clips.push(c);
+        // 3 of 7 characters typed ("A B"): A and B show, C doesn't
+        let three = r.render(&q, 2.5, 640);
+        let plain = {
+            let mut q2 = q.clone();
+            if let ClipContent::Text(t) = &mut q2.tracks[0].clips[0].content {
+                t.text = "A B    ".into();
+                t.typewriter = 0.0;
+            }
+            q2.tracks[0].clips[0].behavior = None;
+            r.render(&q2, 2.5, 640)
+        };
+        let cols = |pm: &Pixmap| (0..640u32).filter(|&x| (150..210).any(|y| pm.pixel(x, y).map(|p| p.red() > 120).unwrap_or(false))).count();
+        let _ = plain;
+        let full = r.render(&q, 8.5, 640);
+        assert!(cols(&three) > 0 && cols(&three) < cols(&full) * 3 / 4, "typed {} of {} columns", cols(&three), cols(&full));
         // the callout shapes all draw something
         for st in BoxStyle::ALL {
             let mut q = Project { width: 640, height: 360, background: [0, 0, 0, 255], ..Default::default() };

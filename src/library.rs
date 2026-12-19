@@ -188,6 +188,9 @@ pub fn user_dir() -> Option<PathBuf> {
     Some(d)
 }
 
+/// An asset never spans more tracks than this.
+pub const MAX_LAYERS: usize = 64;
+
 /// The user's saved assets.
 pub fn load_user() -> Vec<Asset> {
     let Some(d) = user_dir() else { return vec![] };
@@ -201,6 +204,11 @@ pub fn load_user() -> Vec<Asset> {
             let mut a: Asset = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
             a.file = Some(e.path());
             a.builtin = false;
+            // shared files are untrusted: sane layer numbers and sizes only
+            a.clips.retain(|(l, _)| *l < MAX_LAYERS);
+            a.clips.truncate(2000);
+            a.media.truncate(500);
+            a.canvas = (a.canvas.0.clamp(16, 16384), a.canvas.1.clamp(16, 16384));
             Some(a)
         })
         .collect();
@@ -210,7 +218,26 @@ pub fn load_user() -> Vec<Asset> {
 
 /// Save clips from `p` as a library asset. Times become relative to the
 /// earliest clip; tracks become layers (bottom first).
-pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str) -> Result<PathBuf, String> {
+/// Why saving didn't happen.
+#[derive(Debug, PartialEq)]
+pub enum SaveError {
+    /// An asset with this name exists; ask before replacing it.
+    Exists(String),
+    Other(String),
+}
+
+impl From<String> for SaveError {
+    fn from(s: String) -> Self {
+        SaveError::Other(s)
+    }
+}
+impl From<&str> for SaveError {
+    fn from(s: &str) -> Self {
+        SaveError::Other(s.into())
+    }
+}
+
+pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str, replace: bool) -> Result<PathBuf, SaveError> {
     let mut picked: Vec<(usize, Clip)> = vec![];
     for (ti, t) in p.tracks.iter().enumerate() {
         for c in &t.clips {
@@ -244,8 +271,13 @@ pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str) -> Result<Pa
     }
     let a = Asset { name: clean.to_string(), category: "My assets".into(), canvas: (p.width, p.height), clips: picked, media, builtin: false, file: None };
     let path = user_dir().ok_or("no data folder")?.join(format!("{clean}.json"));
+    if path.exists() && !replace {
+        return Err(SaveError::Exists(clean.to_string()));
+    }
     let json = serde_json::to_string_pretty(&a).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.part");
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -268,7 +300,7 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
         remap.insert(m.id, id);
     }
     let dur = a.duration();
-    let nlayers = a.clips.iter().map(|(l, _)| l + 1).max().unwrap_or(0);
+    let nlayers = a.clips.iter().map(|(l, _)| l.saturating_add(1)).max().unwrap_or(0).min(MAX_LAYERS);
     let mut tracks = vec![];
     let mut from = 0usize;
     for _ in 0..nlayers {
@@ -287,6 +319,9 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
     }
     let mut ids = vec![];
     for (layer, c) in &a.clips {
+        if *layer >= nlayers {
+            continue;
+        }
         let mut c = c.clone();
         c.id = p.new_id();
         c.start += t0;
@@ -315,12 +350,42 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
     for &ti in &tracks {
         p.tracks[ti].sort();
     }
+    // the same clamps as opening a project: sizes, arrows, behaviors,
+    // media ranges, and clips that overlap are moved to a free track
+    p.validate();
+    for &id in &ids {
+        p.fix_clip(id);
+    }
+    ids.retain(|id| p.clip(*id).is_some());
     ids
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hostile shared assets can't hang CamTux or break the timeline.
+    #[test]
+    fn hostile_assets_are_tamed() {
+        let mut b = Builder::new();
+        b.add(0, text("A", 50.0, WHITE, CLEAR, 0.0, 0.0), (960.0, 540.0), 0.0, 3.0, None);
+        b.add(0, text("B", 50.0, WHITE, CLEAR, 0.0, 0.0), (960.0, 540.0), 1.0, 3.0, None); // overlaps A
+        let mut a = b.done("x", "y");
+        let mut far = a.clips[0].1.clone();
+        far.xform.scale = f32::NAN;
+        a.clips.push((100_000_000, far.clone()));
+        a.clips.push((usize::MAX, far));
+        let mut p = Project::default();
+        let t = std::time::Instant::now();
+        let ids = insert(&mut p, &a, 0.0);
+        assert!(t.elapsed().as_secs() < 2);
+        assert!(p.tracks.len() <= MAX_LAYERS + 2);
+        assert_eq!(ids.len(), 2);
+        for t in &p.tracks {
+            assert!(t.clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6), "overlap left on a track");
+        }
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.xform.scale.is_finite()));
+    }
 
     #[test]
     fn builtins_insert_and_render() {

@@ -79,7 +79,7 @@ pub fn is_wayland() -> bool {
 /// (name, description) of capture sources, excluding monitors.
 pub fn list_mics() -> Vec<(String, String)> {
     let mut v = vec![("default".to_string(), "Default microphone".to_string())];
-    if let Ok(out) = Command::new("pactl").args(["list", "sources"]).output() {
+    if let Ok(out) = Command::new("pactl").env("LC_ALL", "C").args(["list", "sources"]).output() {
         let s = String::from_utf8_lossy(&out.stdout);
         let mut name = String::new();
         for line in s.lines() {
@@ -98,7 +98,7 @@ pub fn list_mics() -> Vec<(String, String)> {
 /// (sink name, description) of the outputs whose sound can be recorded.
 pub fn list_outputs() -> Vec<(String, String)> {
     let mut v = vec![];
-    if let Ok(out) = Command::new("pactl").args(["list", "sinks"]).output() {
+    if let Ok(out) = Command::new("pactl").env("LC_ALL", "C").args(["list", "sinks"]).output() {
         let s = String::from_utf8_lossy(&out.stdout);
         let mut name = String::new();
         for line in s.lines() {
@@ -122,7 +122,7 @@ pub fn monitor_source(output: Option<&str>) -> String {
     match output {
         Some(sink) if !sink.is_empty() => format!("{sink}.monitor"),
         _ => {
-            let out = Command::new("pactl").arg("get-default-sink").output().ok();
+            let out = Command::new("pactl").env("LC_ALL", "C").arg("get-default-sink").output().ok();
             let s = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
             if s.is_empty() { "@DEFAULT_MONITOR@".into() } else { format!("{s}.monitor") }
         }
@@ -180,7 +180,8 @@ pub struct Recording {
     procs: Vec<Proc>,
     portal_stop: Option<Sender<()>>,
     _fd: Option<OwnedFd>,
-    cursor: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    /// Cursor logger: stop flag, thread, its clock start and its file.
+    cursor: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>, Instant, PathBuf)>,
     pub started: Instant,
     pub files: RecordedFiles,
     pub warnings: Vec<String>,
@@ -195,7 +196,7 @@ fn ff() -> Command {
     c
 }
 
-type FirstSample = Arc<std::sync::Mutex<Option<Instant>>>;
+pub type FirstSample = Arc<std::sync::Mutex<Option<Instant>>>;
 
 /// Estimate the wall-clock moment of a recorder's first sample: each
 /// progress report says how much media has been written (`out_time_us`) at
@@ -233,11 +234,13 @@ fn audio_cmd(source: &str, out: &Path) -> Command {
 
 /// Voice narration: record a microphone (None = the default one) to a WAV
 /// file. Stop with [`stop_narration`].
-pub fn start_narration(mic: Option<&str>, out: &Path) -> Result<std::process::Child> {
+pub fn start_narration(mic: Option<&str>, out: &Path) -> Result<(std::process::Child, FirstSample)> {
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d)?;
     }
-    audio_cmd(mic.unwrap_or("default"), out).spawn().context("could not start ffmpeg for the microphone")
+    let mut child = audio_cmd(mic.unwrap_or("default"), out).spawn().context("could not start ffmpeg for the microphone")?;
+    let first = watch_first_sample(&mut child);
+    Ok((child, first))
 }
 
 /// Ask a narration recorder to finish its file, then wait for it (≤ 5 s).
@@ -273,7 +276,7 @@ fn xfixes_cursor_images() -> bool {
 
 /// Log cursor position, pressed buttons and (when `layer`) every cursor
 /// image, ~60 times a second, into `path` as a [`crate::media::CursorLog`].
-fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool) -> std::thread::JoinHandle<()> {
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool, t0: Instant) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use crate::media::{CursorImage, CursorLog, CursorSample};
         use x11rb::protocol::xfixes::ConnectionExt as _;
@@ -283,14 +286,28 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
             let _ = conn.xfixes_query_version(4, 0).map(|c| c.reply());
         }
         let root = conn.setup().roots[screen].root;
-        let t0 = Instant::now();
         let mut log = CursorLog { layer, ..Default::default() };
         let mut serial = 0u32;
+        // fetch a cursor image only when the cursor changes (XFixes tells us)
+        let mut changed = layer;
+        if layer {
+            use x11rb::protocol::xfixes::CursorNotifyMask;
+            let _ = conn.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR);
+            let _ = x11rb::connection::Connection::flush(&conn);
+        }
         while !stop.load(Ordering::Relaxed) {
+            while let Ok(Some(ev)) = x11rb::connection::Connection::poll_for_event(&conn) {
+                if let x11rb::protocol::Event::XfixesCursorNotify(n) = ev {
+                    serial = n.cursor_serial;
+                    changed = true;
+                }
+            }
             if layer
+                && changed
                 && let Ok(c) = conn.xfixes_get_cursor_image()
                 && let Ok(img) = c.reply()
             {
+                changed = false;
                 serial = img.cursor_serial;
                 if !log.images.iter().any(|i| i.serial == serial) && log.images.len() < 256 {
                     log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
@@ -311,6 +328,19 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
         }
         let _ = std::fs::write(&path, serde_json::to_string(&log).unwrap_or_default());
     })
+}
+
+/// Move a cursor log's samples `lead` seconds earlier, so they line up with
+/// a video whose first frame arrived `lead` seconds after logging began.
+fn shift_cursor_log(path: &Path, lead: f32) {
+    if lead <= 0.0 {
+        return;
+    }
+    let mut log = crate::media::load_cursor_log(path);
+    for s in &mut log.samples {
+        s.0 -= lead;
+    }
+    let _ = std::fs::write(path, serde_json::to_string(&log).unwrap_or_default());
 }
 
 fn token_path() -> PathBuf {
@@ -456,7 +486,9 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
                 .arg(&screen);
             procs.push(Proc::new("screen", c.spawn().context("could not start ffmpeg")?, Stop::Quit, Some(screen.clone())));
             let stop = Arc::new(AtomicBool::new(false));
-            cursor = Some((stop.clone(), cursor_logger(dir.join("cursor.json"), stop, (x as f32, y as f32), layer)));
+            let t0 = Instant::now();
+            let cpath = dir.join("cursor.json");
+            cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), layer, t0), t0, cpath));
         }
         files.screen = Some(screen);
     }
@@ -607,14 +639,20 @@ impl Recording {
                 offsets.push((f.clone(), p.start_time().duration_since(first).as_secs_f64()));
             }
         }
+        let screen_start = self.procs.iter().find(|p| p.name == "screen").map(|p| p.start_time());
         self.procs.clear();
         for f in [&self.files.screen, &self.files.webcam].into_iter().flatten() {
             finalize_mp4(f);
         }
         self.files.offsets = offsets;
-        if let Some((stop, h)) = self.cursor.take() {
+        if let Some((stop, h, t0, cpath)) = self.cursor.take() {
             stop.store(true, Ordering::Relaxed);
             let _ = h.join();
+            // the log's clock started before the video's first frame: put
+            // its samples on the video's clock
+            if let Some(ss) = screen_start {
+                shift_cursor_log(&cpath, ss.saturating_duration_since(t0).as_secs_f32());
+            }
         }
         if let Some(s) = self.portal_stop.take() {
             let _ = s.send(());
@@ -735,5 +773,23 @@ mod tests {
         assert!(m.duration > 2.0);
         let log = crate::media::load_cursor_log(&f.dir.join("cursor.json"));
         eprintln!("cursor samples: {} images: {} layer: {}", log.samples.len(), log.images.len(), log.layer);
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    #[test]
+    fn cursor_log_moves_onto_the_video_clock() {
+        let dir = std::env::temp_dir().join(format!("camtux-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("cursor.json");
+        let log = crate::media::CursorLog { layer: true, samples: vec![crate::media::CursorSample(0.0, 1.0, 1.0, 0, 0), crate::media::CursorSample(1.0, 5.0, 5.0, 1, 0)], images: vec![] };
+        std::fs::write(&p, serde_json::to_string(&log).unwrap()).unwrap();
+        super::shift_cursor_log(&p, 0.3);
+        let l = crate::media::load_cursor_log(&p);
+        assert!((l.samples[1].0 - 0.7).abs() < 1e-5);
+        assert!(l.layer);
+        assert_eq!(l.presses(0.0, 1.0), vec![(0.7, 1)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

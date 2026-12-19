@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.7.1 — 2026-12-19
+
+**Fixes from re-review #5 (#1)** — every finding fixed
+- H1: click sounds no longer render a full-length WAV per play position. Each recording
+  gets one mono FLAC click track on its own timeline (an hour with clicks: under 4 MB,
+  built in seconds, streamed through the encoder with no big buffer), trimmed and timed
+  like the clip's audio. The UI never waits for it: a missing track is built in the
+  background (exports build it right away). Cached per cursor log and volume, unused
+  tracks pruned after 30 days; the test uses its own cache folder
+- M1: the editable cursor and click effects line up with the picture — the cursor log
+  is moved onto the video's clock (the screen recorder's measured first frame). A
+  recording whose cursor lives only in its log now says so on load if the log is missing
+- M2: dropping a project onto the window asks to save unsaved changes first
+- M3: microphone, system-audio and narration device lists work on non-English systems
+  (`pactl` is read with `LC_ALL=C`)
+- M4: Library assets are checked like opened projects: at most 64 layers, sizes and
+  arrows clamped, overlapping clips moved, untrusted file limits; saving over an existing
+  asset asks first and writes atomically
+- L1: trimming a clip's start keeps animation arrows on the same moment of the footage
+  (an arrow cut mid-way keeps its state); trimming the end shortens or drops arrows past
+  it; live trims rebase from the clip as it was when the drag began
+- L2: narration is placed where the microphone's first sample really landed
+- L3: letter-by-letter + typewriter count the same characters (spaces included)
+- L4: emoji bitmaps are capped at 1024 px (smooth scaling above) and both the emoji and
+  letter caches are bounded by memory, not just count
+- L5: cursor logs are size-capped and parsed once (shared cache); the recorder only fetches
+  cursor images when the cursor changes (XFixes cursor events); emoji thumbnails are drawn
+  on a background thread; smart focus replaces its earlier zooms inside the clip; projects
+  that use emoji say so when the emoji pack isn't installed
+
 ## 0.7.0 — 2026-12-19
 
 **Callout shapes**

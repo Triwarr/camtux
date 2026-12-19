@@ -613,6 +613,38 @@ mod tests {
     }
 
     #[test]
+    fn trims_keep_arrows_on_the_footage() {
+        use crate::model::*;
+        let mut p = Project::default();
+        let mut c = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 10.0);
+        let up = AnimState { scale: 2.0, ..Default::default() };
+        c.anims = vec![Anim { id: 1, kind: AnimKind::ScaleUp, start: 5.0, duration: 1.0, ease: Ease::Linear, to: up }, Anim { id: 2, kind: AnimKind::Restore, start: 8.0, duration: 1.0, ease: Ease::Linear, to: AnimState::default() }];
+        let before = |lt: f64| anim_state(&c.anims, lt).scale;
+        let (s55, s7, s85) = (before(5.5), before(7.0), before(8.5));
+        // trim 2 s off the head: the same footage moments keep their state
+        let mut t = c.clone();
+        t.duration -= 2.0;
+        t.cut_head_anims(2.0);
+        assert!((anim_state(&t.anims, 3.5).scale - s55).abs() < 1e-5);
+        assert!((anim_state(&t.anims, 5.0).scale - s7).abs() < 1e-5);
+        assert!((anim_state(&t.anims, 6.5).scale - s85).abs() < 1e-5);
+        // a cut in the middle of an arrow keeps its state and the rest of it
+        let mut m = c.clone();
+        m.cut_head_anims(5.5);
+        assert!((anim_state(&m.anims, 0.0).scale - s55).abs() < 1e-5);
+        assert!((anim_state(&m.anims, 1.5).scale - s7).abs() < 1e-5);
+        // tail trim drops arrows past the end and shortens the one at it
+        let mut r = c.clone();
+        r.duration = 8.5;
+        r.clip_tail_anims();
+        assert_eq!(r.anims.len(), 2);
+        assert!((r.anims[1].duration - 0.5).abs() < 1e-9);
+        r.duration = 6.0;
+        r.clip_tail_anims();
+        assert_eq!(r.anims.len(), 1);
+    }
+
+    #[test]
     fn behaviors_settle() {
         for p in BehaviorPreset::ALL {
             let b = p.behavior();

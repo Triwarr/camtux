@@ -29,6 +29,9 @@ pub struct MediaItem {
     /// Optional cursor log recorded alongside a screen recording (X11).
     #[serde(default)]
     pub cursor_log: Option<PathBuf>,
+    /// The cursor is not in the video: CamTux draws it from the log.
+    #[serde(default)]
+    pub cursor_layer: bool,
 }
 
 impl MediaItem {
@@ -695,6 +698,47 @@ impl Clip {
         }
         *self.xform_mut_at(t) = want;
     }
+    /// `cut` seconds were removed from the clip's head (negative: added):
+    /// keep every arrow on the same moment of the footage. An arrow already
+    /// under way at the cut becomes the clip's starting state.
+    pub fn cut_head_anims(&mut self, cut: f64) {
+        if self.anims.is_empty() || cut == 0.0 {
+            return;
+        }
+        if cut < 0.0 {
+            for a in &mut self.anims {
+                a.start -= cut;
+            }
+            return;
+        }
+        let at_cut = crate::motion::anim_state(&self.anims, cut);
+        let first_id = self.anims.iter().map(|a| a.id).max().unwrap_or(0);
+        let mut later: Vec<crate::motion::Anim> = self.anims.iter().filter(|a| a.start >= cut).copied().collect();
+        for a in &mut later {
+            a.start -= cut;
+        }
+        // an arrow cut in half keeps its remaining part
+        if let Some(mid) = self.anims.iter().find(|a| a.start < cut && a.start + a.duration > cut) {
+            let rest = mid.start + mid.duration - cut;
+            later.insert(0, crate::motion::Anim { start: 0.0, duration: rest, ..*mid });
+        }
+        if !at_cut.is_identity() {
+            later.insert(0, crate::motion::Anim { id: first_id.wrapping_add(1) | (1 << 62), kind: crate::motion::AnimKind::Custom, start: 0.0, duration: 0.0, ease: crate::motion::Ease::Linear, to: at_cut });
+        }
+        self.anims = later;
+    }
+
+    /// Drop arrows past the clip's end and shorten one that runs over it.
+    pub fn clip_tail_anims(&mut self) {
+        let d = self.duration;
+        self.anims.retain(|a| a.start < d);
+        for a in &mut self.anims {
+            if a.start + a.duration > d {
+                a.duration = (d - a.start).max(0.0);
+            }
+        }
+    }
+
     /// Position before animation arrows (includes the start→end animation).
     pub fn base_xform_at(&self, t: f64) -> Xform {
         match self.end_xform {
@@ -972,17 +1016,8 @@ impl Project {
         }
         // animation arrows: the right half starts where the left one was
         // at the cut, then continues with the later arrows
-        if !c.anims.is_empty() {
-            let at_cut = crate::motion::anim_state(&c.anims, left_dur);
-            let mut later: Vec<crate::motion::Anim> = c.anims.iter().filter(|a| a.start >= left_dur).copied().collect();
-            for a in &mut later {
-                a.start -= left_dur;
-            }
-            if !at_cut.is_identity() {
-                later.insert(0, crate::motion::Anim { id: self.new_id(), kind: crate::motion::AnimKind::Custom, start: 0.0, duration: 0.0, ease: crate::motion::Ease::Linear, to: at_cut });
-            }
-            right.anims = later;
-        }
+        right.anims = c.anims.clone();
+        right.cut_head_anims(left_dur);
         let left = &mut self.tracks[ti].clips[ci];
         left.duration = left_dur;
         left.trans_out = None;
@@ -990,7 +1025,7 @@ impl Project {
         if let Some(b) = &mut left.behavior {
             b.out_style = crate::motion::Stage::None;
         }
-        left.anims.retain(|a| a.start < left_dur);
+        left.clip_tail_anims();
         self.tracks[ti].clips.push(right);
         self.tracks[ti].sort();
         Some(new_id)
@@ -1030,10 +1065,12 @@ impl Project {
                     left.duration = a - cs;
                     left.trans_out = None;
                     left.fade_out = 0.0;
+                    left.clip_tail_anims();
                     let mut right = c;
                     let cut = b - cs;
                     right.src_in += cut * right.speed;
                     right.duration -= cut;
+                    right.cut_head_anims(cut);
                     right.start = if ripple { a } else { b };
                     right.trans_in = None;
                     right.fade_in = 0.0;
@@ -1045,6 +1082,7 @@ impl Project {
                     c.duration = a - cs;
                     c.trans_out = None;
                     c.fade_out = 0.0;
+                    c.clip_tail_anims();
                     out.push(c);
                 } else {
                     // overlaps the end of the range: trim head
@@ -1052,6 +1090,7 @@ impl Project {
                     let cut = b - cs;
                     c.src_in += cut * c.speed;
                     c.duration -= cut;
+                    c.cut_head_anims(cut);
                     c.start = if ripple { a } else { b };
                     c.trans_in = None;
                     c.fade_in = 0.0;
@@ -1247,6 +1286,9 @@ impl Project {
                 && (log.parent() != m.path.parent() || log.file_name().map(|n| n != "cursor.json").unwrap_or(true)) {
                     m.cursor_log = None;
                 }
+            if m.cursor_layer && !m.cursor_log.as_ref().is_some_and(|l| l.exists()) && m.path.exists() {
+                notes.push(format!("{}: its cursor was recorded separately and the cursor log (cursor.json next to the video) is missing, so no cursor will show", m.name()));
+            }
         }
         // unique ids
         let mut seen = std::collections::HashSet::new();
@@ -1536,6 +1578,7 @@ mod tests {
             height: 0,
             has_audio: true,
             cursor_log: None,
+            cursor_layer: false,
         });
         let c = p.make_clip(ClipContent::Media { media_id: 999 }, 0.0, dur);
         let id = c.id;

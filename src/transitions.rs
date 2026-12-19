@@ -893,7 +893,7 @@ pub fn demo_project(kind: crate::model::TransitionKind) -> Project {
     let a = p.new_id();
     let b = p.new_id();
     for (id, name) in [(a, "camtux-preview-a"), (b, "camtux-preview-b")] {
-        p.media.push(MediaItem { id, path: name.into(), kind: MediaKind::Image, duration: 5.0, width: 320, height: 180, has_audio: false, cursor_log: None });
+        p.media.push(MediaItem { id, path: name.into(), kind: MediaKind::Image, duration: 5.0, width: 320, height: 180, has_audio: false, cursor_log: None, cursor_layer: false });
     }
     let ca = p.make_clip(ClipContent::Media { media_id: a }, 0.0, 10.0);
     let mut cb = p.make_clip(ClipContent::Media { media_id: b }, PREVIEW_LEAD, 10.0);
@@ -995,7 +995,7 @@ mod tests {
         assert!(mid.red() < 120 && mid.blue() < 120, "clip not dipped: {mid:?}");
         // an audio clip with a dip draws nothing
         let id = p.new_id();
-        p.media.push(MediaItem { id, path: "x.mp3".into(), kind: MediaKind::Audio, duration: 5.0, width: 0, height: 0, has_audio: true, cursor_log: None });
+        p.media.push(MediaItem { id, path: "x.mp3".into(), kind: MediaKind::Audio, duration: 5.0, width: 0, height: 0, has_audio: true, cursor_log: None, cursor_layer: false });
         let mut a = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 5.0);
         a.trans_in = Some(Transition { kind: TransitionKind::FadeBlack, duration: 2.0 });
         let ti = p.add_track();

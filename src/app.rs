@@ -17,6 +17,9 @@ use std::time::Instant;
 pub const ACCENT: Color32 = theme::ACCENT;
 pub const REC_RED: Color32 = theme::REC;
 
+/// Requests to, and finished thumbnails from, the emoji thumbnail thread.
+pub type EmojiWorker = (Sender<String>, Receiver<(String, Option<egui::ColorImage>)>);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeftTab {
     Media,
@@ -158,6 +161,7 @@ pub struct App {
     pub lib_pick: Option<String>,
     pub lib_confirm_delete: Option<String>,
     pub lib_name: String,
+    pub lib_confirm_replace: Option<String>,
     pub anim_dur: f32,
     pub anim_ease: crate::motion::Ease,
     pub sel_anim: Option<u64>,
@@ -170,6 +174,9 @@ pub struct App {
     pub emoji_search: String,
     pub emoji_tone: usize,
     pub emoji_tex: HashMap<String, egui::TextureHandle>,
+    /// Background thumbnail worker for the emoji browser.
+    pub emoji_worker: Option<EmojiWorker>,
+    pub emoji_pending: std::collections::HashSet<String>,
     /// Files dragged in from the desktop: native Wayland events, hover
     /// position, and the drop zones drawn last frame.
     dnd_rx: Receiver<crate::wayland_dnd::DndEvent>,
@@ -302,6 +309,7 @@ impl App {
             lib_pick: None,
             lib_confirm_delete: None,
             lib_name: String::new(),
+            lib_confirm_replace: None,
             anim_dur: 1.0,
             anim_ease: crate::motion::Ease::InOut,
             sel_anim: None,
@@ -314,6 +322,8 @@ impl App {
             emoji_search: String::new(),
             emoji_tone: 0,
             emoji_tex: HashMap::new(),
+            emoji_worker: None,
+            emoji_pending: Default::default(),
             dnd_rx,
             dnd_hover: None,
             tools_rect: egui::Rect::NOTHING,
@@ -410,6 +420,19 @@ impl App {
     }
 
     pub fn open_path(&mut self, p: &Path) {
+        self.open_path_inner(p);
+        // emoji need the pack on this machine
+        let uses_emoji = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| matches!(&c.content, ClipContent::Shape(s) if s.kind == ShapeKind::Emoji));
+        if uses_emoji && !crate::emoji::installed() {
+            let note = "This project uses emoji: download them from Annotate › Emoji to see them.".to_string();
+            self.error = Some(match self.error.take() {
+                Some(e) => format!("{e}\n\n{note}"),
+                None => note,
+            });
+        }
+    }
+
+    fn open_path_inner(&mut self, p: &Path) {
         match Project::load_with_notes(p) {
             Ok((proj, notes)) => {
                 let missing: Vec<String> = proj
@@ -504,7 +527,12 @@ impl App {
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, at: Option<egui::Pos2>) {
         let (proj, media): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.extension().map(|e| e == PROJECT_EXT).unwrap_or(false));
         if let Some(p) = proj.first() {
-            self.open_path(p);
+            // same unsaved-changes prompt as File › Open
+            if self.dirty() {
+                self.pending = Some(Pending::OpenPath(p.clone()));
+            } else {
+                self.open_path(p);
+            }
         }
         if media.is_empty() {
             return;

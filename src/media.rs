@@ -161,6 +161,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
         width: w,
         height: h,
         has_audio,
+        cursor_layer: cursor_log.as_ref().is_some_and(|l| cursor_log_cached(l).layer),
         cursor_log,
     })
 }
@@ -382,9 +383,36 @@ impl CursorLog {
     }
 }
 
+/// A parsed cursor log, shared between the renderer, click sounds and the
+/// panels; re-read only when the file changes.
+pub fn cursor_log_cached(path: &Path) -> std::sync::Arc<CursorLog> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Cache = Mutex<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<CursorLog>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(c) = cache.lock()
+        && let Some((t, log)) = c.get(path)
+        && *t == mtime
+    {
+        return log.clone();
+    }
+    let log = Arc::new(load_cursor_log(path));
+    if let Ok(mut c) = cache.lock() {
+        if c.len() > 32 {
+            c.clear();
+        }
+        c.insert(path.to_path_buf(), (mtime, log.clone()));
+    }
+    log
+}
+
 /// Read a cursor log: the current format, or the older plain list of
 /// (t, x, y) samples.
 pub fn load_cursor_log(path: &Path) -> CursorLog {
+    if std::fs::metadata(path).map(|m| m.len() > 64 << 20).unwrap_or(true) {
+        return CursorLog::default();
+    }
     let Ok(s) = std::fs::read_to_string(path) else { return CursorLog::default() };
     if let Ok(l) = serde_json::from_str::<CursorLog>(&s) {
         return l;

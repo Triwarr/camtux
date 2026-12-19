@@ -17,8 +17,11 @@ fn section(ui: &mut egui::Ui, title: &str) {
 pub struct Narration {
     pub child: Option<std::process::Child>,
     pub path: PathBuf,
+    /// Timeline time when playback started, and the wall clock then.
     pub start: f64,
     pub began: std::time::Instant,
+    /// When the microphone's first sample really arrived.
+    pub first: crate::record::FirstSample,
 }
 
 impl Drop for Narration {
@@ -238,16 +241,23 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.lib_name).hint_text("Asset name").desired_width(ui.available_width() - 60.0));
             let can = self.selected.is_some() && !self.lib_name.trim().is_empty();
-            if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
+            let replacing = self.lib_confirm_replace.as_deref() == Some(self.lib_name.trim());
+            if ui.add_enabled(can, egui::Button::new(if replacing { "Replace" } else { "Save" })).clicked() {
                 let ids: Vec<Id> = self.selected.into_iter().collect();
-                match library::save_user(&self.project, &ids, &self.lib_name) {
+                let replace = self.lib_confirm_replace.as_deref() == Some(self.lib_name.trim());
+                match library::save_user(&self.project, &ids, &self.lib_name, replace) {
                     Ok(_) => {
                         self.status = format!("Saved \"{}\" to your library", self.lib_name.trim());
                         self.lib_name.clear();
+                        self.lib_confirm_replace = None;
                         self.lib_assets = None;
                         self.asset_thumbs.retain(|k, _| !k.starts_with("u/"));
                     }
-                    Err(e) => self.error = Some(e),
+                    Err(library::SaveError::Exists(n)) => {
+                        self.status = format!("\"{n}\" already exists: press Replace to overwrite it");
+                        self.lib_confirm_replace = Some(n);
+                    }
+                    Err(library::SaveError::Other(e)) => self.error = Some(e),
                 }
             }
         });
@@ -541,6 +551,12 @@ impl App {
         {
             spots.push((s as f64, end as f64, rx, ry));
         }
+        if spots.is_empty() {
+            return 0;
+        }
+        // replace earlier zooms inside this clip instead of interleaving
+        let (c0, c1) = (c.start, c.end());
+        self.project.zooms.retain(|z| z.time < c0 || z.time > c1);
         let mut n = 0;
         for (s, e, rx, ry) in spots {
             let (ts, te) = (c.start + (s - c.src_in) / c.speed, c.start + (e - c.src_in) / c.speed);
@@ -708,10 +724,10 @@ impl App {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let path = dir.join(format!("narration-{stamp}.wav"));
         match crate::record::start_narration(self.narr_mic.as_deref(), &path) {
-            Ok(child) => {
+            Ok((child, first)) => {
                 self.stop_playback();
                 let start = self.playhead;
-                self.narration = Some(Narration { child: Some(child), path, start, began: std::time::Instant::now() });
+                self.narration = Some(Narration { child: Some(child), path, start, began: std::time::Instant::now(), first });
                 if self.narr_mute {
                     let clock = std::time::Instant::now();
                     self.preview.play(std::sync::Arc::new(self.project.clone()), self.playhead, clock, self.preview_width);
@@ -735,11 +751,15 @@ impl App {
             self.error = Some("The narration wasn't saved (no microphone?).".into());
             return;
         }
+        // the voice starts when the first sample arrived, not when the
+        // recorder was started (device open time)
+        let lag = n.first.lock().ok().and_then(|g| *g).map(|f| f.saturating_duration_since(n.began).as_secs_f64()).unwrap_or(0.0);
+        let place = n.start + lag.min(2.0);
         // a new track named Narration, the clip at the start time
         let ti = self.project.add_track();
         self.project.tracks[ti].name = "Narration".into();
         let tid = self.project.tracks[ti].id;
-        self.import_one(n.path.clone(), Some(crate::app::Placement { track_id: tid, start: n.start, role: crate::app::Role::Normal }));
+        self.import_one(n.path.clone(), Some(crate::app::Placement { track_id: tid, start: place, role: crate::app::Role::Normal }));
         self.playhead = n.start;
         self.status = "Narration added".into();
     }
@@ -866,7 +886,32 @@ impl App {
             ui.label(RichText::new("No emoji match.").weak());
         }
         let tone = self.emoji_tone;
-        let mut budget = 48;
+        // thumbnails come from a background thread
+        if self.emoji_worker.is_none() {
+            let (req_tx, req_rx) = std::sync::mpsc::channel::<String>();
+            let (res_tx, res_rx) = std::sync::mpsc::channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                while let Ok(slug) = req_rx.recv() {
+                    let img = crate::emoji::rasterize(&slug, 64).map(|pm| egui::ColorImage::from_rgba_premultiplied([64, 64], pm.data()));
+                    if res_tx.send((slug, img)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+            self.emoji_worker = Some((req_tx, res_rx));
+        }
+        if let Some((_, rx)) = &self.emoji_worker {
+            let done: Vec<(String, Option<egui::ColorImage>)> = rx.try_iter().take(64).collect();
+            for (slug, img) in done {
+                self.emoji_pending.remove(&slug);
+                if let Some(img) = img {
+                    let t = ui.ctx().load_texture(format!("emoji-{slug}"), img, egui::TextureOptions::LINEAR);
+                    self.emoji_tex.insert(slug, t);
+                }
+            }
+        }
         let avail = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(avail);
@@ -877,15 +922,12 @@ impl App {
                 if resp.hovered() {
                     ui.painter().rect_filled(r, 6.0, crate::theme::BG2);
                 }
-                if !self.emoji_tex.contains_key(&slug) && budget > 0 {
-                    budget -= 1;
-                    if let Some(pm) = crate::emoji::rasterize(&slug, 64) {
-                        let img = egui::ColorImage::from_rgba_premultiplied([64, 64], pm.data());
-                        let t = ui.ctx().load_texture(format!("emoji-{slug}"), img, egui::TextureOptions::LINEAR);
-                        self.emoji_tex.insert(slug.clone(), t);
-                    }
-                } else if !self.emoji_tex.contains_key(&slug) {
-                    ui.ctx().request_repaint();
+                if !self.emoji_tex.contains_key(&slug)
+                    && !self.emoji_pending.contains(&slug)
+                    && let Some((tx, _)) = &self.emoji_worker
+                    && tx.send(slug.clone()).is_ok()
+                {
+                    self.emoji_pending.insert(slug.clone());
                 }
                 if let Some(t) = self.emoji_tex.get(&slug) {
                     ui.painter().image(t.id(), r.shrink(3.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
@@ -897,7 +939,7 @@ impl App {
                 resp.on_hover_text(format!("{}  {}", e.chars, e.name));
             }
         });
-        if self.emoji_tex.len() > 1200 {
+        if self.emoji_tex.len() > 1200 && self.emoji_pending.is_empty() {
             self.emoji_tex.clear();
         }
         ui.label(RichText::new(crate::emoji::PACK_CREDIT).weak().small());
