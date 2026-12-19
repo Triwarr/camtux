@@ -200,6 +200,8 @@ impl App {
                 }
             }
         }
+        self.callout_styles(ui);
+        self.emoji_browser(ui);
         section(ui, "Shapes");
         for (k, icon) in [(ShapeKind::Arrow, "➜"), (ShapeKind::Line, "╱"), (ShapeKind::Rectangle, "▭"), (ShapeKind::Ellipse, "◯")] {
             if ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label()))).clicked() {
@@ -979,8 +981,42 @@ impl App {
                     drag_f32(ui, "Padding", &mut t.padding, 0.5, 0.0..=200.0, " px");
                     drag_f32(ui, "Corners", &mut t.corner, 0.5, 0.0..=200.0, " px");
                     drag_f32(ui, "Typewriter", &mut t.typewriter, 0.05, 0.0..=20.0, " s");
+                    ui.label("Shape");
+                    egui::ComboBox::from_id_salt("txt-style").selected_text(t.style.label()).show_ui(ui, |ui| {
+                        for st in BoxStyle::ALL {
+                            ui.selectable_value(&mut t.style, st, st.label());
+                        }
+                    });
+                    ui.end_row();
+                    if t.style.has_tail() {
+                        ui.label("Tail");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut t.tail.0).speed(0.01).range(-3.0..=3.0).prefix("x "));
+                            ui.add(egui::DragValue::new(&mut t.tail.1).speed(0.01).range(-3.0..=3.0).prefix("y "));
+                        });
+                        ui.end_row();
+                    }
+                    ui.label("Outline");
+                    ui.horizontal(|ui| {
+                        ui.color_edit_button_srgba_unmultiplied(&mut t.outline);
+                        ui.add(egui::DragValue::new(&mut t.outline_width).speed(0.2).range(0.0..=40.0).suffix(" px"));
+                    });
+                    ui.end_row();
                 });
                 ui.checkbox(&mut t.caption, "Caption (included in .srt export)");
+            }
+            ClipContent::Shape(s) if s.kind == ShapeKind::Emoji => {
+                section(ui, "Emoji");
+                egui::Grid::new("emo").num_columns(2).show(ui, |ui| {
+                    let mut sz = s.w;
+                    ui.label("Size");
+                    if ui.add(egui::DragValue::new(&mut sz).speed(1.0).range(8.0..=4000.0).suffix(" px")).changed() {
+                        s.w = sz;
+                        s.h = sz;
+                    }
+                    ui.end_row();
+                });
+                ui.label(RichText::new(crate::emoji::PACK_CREDIT).weak().small());
             }
             ClipContent::Shape(s) => {
                 section(ui, s.kind.label());

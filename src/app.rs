@@ -165,6 +165,11 @@ pub struct App {
     pub narration: Option<crate::studio::Narration>,
     pub narr_mic: Option<String>,
     pub narr_mute: bool,
+    pub emoji_index: Option<Vec<crate::emoji::Entry>>,
+    pub emoji_group: usize,
+    pub emoji_search: String,
+    pub emoji_tone: usize,
+    pub emoji_tex: HashMap<String, egui::TextureHandle>,
     /// Files dragged in from the desktop: native Wayland events, hover
     /// position, and the drop zones drawn last frame.
     dnd_rx: Receiver<crate::wayland_dnd::DndEvent>,
@@ -304,6 +309,11 @@ impl App {
             narration: None,
             narr_mic: None,
             narr_mute: true,
+            emoji_index: None,
+            emoji_group: 0,
+            emoji_search: String::new(),
+            emoji_tone: 0,
+            emoji_tex: HashMap::new(),
             dnd_rx,
             dnd_hover: None,
             tools_rect: egui::Rect::NOTHING,

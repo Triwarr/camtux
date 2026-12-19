@@ -194,6 +194,16 @@ pub struct Behavior {
     pub out_dur: f32,
     /// 0.25 (subtle) .. 2 (strong).
     pub intensity: f32,
+    /// Text only: animate each letter on its own, one after another.
+    #[serde(default)]
+    pub letters: bool,
+    /// Seconds between letters.
+    #[serde(default = "d_stagger")]
+    pub stagger: f32,
+}
+
+fn d_stagger() -> f32 {
+    0.05
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -287,7 +297,7 @@ impl BehaviorPreset {
             BehaviorPreset::Dream => (S::Blur, D::Breathe, S::Blur),
             BehaviorPreset::Custom => (S::Fade, D::None, S::Fade),
         };
-        Behavior { name: self, in_style: i, in_dur: 0.6, during: d, loop_secs: 1.6, out_style: o, out_dur: 0.5, intensity: 1.0 }
+        Behavior { name: self, in_style: i, in_dur: 0.6, during: d, loop_secs: 1.6, out_style: o, out_dur: 0.5, intensity: 1.0, letters: false, stagger: d_stagger() }
     }
 }
 

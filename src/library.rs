@@ -41,7 +41,7 @@ const MUTED: [u8; 4] = [178, 188, 206, 255];
 const CLEAR: [u8; 4] = [0, 0, 0, 0];
 
 fn text(s: &str, size: f32, color: [u8; 4], bg: [u8; 4], pad: f32, corner: f32) -> ClipContent {
-    ClipContent::Text(TextAnn { text: s.into(), family: "sans-serif:bold".into(), size, color, background: bg, padding: pad, corner, typewriter: 0.0, caption: false })
+    ClipContent::Text(TextAnn { text: s.into(), family: "sans-serif:bold".into(), size, color, background: bg, padding: pad, corner, ..Default::default() })
 }
 
 fn rect(w: f32, h: f32, fill: [u8; 4]) -> ClipContent {

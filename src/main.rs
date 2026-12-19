@@ -3,6 +3,7 @@
 mod app;
 mod canvas;
 mod color;
+mod emoji;
 mod export;
 mod extras;
 mod library;

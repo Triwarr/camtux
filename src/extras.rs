@@ -37,11 +37,12 @@ pub struct Jobs {
     pub duck: Option<(Id, u64, Receiver<RangesResult>)>,
     pub model_dl: Option<Receiver<Result<PathBuf, String>>>,
     pub png: Option<Receiver<Result<PathBuf, String>>>,
+    pub emoji_dl: Option<Receiver<Result<PathBuf, String>>>,
 }
 
 impl Jobs {
     pub fn busy(&self) -> bool {
-        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some() || self.png.is_some()
+        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some() || self.png.is_some() || self.emoji_dl.is_some()
     }
 }
 
@@ -536,6 +537,18 @@ impl App {
                     Err(e) => self.error = Some(format!("Ducking failed:\n{e}")),
                 }
             }
+        if let Some(rx) = &self.jobs.emoji_dl
+            && let Ok(r) = rx.try_recv()
+        {
+            self.jobs.emoji_dl = None;
+            match r {
+                Ok(_) => {
+                    self.emoji_index = None;
+                    self.status = "Emoji installed".into();
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
         if let Some(rx) = &self.jobs.png
             && let Ok(r) = rx.try_recv()
         {

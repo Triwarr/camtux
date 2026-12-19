@@ -67,7 +67,7 @@ fn library_demo(a: &Asset) -> Project {
 impl App {
     /// One preview tile: a still when idle, the animation looping on hover.
     #[allow(clippy::too_many_arguments)]
-    fn studio_tile(&mut self, ui: &mut egui::Ui, key: &str, label: &str, selected: bool, budget: &mut u32, still: f64, loop_len: f64, make: &dyn Fn() -> Project) -> egui::Response {
+    pub(crate) fn studio_tile(&mut self, ui: &mut egui::Ui, key: &str, label: &str, selected: bool, budget: &mut u32, still: f64, loop_len: f64, make: &dyn Fn() -> Project) -> egui::Response {
         let avail = ui.available_width().max(120.0);
         let cols = ((avail + 6.0) / 136.0).floor().max(2.0);
         let tw = ((avail - 6.0 * (cols - 1.0)) / cols - 0.5).clamp(60.0, 160.0);
@@ -287,6 +287,7 @@ impl App {
             return;
         }
         let Some(mut b) = current else { return };
+        let is_text = self.selected_visual().is_some_and(|c| matches!(c.content, ClipContent::Text(_)));
         section(ui, &format!("{} settings", b.name.label()));
         let mut changed = false;
         egui::Grid::new("beh").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -311,6 +312,16 @@ impl App {
             ui.label("Intensity");
             changed |= ui.add(egui::Slider::new(&mut b.intensity, 0.25..=2.0)).changed();
             ui.end_row();
+            if is_text {
+                ui.label("Letters");
+                changed |= ui.checkbox(&mut b.letters, "Animate letter by letter").changed();
+                ui.end_row();
+                if b.letters {
+                    ui.label("Letter delay");
+                    changed |= ui.add(egui::Slider::new(&mut b.stagger, 0.01..=0.3).suffix(" s")).changed();
+                    ui.end_row();
+                }
+            }
         });
         let mut remove = false;
         ui.horizontal(|ui| {
@@ -634,6 +645,14 @@ impl App {
             ui.label("Colour");
             ui.color_edit_button_srgba_unmultiplied(&mut fx.click_color);
             ui.end_row();
+            ui.label("Sound");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut fx.click_sound, "Click sound");
+                if fx.click_sound {
+                    ui.add(egui::Slider::new(&mut fx.click_volume, 0.1..=2.0).show_value(false));
+                }
+            });
+            ui.end_row();
         });
         if fx != before
             && let Some(cm) = self.project.clip_mut(c.id)
@@ -723,6 +742,165 @@ impl App {
         self.import_one(n.path.clone(), Some(crate::app::Placement { track_id: tid, start: n.start, role: crate::app::Role::Normal }));
         self.playhead = n.start;
         self.status = "Narration added".into();
+    }
+}
+
+/// Ready-to-use colours for each callout shape.
+pub fn callout_preset(style: BoxStyle) -> TextAnn {
+    let base = TextAnn { style, size: 56.0, padding: 22.0, corner: 18.0, ..Default::default() };
+    let ink = [30, 32, 40, 255];
+    match style {
+        BoxStyle::Box => TextAnn { text: "Text box".into(), ..base },
+        BoxStyle::Pill => TextAnn { text: "New!".into(), color: [12, 30, 28, 255], background: [46, 204, 170, 255], ..base },
+        BoxStyle::Speech => TextAnn { text: "Hello there!".into(), color: ink, background: [255, 255, 255, 255], outline: ink, outline_width: 4.0, ..base },
+        BoxStyle::Thought => TextAnn { text: "Hmm…".into(), color: ink, background: [255, 255, 255, 255], outline: ink, outline_width: 4.0, tail: (-0.45, 1.25), ..base },
+        BoxStyle::Burst => TextAnn { text: "WOW!".into(), color: [150, 20, 20, 255], background: [255, 214, 64, 255], outline: [200, 40, 30, 255], outline_width: 5.0, size: 64.0, ..base },
+        BoxStyle::Banner => TextAnn { text: "Special offer".into(), background: [220, 60, 70, 255], ..base },
+        BoxStyle::ArrowTag => TextAnn { text: "Next step".into(), color: [40, 20, 0, 255], background: [255, 160, 60, 255], ..base },
+        BoxStyle::Ribbon => TextAnn { text: "Winner".into(), background: [60, 120, 230, 255], ..base },
+        BoxStyle::Oval => TextAnn { text: "Look here".into(), color: ink, background: [255, 255, 255, 235], outline: [255, 80, 70, 255], outline_width: 5.0, ..base },
+        BoxStyle::Sticky => TextAnn { text: "Remember\nthis!".into(), color: [60, 50, 20, 255], background: [255, 236, 120, 255], corner: 0.0, family: "sans-serif".into(), ..base },
+    }
+}
+
+fn callout_demo(style: BoxStyle) -> Project {
+    let mut p = Project { width: 640, height: 360, fps: 30, background: [44, 52, 68, 255], ..Default::default() };
+    let mut t = callout_preset(style);
+    t.size = 46.0;
+    let mut c = p.make_clip(ClipContent::Text(t), 0.0, 3.0);
+    c.xform = Xform { cx: 320.0, cy: if style.has_tail() { 140.0 } else { 180.0 }, scale: 1.0, rotation: 0.0 };
+    p.tracks[0].clips.push(c);
+    p
+}
+
+impl App {
+    pub fn callout_styles(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Callout shapes");
+        let sel_text = self.selected.and_then(|id| self.project.clip(id)).is_some_and(|c| matches!(c.content, ClipContent::Text(_)));
+        ui.label(RichText::new(if sel_text { "Click to give the selected text this shape." } else { "Click to add at the playhead." }).weak().small());
+        let mut budget = 4;
+        let avail = ui.available_width();
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(avail);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for st in BoxStyle::ALL {
+                let key = format!("callout/{st:?}");
+                let r = self.studio_tile(ui, &key, st.label(), false, &mut budget, 1.0, 1.0, &move || callout_demo(st));
+                if r.clicked() {
+                    let preset = callout_preset(st);
+                    match self.selected.and_then(|id| self.project.clip_mut(id)) {
+                        Some(Clip { content: ClipContent::Text(t), .. }) => {
+                            t.style = st;
+                            t.background = preset.background;
+                            t.color = preset.color;
+                            t.outline = preset.outline;
+                            t.outline_width = preset.outline_width;
+                            t.tail = preset.tail;
+                        }
+                        _ => self.add_annotation(ClipContent::Text(preset)),
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn emoji_browser(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Emoji");
+        if !crate::emoji::installed() {
+            ui.label(RichText::new("The full emoji set (about 1,600 emoji plus skin tones) from Microsoft's open-source Fluent Emoji, in glossy colour. Downloaded once, about 24 MB.").weak().small());
+            if self.jobs.emoji_dl.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading emoji…");
+                });
+            } else if ui.button("⬇  Download emoji").clicked() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let r = std::panic::catch_unwind(crate::emoji::download).unwrap_or_else(|_| Err("emoji download failed".into()));
+                    let _ = tx.send(r);
+                });
+                self.jobs.emoji_dl = Some(rx);
+            }
+            return;
+        }
+        if self.emoji_index.is_none() {
+            self.emoji_index = Some(crate::emoji::index());
+        }
+        ui.horizontal(|ui| {
+            ui.label("🔍");
+            ui.add(egui::TextEdit::singleline(&mut self.emoji_search).hint_text("Search emoji").desired_width(ui.available_width()));
+        });
+        let groups: Vec<&str> = crate::emoji::GROUPS.iter().copied().filter(|g| self.emoji_index.as_ref().is_some_and(|ix| ix.iter().any(|e| e.group == *g))).collect();
+        let searching = !self.emoji_search.trim().is_empty();
+        if !searching {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (i, g) in crate::emoji::GROUPS.iter().enumerate() {
+                    if groups.contains(g) && ui.selectable_label(self.emoji_group == i, *g).clicked() {
+                        self.emoji_group = i;
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Skin tone").weak().small());
+            for (i, (_, c)) in crate::emoji::TONES.iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                ui.painter().circle_filled(r.center(), 7.0, Color32::from_rgb(c[0], c[1], c[2]));
+                if self.emoji_tone == i {
+                    ui.painter().circle_stroke(r.center(), 8.5, egui::Stroke::new(2.0, ACCENT));
+                }
+                if resp.clicked() {
+                    self.emoji_tone = i;
+                }
+            }
+        });
+        let q = self.emoji_search.trim().to_lowercase();
+        let group = crate::emoji::GROUPS[self.emoji_group.min(crate::emoji::GROUPS.len() - 1)];
+        let list: Vec<crate::emoji::Entry> = self
+            .emoji_index
+            .as_ref()
+            .map(|ix| ix.iter().filter(|e| if searching { e.name.contains(&q) || (!e.chars.is_empty() && e.chars == q) } else { e.group == group }).take(400).cloned().collect())
+            .unwrap_or_default();
+        if list.is_empty() {
+            ui.label(RichText::new("No emoji match.").weak());
+        }
+        let tone = self.emoji_tone;
+        let mut budget = 48;
+        let avail = ui.available_width();
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(avail);
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            for e in &list {
+                let slug = e.slug_for(tone);
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 6.0, crate::theme::BG2);
+                }
+                if !self.emoji_tex.contains_key(&slug) && budget > 0 {
+                    budget -= 1;
+                    if let Some(pm) = crate::emoji::rasterize(&slug, 64) {
+                        let img = egui::ColorImage::from_rgba_premultiplied([64, 64], pm.data());
+                        let t = ui.ctx().load_texture(format!("emoji-{slug}"), img, egui::TextureOptions::LINEAR);
+                        self.emoji_tex.insert(slug.clone(), t);
+                    }
+                } else if !self.emoji_tex.contains_key(&slug) {
+                    ui.ctx().request_repaint();
+                }
+                if let Some(t) = self.emoji_tex.get(&slug) {
+                    ui.painter().image(t.id(), r.shrink(3.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                if resp.clicked() {
+                    let shape = ShapeAnn { emoji: slug.clone(), ..ShapeAnn::new(ShapeKind::Emoji) };
+                    self.add_annotation(ClipContent::Shape(shape));
+                }
+                resp.on_hover_text(format!("{}  {}", e.chars, e.name));
+            }
+        });
+        if self.emoji_tex.len() > 1200 {
+            self.emoji_tex.clear();
+        }
+        ui.label(RichText::new(crate::emoji::PACK_CREDIT).weak().small());
     }
 }
 

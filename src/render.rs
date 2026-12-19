@@ -99,6 +99,7 @@ impl Drop for VideoDecoder {
 pub struct TextEngine {
     fonts: HashMap<String, FontArc>,
     cache: HashMap<u64, Pixmap>,
+    letters: HashMap<u64, LetterParts>,
 }
 
 
@@ -118,6 +119,13 @@ fn find_font_file(family: &str) -> Option<PathBuf> {
     .iter()
     .map(PathBuf::from)
     .find(|p| p.is_file())
+}
+
+/// A text box split for letter-by-letter animation.
+pub struct LetterParts {
+    pub bg: Pixmap,
+    /// (glyph bitmap, left, top) in box pixels.
+    pub glyphs: Vec<(Pixmap, f32, f32)>,
 }
 
 impl TextEngine {
@@ -165,10 +173,72 @@ impl TextEngine {
         (font, px, lines, max_w, h)
     }
 
-    /// Box size (with padding) in canvas units.
+    /// Box size (with padding and any callout shape around it) in canvas
+    /// units.
     pub fn measure(&mut self, ann: &TextAnn) -> (f32, f32) {
         let (_, _, _, w, h) = self.layout(ann, 1.0);
-        (w + ann.padding * 2.0, h + ann.padding * 2.0)
+        let (bw, bh) = (w + ann.padding * 2.0, h + ann.padding * 2.0);
+        let (mx, my) = callout_margins(ann, bw, bh, 1.0);
+        (bw + mx * 2.0, bh + my * 2.0)
+    }
+
+    /// For letter-by-letter animation: the box/callout alone plus each
+    /// glyph as its own small bitmap with its top-left in box pixels.
+    pub fn render_letters(&mut self, ann: &TextAnn, scale: f32) -> Option<&LetterParts> {
+        let (bw0, bh0) = self.measure(ann);
+        let scale = scale.min(4096.0 / bw0.max(bh0).max(1.0)).max(0.01);
+        let scale = (scale * 64.0).round() / 64.0;
+        let key = media::hash_str(&format!("letters|{:?}|{:.3}", ann, scale));
+        if !self.letters.contains_key(&key) {
+            if self.letters.len() > 16 {
+                self.letters.clear();
+            }
+            let (font, px, lines, tw, th) = self.layout(ann, scale);
+            let pad = ann.padding * scale;
+            let (bw, bh) = (tw + pad * 2.0, th + pad * 2.0);
+            let (mx, my) = callout_margins(ann, bw, bh, scale);
+            let w = (bw + mx * 2.0).ceil().max(1.0) as u32;
+            let h = (bh + my * 2.0).ceil().max(1.0) as u32;
+            let mut bg = Pixmap::new(w, h)?;
+            draw_callout(&mut bg, ann, mx, my, bw, bh, scale);
+            let sf = font.as_scaled(px);
+            let line_h = sf.height() + sf.line_gap();
+            let [cr, cg, cb, ca] = ann.color;
+            let mut glyphs = vec![];
+            for (li, (lw, line)) in lines.iter().enumerate() {
+                let mut x = mx + pad + (tw - lw) / 2.0;
+                let y = my + pad + li as f32 * line_h + sf.ascent();
+                let mut prev = None;
+                for ch in line.chars() {
+                    let id = sf.glyph_id(ch);
+                    if let Some(p) = prev {
+                        x += sf.kern(p, id);
+                    }
+                    let g = id.with_scale_and_position(px, point(x, y));
+                    x += sf.h_advance(id);
+                    prev = Some(id);
+                    let Some(og) = font.outline_glyph(g) else { continue };
+                    let b = og.px_bounds();
+                    let (gw, gh) = ((b.width().ceil() as u32).max(1), (b.height().ceil() as u32).max(1));
+                    let Some(mut gp) = Pixmap::new(gw, gh) else { continue };
+                    let data = gp.data_mut();
+                    og.draw(|gx, gy, cov| {
+                        if gx >= gw || gy >= gh {
+                            return;
+                        }
+                        let a = cov.clamp(0.0, 1.0) * ca as f32 / 255.0;
+                        let i = ((gy * gw + gx) * 4) as usize;
+                        data[i] = (cr as f32 * a).round() as u8;
+                        data[i + 1] = (cg as f32 * a).round() as u8;
+                        data[i + 2] = (cb as f32 * a).round() as u8;
+                        data[i + 3] = (255.0 * a).round() as u8;
+                    });
+                    glyphs.push((gp, b.min.x, b.min.y));
+                }
+            }
+            self.letters.insert(key, LetterParts { bg, glyphs });
+        }
+        self.letters.get(&key)
     }
 
     /// Rasterise the text box at `scale` (device pixels per canvas unit).
@@ -185,17 +255,12 @@ impl TextEngine {
             }
             let (font, px, lines, tw, th) = self.layout(ann, scale);
             let pad = ann.padding * scale;
-            let w = (tw + pad * 2.0).ceil().max(1.0) as u32;
-            let h = (th + pad * 2.0).ceil().max(1.0) as u32;
+            let (bw, bh) = (tw + pad * 2.0, th + pad * 2.0);
+            let (mx, my) = callout_margins(ann, bw, bh, scale);
+            let w = (bw + mx * 2.0).ceil().max(1.0) as u32;
+            let h = (bh + my * 2.0).ceil().max(1.0) as u32;
             let mut pm = Pixmap::new(w, h)?;
-            if ann.background[3] > 0 {
-                let mut paint = Paint::default();
-                paint.set_color_rgba8(ann.background[0], ann.background[1], ann.background[2], ann.background[3]);
-                paint.anti_alias = true;
-                if let Some(path) = rounded_rect(0.0, 0.0, w as f32, h as f32, ann.corner * scale) {
-                    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-                }
-            }
+            draw_callout(&mut pm, ann, mx, my, bw, bh, scale);
             let sf = font.as_scaled(px);
             let line_h = sf.height() + sf.line_gap();
             let [cr, cg, cb, ca] = ann.color;
@@ -203,8 +268,8 @@ impl TextEngine {
             let data = pm.data_mut();
             let mut shown = 0usize;
             for (li, (lw, line)) in lines.iter().enumerate() {
-                let mut x = pad + (tw - lw) / 2.0;
-                let y = pad + li as f32 * line_h + sf.ascent();
+                let mut x = mx + pad + (tw - lw) / 2.0;
+                let y = my + pad + li as f32 * line_h + sf.ascent();
                 let mut prev = None;
                 for ch in line.chars() {
                     shown += 1;
@@ -244,6 +309,187 @@ impl TextEngine {
     }
 }
 
+/// Room the callout shape needs around the text box (each side, symmetric
+/// so the text stays centred on the clip). `bw`/`bh` are the box size.
+fn callout_margins(ann: &TextAnn, bw: f32, bh: f32, scale: f32) -> (f32, f32) {
+    let ow = ann.outline_width * scale;
+    let (mx, my) = match ann.style {
+        BoxStyle::Box | BoxStyle::Pill => (0.0, 0.0),
+        BoxStyle::Speech | BoxStyle::Thought => {
+            let (tx, ty) = (ann.tail.0 * bw, ann.tail.1 * bh);
+            let extra = if ann.style == BoxStyle::Thought { bh * 0.22 } else { 0.0 };
+            ((tx.abs() - bw / 2.0).max(0.0) + extra + 2.0, (ty.abs() - bh / 2.0).max(0.0) + extra + 2.0)
+        }
+        BoxStyle::Burst => (bw * 0.22, bh * 0.42),
+        BoxStyle::Banner => (bh * 0.55, 0.0),
+        BoxStyle::ArrowTag => (bh * 0.5, 0.0),
+        BoxStyle::Ribbon => (bh * 0.75, bh * 0.3),
+        BoxStyle::Oval => (bw * 0.22, bh * 0.25),
+        BoxStyle::Sticky => (bh * 0.06, bh * 0.08),
+    };
+    (mx + ow, my + ow)
+}
+
+fn darker(c: [u8; 4], k: f32) -> [u8; 4] {
+    [(c[0] as f32 * k) as u8, (c[1] as f32 * k) as u8, (c[2] as f32 * k) as u8, c[3]]
+}
+
+/// Draw the callout shape behind a text box whose body is at (x, y, bw, bh).
+fn draw_callout(pm: &mut Pixmap, ann: &TextAnn, x: f32, y: f32, bw: f32, bh: f32, scale: f32) {
+    if ann.background[3] == 0 && (ann.outline[3] == 0 || ann.outline_width <= 0.0) {
+        return;
+    }
+    let (cx, cy) = (x + bw / 2.0, y + bh / 2.0);
+    let poly = |pts: &[(f32, f32)]| -> Option<tiny_skia::Path> {
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        for p in &pts[1..] {
+            pb.line_to(p.0, p.1);
+        }
+        pb.close();
+        pb.finish()
+    };
+    // (path, colour); later parts draw over earlier ones
+    let bg = ann.background;
+    let mut back: Vec<tiny_skia::Path> = vec![];
+    let mut main: Vec<tiny_skia::Path> = vec![];
+    let mut detail: Vec<(tiny_skia::Path, [u8; 4])> = vec![];
+    match ann.style {
+        BoxStyle::Box => main.extend(rounded_rect(x, y, bw, bh, ann.corner * scale)),
+        BoxStyle::Pill => main.extend(rounded_rect(x, y, bw, bh, bh / 2.0)),
+        BoxStyle::Speech => {
+            main.extend(rounded_rect(x, y, bw, bh, (ann.corner * scale).max(bh * 0.18)));
+            let (tx, ty) = (cx + ann.tail.0 * bw, cy + ann.tail.1 * bh);
+            // the tail leaves from the side facing the tip
+            let vertical = (ann.tail.1.abs() * bh) / (bh / 2.0) >= (ann.tail.0.abs() * bw) / (bw / 2.0);
+            let base = if vertical {
+                let ex = (cx + ann.tail.0 * bw * 0.4).clamp(x + bh * 0.3, x + bw - bh * 0.3);
+                let ey = if ann.tail.1 > 0.0 { y + bh - 2.0 } else { y + 2.0 };
+                let half = (bw * 0.07).clamp(bh * 0.12, bh * 0.35);
+                [(ex - half, ey), (ex + half, ey)]
+            } else {
+                let ey = (cy + ann.tail.1 * bh * 0.4).clamp(y + bh * 0.25, y + bh - bh * 0.25);
+                let ex = if ann.tail.0 > 0.0 { x + bw - 2.0 } else { x + 2.0 };
+                let half = bh * 0.16;
+                [(ex, ey - half), (ex, ey + half)]
+            };
+            main.extend(poly(&[base[0], (tx, ty), base[1]]));
+        }
+        BoxStyle::Thought => {
+            // a cloud: an oval body edged with puffs, and bubbles to the tip
+            let (rx, ry) = (bw / 2.0, bh / 2.0);
+            if let Some(r) = Rect::from_xywh(x, y, bw, bh) {
+                main.extend(PathBuilder::from_oval(r));
+            }
+            let n = ((bw + bh) / (bh * 0.32)).clamp(8.0, 40.0) as usize;
+            let pr = bh * 0.24;
+            for i in 0..n {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                main.extend(PathBuilder::from_circle(cx + rx * 0.98 * a.cos(), cy + ry * 0.98 * a.sin(), pr * (1.0 + 0.15 * ((i * 7 % 3) as f32 - 1.0))));
+            }
+            let (tx, ty) = (cx + ann.tail.0 * bw, cy + ann.tail.1 * bh);
+            for (k, r) in [(0.55, bh * 0.13), (0.78, bh * 0.09), (1.0, bh * 0.06)] {
+                // bubbles from the cloud's edge towards the tip
+                let ex = cx + (tx - cx) * (0.55 + 0.45 * k);
+                let ey = cy + (ty - cy) * (0.55 + 0.45 * k);
+                main.extend(PathBuilder::from_circle(ex, ey, r));
+            }
+        }
+        BoxStyle::Burst => {
+            let (rx, ry) = (bw / 2.0 * 1.38, bh / 2.0 * 1.75);
+            let n = 22;
+            let pts: Vec<(f32, f32)> = (0..n * 2)
+                .map(|i| {
+                    let a = i as f32 / (n * 2) as f32 * std::f32::consts::TAU;
+                    let k = if i % 2 == 0 { 1.0 } else { 0.8 };
+                    (cx + rx * k * a.cos(), cy + ry * k * a.sin())
+                })
+                .collect();
+            main.extend(poly(&pts));
+        }
+        BoxStyle::Banner => {
+            let e = bh * 0.55;
+            main.extend(poly(&[(x - e, y), (x + bw + e, y), (x + bw + e * 0.55, cy), (x + bw + e, y + bh), (x - e, y + bh), (x - e * 0.55, cy)]));
+        }
+        BoxStyle::ArrowTag => {
+            let e = bh * 0.5;
+            let r = (ann.corner * scale).min(bh * 0.3);
+            let mut pb = PathBuilder::new();
+            pb.move_to(x - e + r, y);
+            pb.line_to(x + bw, y);
+            pb.line_to(x + bw + e, cy);
+            pb.line_to(x + bw, y + bh);
+            pb.line_to(x - e + r, y + bh);
+            pb.quad_to(x - e, y + bh, x - e, y + bh - r);
+            pb.line_to(x - e, y + r);
+            pb.quad_to(x - e, y, x - e + r, y);
+            pb.close();
+            main.extend(pb.finish());
+        }
+        BoxStyle::Ribbon => {
+            let e = bh * 0.75;
+            let d = bh * 0.3;
+            // tails behind, lower down, with a notch
+            back.extend(poly(&[(x - e, y + d), (x + bh * 0.2, y + d), (x + bh * 0.2, y + bh + d), (x - e, y + bh + d), (x - e + bh * 0.35, y + bh / 2.0 + d)]));
+            back.extend(poly(&[(x + bw + e, y + d), (x + bw - bh * 0.2, y + d), (x + bw - bh * 0.2, y + bh + d), (x + bw + e, y + bh + d), (x + bw + e - bh * 0.35, y + bh / 2.0 + d)]));
+            main.extend(Rect::from_xywh(x, y, bw, bh).map(PathBuilder::from_rect));
+            // folds
+            detail.extend(poly(&[(x, y + bh), (x + bh * 0.2, y + bh + d), (x + bh * 0.2, y + bh)]).map(|p| (p, darker(bg, 0.45))));
+            detail.extend(poly(&[(x + bw, y + bh), (x + bw - bh * 0.2, y + bh + d), (x + bw - bh * 0.2, y + bh)]).map(|p| (p, darker(bg, 0.45))));
+        }
+        BoxStyle::Oval => {
+            if let Some(r) = Rect::from_xywh(cx - bw / 2.0 * 1.42, cy - bh / 2.0 * 1.5, bw * 1.42, bh * 1.5) {
+                main.extend(PathBuilder::from_oval(r));
+            }
+        }
+        BoxStyle::Sticky => {
+            let f = bh * 0.28;
+            let sh = bh * 0.06;
+            detail.extend(poly(&[(x + sh, y + sh * 1.3), (x + bw + sh, y + sh * 1.3), (x + bw + sh, y + bh + sh * 1.3 - f), (x + bw + sh - f, y + bh + sh * 1.3), (x + sh, y + bh + sh * 1.3)]).map(|p| (p, [0, 0, 0, 60])));
+            main.extend(poly(&[(x, y), (x + bw, y), (x + bw, y + bh - f), (x + bw - f, y + bh), (x, y + bh)]));
+            detail.extend(poly(&[(x + bw, y + bh - f), (x + bw - f, y + bh - f), (x + bw - f, y + bh)]).map(|p| (p, darker(bg, 0.75))));
+        }
+    }
+    let paint = |c: [u8; 4]| {
+        let mut p = Paint::default();
+        p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+        p.anti_alias = true;
+        p
+    };
+    let id = Transform::identity();
+    // shadows/details that sit behind everything
+    if ann.style == BoxStyle::Sticky {
+        for (p, c) in detail.iter().take(1) {
+            pm.fill_path(p, &paint(*c), FillRule::Winding, id, None);
+        }
+    }
+    // outline: fill every part in the outline colour, grown by the stroke,
+    // so overlapping parts (cloud puffs, tails) share one clean edge
+    let ow = ann.outline_width * scale;
+    if ann.outline[3] > 0 && ow > 0.0 {
+        let op = paint(ann.outline);
+        let st = Stroke { width: ow * 2.0, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+        for p in back.iter().chain(main.iter()) {
+            pm.stroke_path(p, &op, &st, id, None);
+            pm.fill_path(p, &op, FillRule::Winding, id, None);
+        }
+    }
+    if bg[3] > 0 {
+        let bp = paint(darker(bg, 0.7));
+        for p in &back {
+            pm.fill_path(p, &bp, FillRule::Winding, id, None);
+        }
+        let mp = paint(bg);
+        for p in &main {
+            pm.fill_path(p, &mp, FillRule::Winding, id, None);
+        }
+        let skip = usize::from(ann.style == BoxStyle::Sticky);
+        for (p, c) in detail.iter().skip(skip) {
+            pm.fill_path(p, &paint(*c), FillRule::Winding, id, None);
+        }
+    }
+}
+
 pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     let mut pb = PathBuilder::new();
@@ -274,6 +520,8 @@ pub struct Renderer {
     cursor_logs: HashMap<Id, std::sync::Arc<media::CursorLog>>,
     /// Cursor images from editable-cursor recordings, by (media, serial).
     cursor_imgs: HashMap<(Id, u32), (Pixmap, Pixmap)>,
+    /// Rasterised emoji by (file, size).
+    emoji_cache: HashMap<(String, u32), Option<Pixmap>>,
     luts: HashMap<PathBuf, Option<std::sync::Arc<crate::color::Cube>>>,
     /// Reused clip mask (crop / rounded corners), cleared per use.
     mask_buf: Option<tiny_skia::Mask>,
@@ -702,6 +950,52 @@ impl Renderer {
                     }
                 }
             }
+            ClipContent::Text(ann) if clip.behavior.is_some_and(|b| b.letters) => {
+                let b = clip.behavior.unwrap_or_else(|| crate::motion::BehaviorPreset::Fade.behavior());
+                let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
+                let visible = if ann.typewriter > 0.0 {
+                    let n = ann.text.chars().filter(|c| *c != '\n').count() as f64;
+                    ((t - clip.start) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
+                } else {
+                    usize::MAX
+                };
+                let lt = (t - clip.start) as f32;
+                let dur = clip.duration as f32;
+                let canvas = (p.width as f32, p.height as f32);
+                let seed = (t * p.fps.max(1) as f64) as u32;
+                let Some(parts) = self.text.render_letters(ann, dev_scale) else { return };
+                let (bw, bh) = (parts.bg.width() as f32, parts.bg.height() as f32);
+                let ts2 = ts.pre_scale(size.0 / bw, size.1 / bh);
+                let rs = bw / size.0.max(1.0); // box pixels per canvas unit
+                let pp = |o: f32| PixmapPaint { opacity: o.clamp(0.0, 1.0), blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
+                // the box itself moves as a whole
+                let mut bfx = crate::transitions::Fx::default();
+                let whole = crate::motion::Behavior { letters: false, during: crate::motion::During::None, ..b };
+                crate::motion::apply_behavior(&mut bfx, &whole, lt, dur, canvas, size, seed);
+                let bt = ts2
+                    .pre_translate(bw / 2.0 + bfx.dx * rs, bh / 2.0 + bfx.dy * rs)
+                    .pre_rotate(bfx.rot)
+                    .pre_scale(bfx.scale * bfx.sx, bfx.scale * bfx.sy)
+                    .pre_translate(-bw / 2.0, -bh / 2.0);
+                out.draw_pixmap(0, 0, parts.bg.as_ref(), &pp(opacity * bfx.opacity), bt, None);
+                // then each letter, staggered
+                let n = parts.glyphs.len().max(1);
+                let stg = b.stagger.clamp(0.0, 1.0).min((dur * 0.6) / n as f32);
+                let ldur = (dur - stg * (n - 1) as f32).max(0.05);
+                for (i, (gp, gx, gy)) in parts.glyphs.iter().enumerate().take(visible) {
+                    let mut fx = crate::transitions::Fx::default();
+                    let (gw, gh) = (gp.width() as f32, gp.height() as f32);
+                    crate::motion::apply_behavior(&mut fx, &b, lt - i as f32 * stg, ldur, canvas, (gw / rs, gh / rs), seed.wrapping_add(i as u32 * 7919));
+                    let lt2 = ts2
+                        .pre_translate(gx + gw / 2.0 + fx.dx * rs, gy + gh / 2.0 + fx.dy * rs)
+                        .pre_rotate(fx.rot)
+                        .pre_scale(fx.scale * fx.sx, fx.scale * fx.sy)
+                        .pre_translate(-gw / 2.0, -gh / 2.0);
+                    if fx.opacity > 0.002 {
+                        out.draw_pixmap(0, 0, gp.as_ref(), &pp(opacity * fx.opacity), lt2, None);
+                    }
+                }
+            }
             ClipContent::Text(ann) => {
                 // rasterise at device resolution, then place
                 let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
@@ -719,6 +1013,35 @@ impl Renderer {
                         quality: FilterQuality::Bilinear,
                     };
                     out.draw_pixmap(0, 0, pm.as_ref(), &pp, ts2, None);
+                }
+            }
+            ClipContent::Shape(s) if s.kind == ShapeKind::Emoji => {
+                let dev = k * z * clip.xform_at(t).scale;
+                let want = (s.w.max(s.h) * dev).ceil().clamp(8.0, 2048.0) as u32;
+                // rasterise at the next power of two so zooming reuses bitmaps
+                let px = want.next_power_of_two().clamp(32, 2048);
+                let key = (s.emoji.clone(), px);
+                if !self.emoji_cache.contains_key(&key) {
+                    if self.emoji_cache.len() > 96 {
+                        self.emoji_cache.clear();
+                    }
+                    let pm = crate::emoji::rasterize(&s.emoji, px);
+                    self.emoji_cache.insert(key.clone(), pm);
+                }
+                match self.emoji_cache.get(&key).and_then(|p| p.as_ref()) {
+                    Some(pm) => {
+                        let ts2 = ts.pre_scale(s.w / pm.width() as f32, s.h / pm.height() as f32);
+                        let pp = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
+                        out.draw_pixmap(0, 0, pm.as_ref(), &pp, ts2, None);
+                    }
+                    None => {
+                        // pack not installed (or file missing): a dashed placeholder
+                        if let Some(r) = rounded_rect(0.0, 0.0, s.w, s.h, s.w * 0.2) {
+                            let p = paint_rgba([255, 255, 255, (120.0 * opacity) as u8]);
+                            let st = Stroke { width: (s.w * 0.04).max(2.0), dash: tiny_skia::StrokeDash::new(vec![s.w * 0.08, s.w * 0.06], 0.0), ..Default::default() };
+                            out.stroke_path(&r, &p, &st, ts, None);
+                        }
+                    }
                 }
             }
             ClipContent::Shape(s) => draw_shape(out, s, ts, opacity, k * z * clip.xform_at(t).scale),
@@ -974,6 +1297,8 @@ fn draw_shape(out: &mut Pixmap, s: &ShapeAnn, ts: Transform, opacity: f32, dev_s
                 }
             }
         }
+        // drawn by the renderer (needs its emoji cache)
+        ShapeKind::Emoji => {}
         ShapeKind::Blur => {
             let (x0, y0, x1, y1) = device_bbox(ts, w, h, out.width(), out.height());
             if x1 > x0 && y1 > y0 {
@@ -1149,5 +1474,57 @@ mod cursor_tests {
         let mag = r.render(&p, 1.6, 320);
         assert!(mag.pixel(104, 64).unwrap().red() > 200, "magnified cursor should be bigger");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod letter_tests {
+    use super::*;
+
+    #[test]
+    fn letters_arrive_one_by_one() {
+        let mut p = Project { width: 640, height: 360, background: [0, 0, 0, 255], ..Default::default() };
+        let t = TextAnn { text: "ABCDEFGH".into(), size: 60.0, background: [0, 0, 0, 0], ..Default::default() };
+        let mut c = p.make_clip(ClipContent::Text(t), 0.0, 5.0);
+        c.xform = Xform { cx: 320.0, cy: 180.0, scale: 1.0, rotation: 0.0 };
+        let mut b = crate::motion::BehaviorPreset::Fade.behavior();
+        b.letters = true;
+        b.stagger = 0.2;
+        b.in_dur = 0.2;
+        c.behavior = Some(b);
+        p.tracks[0].clips.push(c);
+        let mut r = Renderer::new(false);
+        let lit = |pm: &Pixmap, x0: u32, x1: u32| (x0..x1).flat_map(|x| (150..210).map(move |y| (x, y))).filter(|&(x, y)| pm.pixel(x, y).map(|p| p.red() > 120).unwrap_or(false)).count();
+        // early: the first letters are in, the last ones not yet
+        let early = r.render(&p, 0.45, 640);
+        assert!(lit(&early, 160, 260) > 20, "first letters missing");
+        assert_eq!(lit(&early, 400, 480), 0, "last letters too early");
+        // later: all there
+        let late = r.render(&p, 2.5, 640);
+        assert!(lit(&late, 400, 480) > 20, "last letters never arrive");
+        // the callout shapes all draw something
+        for st in BoxStyle::ALL {
+            let mut q = Project { width: 640, height: 360, background: [0, 0, 0, 255], ..Default::default() };
+            let mut c = q.make_clip(ClipContent::Text(crate::studio::callout_preset(st)), 0.0, 2.0);
+            c.xform = Xform { cx: 320.0, cy: 180.0, scale: 1.0, rotation: 0.0 };
+            q.tracks[0].clips.push(c);
+            let pm = r.render(&q, 1.0, 320);
+            assert!(pm.data().chunks_exact(4).filter(|p| p[0] > 60 || p[1] > 60 || p[2] > 60).count() > 200, "{st:?} draws nothing");
+        }
+    }
+
+    #[test]
+    fn emoji_clips_render() {
+        if !crate::emoji::installed() {
+            return;
+        }
+        let mut p = Project { width: 320, height: 180, background: [0, 0, 0, 255], ..Default::default() };
+        let s = ShapeAnn { emoji: "grinning-face".into(), w: 120.0, h: 120.0, ..ShapeAnn::new(ShapeKind::Emoji) };
+        let mut c = p.make_clip(ClipContent::Shape(s), 0.0, 2.0);
+        c.xform = Xform { cx: 160.0, cy: 90.0, scale: 1.0, rotation: 0.0 };
+        p.tracks[0].clips.push(c);
+        let pm = Renderer::new(false).render(&p, 1.0, 320);
+        let px = pm.pixel(160, 70).unwrap();
+        assert!(px.red() > 150 && px.green() > 100, "emoji not drawn: {px:?}");
     }
 }

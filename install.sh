@@ -17,4 +17,18 @@ install -Dm644 assets/camtux.desktop "$HOME/.local/share/applications/camtux.des
 sed -i "s|^Exec=camtux|Exec=$HOME/.local/bin/camtux|" "$HOME/.local/share/applications/camtux.desktop"
 install -Dm644 assets/camtux.svg "$HOME/.local/share/icons/hicolor/scalable/apps/camtux.svg"
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+# emoji: Microsoft's open-source Fluent Emoji (MIT), pinned and checksummed
+EMOJI_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/camtux/emoji/fluent-modern"
+if [ "$(ls "$EMOJI_DIR" 2>/dev/null | wc -l)" -lt 200 ] && command -v curl >/dev/null; then
+  echo "=== downloading emoji (about 24 MB)"
+  tmp="$(mktemp -d)"
+  if curl -L --fail --proto =https -o "$tmp/e.tgz" "https://registry.npmjs.org/fluentui-emoji/-/fluentui-emoji-1.3.0.tgz" \
+     && [ "$(sha256sum "$tmp/e.tgz" | cut -d' ' -f1)" = "ec892e607e854859b812c7d827801756adc19955b0ef56d4ae8afcddd19492c5" ]; then
+    mkdir -p "$tmp/x" && tar xzf "$tmp/e.tgz" --strip-components=3 --no-same-owner -C "$tmp/x" package/icons/modern \
+      && mkdir -p "$(dirname "$EMOJI_DIR")" && rm -rf "$EMOJI_DIR" && mv "$tmp/x" "$EMOJI_DIR" && echo "=== emoji installed"
+  else
+    echo "!!! emoji download failed (you can download them later from Annotate > Emoji)"
+  fi
+  rm -rf "$tmp"
+fi
 echo "Installed to ~/.local/bin/camtux — launch CamTux from your app menu or run 'camtux'."

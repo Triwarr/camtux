@@ -39,6 +39,7 @@ formats are used (.cube LUTs, SRT, ffmpeg filters).
 - Behaviors (In / During / Out motion presets) and animation arrows with easing
 - Cursor effects: highlight, spotlight, magnifier, click rings/ripples, editable cursor (X11)
 - Voice narration recorded over the timeline
+- Callout shapes (speech bubble, thought cloud, burst, banner, ribbon…) and the full emoji set
 - 89 transitions in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live preview tiles
 - Zoom-n-pan keyframes with a draggable frame on the canvas
 - Video scopes: luma waveform + RGB histogram
@@ -152,3 +153,7 @@ CAMTUX_REC_TEST=1 cargo test --release record_x11  # needs an X11 session
 ## License
 
 MIT — see [LICENSE](LICENSE). Free to use, modify and redistribute.
+
+## Credits
+
+Emoji: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft, MIT licence. Downloaded on install; not included in this repository.

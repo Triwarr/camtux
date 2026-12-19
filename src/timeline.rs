@@ -17,6 +17,8 @@ enum Drag {
     Scrub,
     Range { anchor: f64 },
     EnvPoint { id: Id, idx: usize },
+    /// An animation arrow: part 0 = start dot, 1 = arrowhead, 2 = the line.
+    Anim { id: Id, anim: u64, part: u8, grab: f64 },
 }
 
 /// Envelope gain (0..=2) <-> y inside a clip rect.
@@ -448,6 +450,45 @@ impl App {
                         }
                     }
                 }
+        // animation arrows of the selected clip: (clip, arrow, x0, x1, y)
+        let anim_geom: Vec<(Id, u64, f32, f32, f32)> = self
+            .selected
+            .and_then(|id| {
+                let (ti, ci) = self.project.find_clip(id)?;
+                if self.project.tracks[ti].locked {
+                    return None;
+                }
+                let c = &self.project.tracks[ti].clips[ci];
+                let lr = lane_rect(ti);
+                let cr = Rect::from_min_max(pos2(t2x(c.start), lr.top() + 3.0), pos2(t2x(c.end()), lr.bottom() - 3.0));
+                let y = cr.top() + cr.height() * 0.62;
+                Some(c.anims.iter().map(|a| {
+                    let x0 = t2x(c.start + a.start);
+                    (id, a.id, x0, (t2x(c.start + a.start + a.duration)).max(x0 + 6.0), y)
+                }).collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        let anim_hit = |p: Pos2| -> Option<(Id, u64, u8)> {
+            anim_geom.iter().rev().find_map(|&(id, a, x0, x1, y)| {
+                if (p.y - y).abs() > 7.0 {
+                    return None;
+                }
+                if (p.x - x1).abs() < 7.0 {
+                    Some((id, a, 1))
+                } else if (p.x - x0).abs() < 7.0 {
+                    Some((id, a, 0))
+                } else if p.x > x0 && p.x < x1 {
+                    Some((id, a, 2))
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(hp) = resp.hover_pos()
+            && let Some((_, _, part)) = anim_hit(hp)
+        {
+            ui.ctx().set_cursor_icon(if part == 2 { CursorIcon::Grab } else { CursorIcon::ResizeHorizontal });
+        }
         let env_hit = env_geom.as_ref().and_then(|(id, _, pts)| {
             let p = press?;
             pts.iter().position(|q| (*q - p).length() < 7.0).map(|idx| (*id, idx))
@@ -457,7 +498,11 @@ impl App {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
         if resp.drag_started() {
-            if let (Some((id, idx)), true) = (env_hit, press.is_some()) {
+            if let Some((id, anim, part)) = press.and_then(anim_hit) {
+                let grab = press.map(|p| x2t(p.x)).unwrap_or(0.0) - self.project.clip(id).and_then(|c| c.anims.iter().find(|a| a.id == anim).map(|a| c.start + a.start)).unwrap_or(0.0);
+                self.sel_anim = Some(anim);
+                self.tl.drag = Some(Drag::Anim { id, anim, part, grab });
+            } else if let (Some((id, idx)), true) = (env_hit, press.is_some()) {
                 self.tl.drag = Some(Drag::EnvPoint { id, idx });
             } else if let Some(p) = press {
                 if p.y < rect.top() + RULER_H && p.x >= lane_x0 {
@@ -515,6 +560,23 @@ impl App {
                     }
                     Drag::TrimL { id } => self.trim(id, t, true),
                     Drag::TrimR { id } => self.trim(id, t, false),
+                    Drag::Anim { id, anim, part, grab } => {
+                        if let Some(c) = self.project.clip_mut(id) {
+                            let (cs, cd) = (c.start, c.duration);
+                            if let Some(a) = c.anims.iter_mut().find(|a| a.id == anim) {
+                                let lt = (t - cs).clamp(0.0, cd);
+                                match part {
+                                    0 => {
+                                        let end = a.start + a.duration;
+                                        a.start = lt.min(end - 0.02).max(0.0);
+                                        a.duration = end - a.start;
+                                    }
+                                    1 => a.duration = (lt - a.start).max(0.02),
+                                    _ => a.start = (t - grab - cs).clamp(0.0, (cd - a.duration).max(0.0)),
+                                }
+                            }
+                        }
+                    }
                 }
                 if !matches!(d, Drag::Scrub) {
                     // auto-scroll near edges

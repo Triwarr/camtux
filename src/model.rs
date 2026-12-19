@@ -216,6 +216,8 @@ pub enum ShapeKind {
     Highlight,
     Blur,
     Spotlight,
+    /// An emoji from the emoji pack (see `ShapeAnn::emoji`).
+    Emoji,
 }
 
 impl ShapeKind {
@@ -228,8 +230,63 @@ impl ShapeKind {
             ShapeKind::Highlight => "Highlight",
             ShapeKind::Blur => "Blur region",
             ShapeKind::Spotlight => "Spotlight",
+            ShapeKind::Emoji => "Emoji",
         }
     }
+}
+
+/// The shape behind a text callout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum BoxStyle {
+    /// Rounded rectangle (the original look).
+    #[default]
+    Box,
+    Pill,
+    Speech,
+    Thought,
+    Burst,
+    Banner,
+    ArrowTag,
+    Ribbon,
+    Oval,
+    Sticky,
+}
+
+impl BoxStyle {
+    pub const ALL: [BoxStyle; 10] = [
+        BoxStyle::Box,
+        BoxStyle::Pill,
+        BoxStyle::Speech,
+        BoxStyle::Thought,
+        BoxStyle::Burst,
+        BoxStyle::Banner,
+        BoxStyle::ArrowTag,
+        BoxStyle::Ribbon,
+        BoxStyle::Oval,
+        BoxStyle::Sticky,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            BoxStyle::Box => "Box",
+            BoxStyle::Pill => "Pill",
+            BoxStyle::Speech => "Speech bubble",
+            BoxStyle::Thought => "Thought cloud",
+            BoxStyle::Burst => "Burst",
+            BoxStyle::Banner => "Banner",
+            BoxStyle::ArrowTag => "Arrow tag",
+            BoxStyle::Ribbon => "Ribbon",
+            BoxStyle::Oval => "Oval",
+            BoxStyle::Sticky => "Sticky note",
+        }
+    }
+    /// Has a tail that points somewhere.
+    pub fn has_tail(self) -> bool {
+        matches!(self, BoxStyle::Speech | BoxStyle::Thought)
+    }
+}
+
+fn d_tail() -> (f32, f32) {
+    (-0.25, 1.1)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,6 +304,18 @@ pub struct TextAnn {
     /// Marks the text as a caption (exported to .srt).
     #[serde(default)]
     pub caption: bool,
+    /// Callout shape behind the text.
+    #[serde(default)]
+    pub style: BoxStyle,
+    /// Tail tip for speech/thought callouts, relative to the box centre in
+    /// box widths/heights.
+    #[serde(default = "d_tail")]
+    pub tail: (f32, f32),
+    /// Outline around the callout shape (width 0 = none).
+    #[serde(default)]
+    pub outline: [u8; 4],
+    #[serde(default)]
+    pub outline_width: f32,
 }
 
 impl Default for TextAnn {
@@ -261,6 +330,10 @@ impl Default for TextAnn {
             corner: 12.0,
             typewriter: 0.0,
             caption: false,
+            style: BoxStyle::Box,
+            tail: d_tail(),
+            outline: [0, 0, 0, 0],
+            outline_width: 0.0,
         }
     }
 }
@@ -275,6 +348,9 @@ pub struct ShapeAnn {
     pub stroke_width: f32,
     /// Blur radius for Blur, darkness (0-255) for Spotlight.
     pub amount: f32,
+    /// Emoji pack file name (without .svg) for `ShapeKind::Emoji`.
+    #[serde(default)]
+    pub emoji: String,
 }
 
 impl ShapeAnn {
@@ -287,8 +363,9 @@ impl ShapeAnn {
             ShapeKind::Highlight => (480.0, 90.0, [0, 0, 0, 0], [255, 235, 60, 110], 0.0, 0.0),
             ShapeKind::Blur => (480.0, 270.0, [0, 0, 0, 0], [0, 0, 0, 0], 0.0, 18.0),
             ShapeKind::Spotlight => (480.0, 270.0, [0, 0, 0, 0], [0, 0, 0, 0], 0.0, 170.0),
+            ShapeKind::Emoji => (220.0, 220.0, [0, 0, 0, 0], [0, 0, 0, 0], 0.0, 0.0),
         };
-        Self { kind, w, h, stroke, fill, stroke_width: sw, amount }
+        Self { kind, w, h, stroke, fill, stroke_width: sw, amount, emoji: String::new() }
     }
 }
 
@@ -475,6 +552,11 @@ pub struct CursorFx {
     /// Seconds of smoothing either side (0 = off).
     #[serde(default)]
     pub smoothing: f32,
+    /// Play a click sound at every mouse click.
+    #[serde(default)]
+    pub click_sound: bool,
+    #[serde(default = "one32")]
+    pub click_volume: f32,
 }
 
 impl Default for CursorFx {
@@ -497,6 +579,8 @@ impl Default for CursorFx {
             hide_cursor: false,
             shadow: false,
             smoothing: 0.0,
+            click_sound: false,
+            click_volume: 1.0,
         }
     }
 }
@@ -1276,6 +1360,7 @@ impl Project {
                 c.cursor.mag_radius = finf(c.cursor.mag_radius, 10.0, 1000.0, 120.0);
                 c.cursor.cursor_scale = finf(c.cursor.cursor_scale, 0.25, 8.0, 1.0);
                 c.cursor.smoothing = finf(c.cursor.smoothing, 0.0, 2.0, 0.0);
+                c.cursor.click_volume = finf(c.cursor.click_volume, 0.0, 2.0, 1.0);
                 if let Some(b) = &mut c.behavior {
                     b.in_dur = finf(b.in_dur, 0.0, 30.0, 0.6);
                     b.out_dur = finf(b.out_dur, 0.0, 30.0, 0.5);
@@ -1298,6 +1383,8 @@ impl Project {
                         t.padding = finf(t.padding, 0.0, 400.0, 18.0);
                         t.corner = finf(t.corner, 0.0, 400.0, 12.0);
                         t.typewriter = finf(t.typewriter, 0.0, 120.0, 0.0);
+                        t.tail = (finf(t.tail.0, -4.0, 4.0, -0.25), finf(t.tail.1, -4.0, 4.0, 1.1));
+                        t.outline_width = finf(t.outline_width, 0.0, 60.0, 0.0);
                         if t.text.len() > 20_000 {
                             t.text.truncate(20_000);
                         }

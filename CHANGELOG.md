@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0 — 2026-12-19
+
+**Callout shapes**
+- Text can sit in a speech bubble, thought cloud, burst, banner, arrow tag, ribbon,
+  oval, sticky note, pill or box; speech and thought tails point anywhere, and every
+  shape takes an outline colour and width. Ten ready-to-use presets with previews in
+  Annotate; clicking one with a text selected re-shapes that text
+
+**Emoji**
+- The full emoji set (about 1,600 plus skin tones) from Microsoft's open-source Fluent
+  Emoji (MIT licence), glossy colour style, drawn as vectors (sharp at any size)
+- Emoji browser in Annotate: groups, search by name or emoji, skin-tone picker
+- Downloaded once (≈24 MB, pinned version, SHA-256 checked) by `install.sh` or from the
+  app; CamTux itself ships no emoji artwork
+
+**Behaviors, animations, cursor**
+- Letter-by-letter behaviors for text, with an adjustable delay between letters
+- Animation arrows can be dragged on the timeline: the dot moves the start, the
+  arrowhead the end, the line the whole animation
+- Click sounds: a short synthesised click at every recorded mouse click, in the preview
+  and the export, with its own volume
+
 ## 0.6.0 — 2026-12-19
 
 Five new sections in the left rail, all written from scratch for CamTux.

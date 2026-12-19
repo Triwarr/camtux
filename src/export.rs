@@ -100,6 +100,31 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
             labels.push(label);
         }
     }
+    // click sounds for screen recordings with a cursor log
+    for track in &p.tracks {
+        if track.muted || track.hidden {
+            continue;
+        }
+        for c in &track.clips {
+            if !c.cursor.click_sound || c.cursor.click_volume <= 0.0 {
+                continue;
+            }
+            let Some(m) = c.media_id().and_then(|id| p.media(id)) else { continue };
+            let Some(log_path) = &m.cursor_log else { continue };
+            let vs = c.start.max(from);
+            let ve = c.end().min(to);
+            if ve - vs < 0.005 {
+                continue;
+            }
+            let Some(track_wav) = click_track(log_path, c.src_at(vs), c.speed, ve - vs, c.cursor.click_volume) else { continue };
+            let idx = first + labels.len();
+            inputs.extend(["-protocol_whitelist".into(), media::PROTOCOLS.into(), "-i".into(), track_wav.into_os_string()]);
+            let delay = ((vs - from) * 1000.0).round() as i64;
+            let label = format!("a{}", labels.len());
+            chains.push(format!("[{idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay={delay}:all=1[{label}]"));
+            labels.push(label);
+        }
+    }
     let n = labels.len();
     let mix = if n == 0 {
         format!("anullsrc=r=48000:cl=stereo,atrim=duration={total:.4}[aout]")
@@ -111,6 +136,67 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
     };
     chains.push(mix);
     AudioGraph { inputs, filter: chains.join(";"), audible_clips: n }
+}
+
+/// A WAV with a short synthesised click at every mouse press in the cursor
+/// log between source time `src0` and `src0 + dur * speed`, laid out on the
+/// timeline (played at `speed`). Cached by its parameters.
+fn click_track(log_path: &std::path::Path, src0: f64, speed: f64, dur: f64, volume: f32) -> Option<std::path::PathBuf> {
+    let log = media::load_cursor_log(log_path);
+    let presses: Vec<f64> = log.presses(src0 as f32, (src0 + dur * speed) as f32).into_iter().map(|(t, _)| (t as f64 - src0) / speed.max(0.01)).collect();
+    if presses.is_empty() {
+        return None;
+    }
+    let key = media::hash_str(&format!("{}|{src0:.4}|{speed:.4}|{dur:.4}|{volume:.3}|{presses:?}", log_path.display()));
+    let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("camtux").join("clicks");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{key:016x}.wav"));
+    if path.exists() {
+        return Some(path);
+    }
+    const SR: usize = 48000;
+    let n = ((dur.min(4.0 * 3600.0)) * SR as f64) as usize + SR / 10;
+    let mut buf = vec![0f32; n];
+    // a crisp mouse click: a short noise tick over a quickly fading 3 kHz ping
+    let click: Vec<f32> = (0..(SR / 40))
+        .map(|i| {
+            let t = i as f32 / SR as f32;
+            let noise = (((i as u32).wrapping_mul(2_654_435_761) >> 16) as f32 / 32768.0 - 1.0) * (-t * 900.0).exp();
+            let ping = (t * 3000.0 * std::f32::consts::TAU).sin() * (-t * 260.0).exp();
+            0.55 * noise + 0.45 * ping
+        })
+        .collect();
+    for t in presses {
+        let at = (t.max(0.0) * SR as f64) as usize;
+        for (j, v) in click.iter().enumerate() {
+            if let Some(s) = buf.get_mut(at + j) {
+                *s += v * 0.6 * volume;
+            }
+        }
+    }
+    let mut bytes = Vec::with_capacity(44 + n * 4);
+    let data_len = (n * 4) as u32;
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    bytes.extend_from_slice(&(SR as u32).to_le_bytes());
+    bytes.extend_from_slice(&((SR * 4) as u32).to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for s in buf {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        bytes.extend_from_slice(&v.to_le_bytes());
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, bytes).ok()?;
+    std::fs::rename(&tmp, &path).ok()?;
+    Some(path)
 }
 
 /// ffmpeg atempo filters for a speed factor (each stage limited to 0.5..2).
@@ -897,5 +983,40 @@ mod tests {
             let want = c.env_gain(t);
             assert!((samples[i] - want).abs() < 0.01, "t={t}: ffmpeg {} vs model {want}", samples[i]);
         }
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    #[test]
+    fn clicks_land_on_time() {
+        let dir = std::env::temp_dir().join(format!("camtux-clicks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = crate::media::CursorLog {
+            layer: false,
+            samples: vec![
+                crate::media::CursorSample(0.0, 0.0, 0.0, 0, 0),
+                crate::media::CursorSample(1.0, 0.0, 0.0, 1, 0),
+                crate::media::CursorSample(1.1, 0.0, 0.0, 0, 0),
+                crate::media::CursorSample(3.0, 0.0, 0.0, 2, 0),
+                crate::media::CursorSample(3.1, 0.0, 0.0, 0, 0),
+            ],
+            images: vec![],
+        };
+        let lp = dir.join("cursor.json");
+        std::fs::write(&lp, serde_json::to_string(&log).unwrap()).unwrap();
+        // source 0.5 .. 4.5 at double speed: clicks land at 0.25 s and 1.25 s
+        let wav = click_track(&lp, 0.5, 2.0, 2.0, 1.0).expect("track");
+        let bytes = std::fs::read(&wav).unwrap();
+        let samples: Vec<i16> = bytes[44..].chunks_exact(4).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let loud = |t: f64| samples[(t * 48000.0) as usize..((t + 0.01) * 48000.0) as usize].iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(loud(0.25) > 3000, "no click at 0.25 s");
+        assert!(loud(1.25) > 3000, "no click at 1.25 s");
+        assert!(loud(0.7) < 50, "noise between clicks");
+        // nothing pressed in range: no track
+        assert!(click_track(&lp, 3.5, 1.0, 0.4, 1.0).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
