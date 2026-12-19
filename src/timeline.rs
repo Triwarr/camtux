@@ -270,10 +270,9 @@ impl App {
         let hdr_painter = painter.with_clip_rect(rect);
         hdr_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.bottom())), egui::CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 }, crate::theme::BG1);
         let mut header_actions: Vec<(usize, &str)> = vec![];
-        for ti in 0..self.project.tracks.len() {
+        for (ti, tr) in self.project.tracks.iter().enumerate() {
             let lr = lane_rect(ti);
             let hr = Rect::from_min_max(pos2(rect.left(), lr.top()), pos2(lane_x0 - 1.0, lr.bottom()));
-            let tr = &self.project.tracks[ti];
             // header card with a colour tag
             let card = hr.shrink2(vec2(4.0, 2.0));
             hdr_painter.rect_filled(card, 6.0, crate::theme::BG2);
@@ -306,7 +305,7 @@ impl App {
             let hresp = ui.interact(Rect::from_min_max(hr.min, pos2(hr.right() - 3.0 * (bw + 2.0) - 4.0, hr.bottom())), egui::Id::unique(("trackhdr", tr.id)), Sense::click());
             let name_id = egui::Id::unique(("trackname", tr.id));
             hresp.context_menu(|ui| {
-                let mut name: String = ui.data_mut(|d| d.get_temp(name_id)).unwrap_or_else(|| self.project.tracks[ti].name.clone());
+                let mut name: String = ui.data_mut(|d| d.get_temp(name_id)).unwrap_or_else(|| tr.name.clone());
                 ui.label("Name");
                 if ui.text_edit_singleline(&mut name).changed() {
                     ui.data_mut(|d| d.insert_temp(name_id, name.clone()));
