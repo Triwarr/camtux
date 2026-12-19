@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.3 — 2026-12-20
+
+**Fixes from re-review #7 (#1)**
+- R1: a click track that can't be built (a recording without mouse clicks, an
+  unwritable cache folder, ffmpeg failing) no longer makes preview playback restart
+  over and over. Every track's outcome is remembered (ready, building, failed, no
+  clicks); failed and empty ones are never rebuilt in a loop, and a failure is shown
+  once ("Click sounds unavailable: …")
+- R2: when click sounds become ready, playback restarts in the same mode, so Play
+  selection still stops at the selection's end
+- The preview only waits for (and restarts for) the click tracks its own audio asked
+  for; a build for another recording no longer restarts the current preview
+
 ## 0.7.2 — 2026-12-19
 
 **Fixes from re-review #6 (#1)** — every note and nit fixed
