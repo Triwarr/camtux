@@ -221,6 +221,9 @@ pub struct App {
     pub edit_gen: u64,
     sil_gen: u64,
     close_after_stop: bool,
+    /// Files of the last recording still being imported: until they are in
+    /// the project, switching projects or quitting would lose the take.
+    rec_imports: std::collections::HashSet<PathBuf>,
     pub show_scopes: bool,
     scope_tex: Option<egui::TextureHandle>,
     scope_hist: Option<[[u32; 256]; 3]>,
@@ -360,6 +363,7 @@ impl App {
             edit_gen: 0,
             sil_gen: 0,
             close_after_stop: false,
+            rec_imports: Default::default(),
             show_scopes: false,
             scope_tex: None,
             scope_hist: None,
@@ -403,6 +407,8 @@ impl App {
         self.last_sent = None;
         // (the clipboard stays: paste finds its media by path)
         self.cursor_layer_cache.clear();
+        // click sounds that failed get another try in the new project
+        crate::export::forget_click_failures();
         self.sel_anim = None;
         // regenerate thumbnails and waveforms
         for m in self.project.media.clone() {
@@ -499,7 +505,7 @@ impl App {
     /// A recording is under way (or still being stopped and imported):
     /// switching projects now would lose it.
     pub fn recording_busy(&self) -> bool {
-        !matches!(self.rec_state, RecState::Idle) || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop
+        !matches!(self.rec_state, RecState::Idle) || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop || !self.rec_imports.is_empty()
     }
 
     fn request(&mut self, what: Pending, ctx: &egui::Context) {
@@ -631,6 +637,12 @@ impl App {
         let tx = self.import_tx.clone();
         self.importing += 1;
         let _ = self.import_jobs.send(Box::new(move || {
+            // GUI tests: a slow import, to exercise what waits for one
+            if std::env::var_os("CAMTUX_REC_TEST").is_some()
+                && let Some(ms) = std::env::var("CAMTUX_TEST_IMPORT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok())
+            {
+                std::thread::sleep(std::time::Duration::from_millis(ms.min(30_000)));
+            }
             let m = media::probe(&path, id).map_err(|e| e.to_string());
             let (thumb, peaks) = match &m {
                 Ok(m) => (
@@ -650,6 +662,9 @@ impl App {
     fn poll_imports(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.import_rx.try_recv() {
             self.importing = self.importing.saturating_sub(1);
+            if r.fresh {
+                self.rec_imports.remove(&r.path);
+            }
             if r.generation != self.generation {
                 continue; // started for a project that's no longer open
             }
@@ -671,7 +686,13 @@ impl App {
                         self.project.media.push(m.clone());
                         self.status = format!("Imported {}", m.name());
                         if m.cursor_log.as_deref().is_some_and(crate::media::cursor_log_too_big) {
-                            self.status = format!("Imported {} (its cursor log is too large to use: cursor effects and click sounds are off)", m.name());
+                            // a dialog, not the status line (a later import
+                            // would overwrite that)
+                            let note = format!("{}: its cursor log is too large to read, so cursor effects, the editable cursor and click sounds are off for it.", m.name());
+                            self.error = Some(match self.error.take() {
+                                Some(e) => format!("{e}\n\n{note}"),
+                                None => note,
+                            });
                         }
                     }
                     if let Some(pl) = r.place {
@@ -1165,6 +1186,7 @@ impl App {
                 let tid = app.project.tracks[ti].id;
                 // sources started one after another: line them up in time
                 let off = offsets.iter().find(|(q, _)| *q == p).map(|(_, o)| *o).unwrap_or(0.0);
+                app.rec_imports.insert(p.clone());
                 app.import_one(p, Some(Placement { track_id: tid, start: start + off, role }));
             }
         };
@@ -1992,6 +2014,11 @@ impl eframe::App for App {
         // becomes ready restart the preview (same mode) so this play has it.
         // Tracks that failed or have no clicks are reported once, never
         // retried in a loop.
+        // (not during a narration take: it plays nothing of the timeline's
+        // and its timing must not be disturbed)
+        if self.narration.is_some() {
+            self.audio.clear_pending_clicks();
+        }
         if self.playing.is_some() && !self.audio.pending_clicks().is_empty() {
             use crate::export::{ClickState, click_state};
             let states: Vec<ClickState> = self.audio.pending_clicks().iter().map(|p| click_state(p)).collect();
@@ -2006,16 +2033,16 @@ impl eframe::App for App {
                 } else if states.contains(&ClickState::Ready) {
                     self.status = "Click sounds ready".into();
                 }
-                // never restart under a narration take: its timing is tied
-                // to this playback; the clicks are there next time
-                if states.contains(&ClickState::Ready) && self.narration.is_none() {
+                if states.contains(&ClickState::Ready) {
                     self.restart_playback();
                 }
             }
         }
         // window close with unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            let recording = !matches!(self.rec_state, RecState::Idle);
+            // a recording running, stopping, or its files still on their
+            // way into the project
+            let recording = self.recording_busy();
             if recording {
                 // finish the recording properly first, then close
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2036,7 +2063,7 @@ impl eframe::App for App {
             }
         }
         // close only once the recording has been stopped *and* imported
-        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() && self.importing == 0 {
+        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() && self.rec_imports.is_empty() {
             self.close_after_stop = false;
             if self.dirty() {
                 self.pending = Some(Pending::Quit);

@@ -422,14 +422,54 @@ pub fn load_cursor_log(path: &Path) -> CursorLog {
         return CursorLog::default();
     }
     let Ok(s) = std::fs::read_to_string(path) else { return CursorLog::default() };
-    if let Ok(mut l) = serde_json::from_str::<CursorLog>(&s) {
-        // finite, sane, in-order samples only (a hand-edited log can't make
-        // effects or click tracks run off to absurd times)
-        l.samples.retain(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite() && (-60.0..=7.0 * 86400.0).contains(&s.0));
-        l.samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-        l.images.retain(|i| i.w <= 512 && i.h <= 512 && i.argb.len() == i.w as usize * i.h as usize);
-        return l;
+    let mut l = serde_json::from_str::<CursorLog>(&s).unwrap_or_else(|_| {
+        // logs from before cursor images and buttons
+        let old = serde_json::from_str::<Vec<(f32, f32, f32)>>(&s).unwrap_or_default();
+        CursorLog { layer: false, samples: old.into_iter().map(|(t, x, y)| CursorSample(t, x, y, 0, 0)).collect(), images: vec![] }
+    });
+    sanitize_cursor_log(&mut l);
+    l
+}
+
+/// Finite, sane, in-order samples only (a hand-edited or old log can't make
+/// effects or click tracks run off to absurd times), and sane images.
+fn sanitize_cursor_log(l: &mut CursorLog) {
+    l.samples.retain(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite() && (-60.0..=7.0 * 86400.0).contains(&s.0));
+    l.samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    l.images.retain(|i| i.w <= 512 && i.h <= 512 && i.argb.len() == i.w as usize * i.h as usize);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B1 from re-review #9: logs in the old form get the same clean-up, and
+    /// a project whose log is too big says so when opened.
+    #[test]
+    fn every_cursor_log_form_is_sanitised() {
+        let dir = std::env::temp_dir().join(format!("camtux-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.json");
+        std::fs::write(&old, "[[3.0, 1.0, 1.0], [1e9, 2.0, 2.0], [1.0, 3.0, 3.0], [-500.0, 0.0, 0.0]]").unwrap();
+        let l = load_cursor_log(&old);
+        let ts: Vec<f32> = l.samples.iter().map(|s| s.0).collect();
+        assert_eq!(ts, vec![1.0, 3.0]);
+        // current form, too
+        let new = dir.join("new.json");
+        std::fs::write(&new, r#"{"layer":false,"samples":[[5.0,0,0,0,0],[2.0,0,0,1,0],[1e12,0,0,0,0]],"images":[]}"#).unwrap();
+        let ts: Vec<f32> = load_cursor_log(&new).samples.iter().map(|s| s.0).collect();
+        assert_eq!(ts, vec![2.0, 5.0]);
+        // an oversized log next to a video: a note when the project opens
+        let video = dir.join("screen.mp4");
+        std::fs::write(&video, "x").unwrap();
+        let big = dir.join("cursor.json");
+        std::fs::File::create(&big).unwrap().set_len(CURSOR_LOG_MAX_BYTES + 1).unwrap();
+        assert!(cursor_log_too_big(&big));
+        let mut p = crate::model::Project::default();
+        let id = p.new_id();
+        p.media.push(MediaItem { id, path: video, kind: MediaKind::Video, duration: 4.0, width: 10, height: 10, has_audio: false, cursor_log: Some(big), cursor_layer: false });
+        let notes = p.validate();
+        assert!(notes.iter().any(|n| n.contains("cursor log is too large")), "{notes:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    let old = serde_json::from_str::<Vec<(f32, f32, f32)>>(&s).unwrap_or_default();
-    CursorLog { layer: false, samples: old.into_iter().map(|(t, x, y)| CursorSample(t, x, y, 0, 0)).collect(), images: vec![] }
 }

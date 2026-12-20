@@ -55,9 +55,9 @@ fn anim_demo(k: AnimKind) -> Project {
     let to = if k == AnimKind::Restore { AnimState::default() } else { to };
     // Restore needs something to undo: tilt and grow first
     if k == AnimKind::Restore {
-        c.anims.push(Anim { id: 1, kind: AnimKind::Custom, start: 0.0, duration: 0.0, ease: Ease::Linear, to: AnimState { scale: 1.3, rot: -10.0, ..Default::default() }, phase: 0.0, norm: 0.0 });
+        c.anims.push(Anim { id: 1, kind: AnimKind::Custom, start: 0.0, duration: 0.0, ease: Ease::Linear, to: AnimState { scale: 1.3, rot: -10.0, ..Default::default() }, phase: 0.0, norm: 0.0, from: None });
     }
-    c.anims.push(Anim { id: 2, kind: k, start: 0.3, duration: 1.0, ease: Ease::InOut, to, phase: 0.0, norm: 0.0 });
+    c.anims.push(Anim { id: 2, kind: k, start: 0.3, duration: 1.0, ease: Ease::InOut, to, phase: 0.0, norm: 0.0, from: None });
     p
 }
 
@@ -504,7 +504,7 @@ impl App {
         let fit = size.map(|(sw, sh)| (w / sw.max(1.0)).min(h / sh.max(1.0))).unwrap_or(1.0);
         let to = k.target(prev, base, fit, (w, h));
         let duration = dur.min((c.duration - lt).max(0.05));
-        c.anims.push(Anim { id, kind: k, start: lt, duration, ease, to, phase: 0.0, norm: 0.0 });
+        c.anims.push(Anim { id, kind: k, start: lt, duration, ease, to, phase: 0.0, norm: 0.0, from: None });
         self.sel_anim = Some(id);
         self.status = format!("Added {} at {}", k.label(), fmt_time(c.start + lt));
     }

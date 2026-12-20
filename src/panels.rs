@@ -790,24 +790,28 @@ impl App {
             let mut anim = c.end_xform.is_some();
             if ui.checkbox(&mut anim, "Move / zoom over the length of the clip").changed() {
                 c.end_xform = if anim { Some(c.xform) } else { None };
+                c.move_span = [0.0, 1.0];
             }
             ui.horizontal(|ui| {
                 if ui.button("Slow zoom in").on_hover_text("Ken Burns: ends 20% larger").clicked() {
                     let mut e = c.xform;
                     e.scale *= 1.2;
                     c.end_xform = Some(e);
+                    c.move_span = [0.0, 1.0];
                 }
                 if ui.button("Slow zoom out").clicked() {
                     let mut e = c.xform;
                     c.xform.scale *= 1.2;
                     e.scale = c.xform.scale / 1.2;
                     c.end_xform = Some(e);
+                    c.move_span = [0.0, 1.0];
                 }
                 if ui.button("Pan →").clicked() {
                     let mut e = c.xform;
                     e.cx += pw as f32 * 0.1;
                     c.xform.cx -= pw as f32 * 0.1;
                     c.end_xform = Some(e);
+                    c.move_span = [0.0, 1.0];
                 }
             });
 

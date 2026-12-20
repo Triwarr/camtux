@@ -465,7 +465,8 @@ impl App {
                 let y = cr.top() + cr.height() * 0.62;
                 Some(c.anims.iter().map(|a| {
                     let x0 = t2x(c.start + a.start);
-                    (id, a.id, x0, (t2x(c.start + a.start + a.duration)).max(x0 + 6.0), y)
+                    // an arrow cut off by the clip's end is drawn to the end
+                    (id, a.id, x0, (t2x(c.start + (a.start + a.duration).min(c.duration))).max(x0 + 6.0), y)
                 }).collect::<Vec<_>>())
             })
             .unwrap_or_default();
@@ -696,12 +697,8 @@ impl App {
             if let Some(o) = self.tl.trim_orig.as_ref().filter(|o| o.id == id) {
                 cm.anims = o.anims.clone();
                 cm.cut_head_anims(ns - o.start);
-                // a start→end animation keeps its positions on the content
-                if ns > o.start {
-                    (cm.xform, cm.end_xform) = o.piece_xforms(ns - o.start, o.duration);
-                } else {
-                    (cm.xform, cm.end_xform) = (o.xform, o.end_xform);
-                }
+                // a start→end animation stays on the content's curve
+                cm.set_piece_of(o, ns - o.start, o.duration);
             }
         } else {
             let mut hi = next_start;
@@ -714,11 +711,7 @@ impl App {
             if let Some(o) = self.tl.trim_orig.as_ref().filter(|o| o.id == id) {
                 cm.anims = o.anims.clone();
                 cm.clip_tail_anims();
-                if cm.duration < o.duration {
-                    (cm.xform, cm.end_xform) = o.piece_xforms(0.0, cm.duration);
-                } else {
-                    (cm.xform, cm.end_xform) = (o.xform, o.end_xform);
-                }
+                cm.set_piece_of(o, 0.0, cm.duration);
             }
         }
     }

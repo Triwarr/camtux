@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.8.0 — 2026-12-20
+
+**Fixes from re-reviews #8 and #9 of 0.7.4 (#1)**. Everything is fixed, including the
+part of M2 that 0.7.4 left open.
+- M2b: a split, cut or trimmed clip with a start→end move now plays exactly the part of
+  the whole clip's curve it covers (clips remember the span of the original ease), so
+  the motion no longer stalls at the cut or drifts off its path. The test compares 200
+  points across every piece of a double split, `cut_range` (with and without ripple),
+  head and tail trims, and trimming back out
+- Arrows cut mid-way remember the state they started from and continue on their exact
+  curve, with no division by what's left of the ease. Bounce and elastic arrows cut
+  where they touch their end value keep their wobble. Tested for every ease at 100+ cut
+  points, cut twice. Projects cut by 0.7.4 are converted on the next cut
+- An arrow that runs past a clip's end is no longer squeezed into what's left (which
+  sped it up at every cut); it's cut off at the end like the footage
+- Hand-edited `phase`, `norm` and move spans are tamed when a project opens
+- Click sounds are built in fixed 5-minute windows of the recording's own timeline:
+  - every media file sharing a cursor log (e.g. `screen.mp4` and `screen.mov`) gets
+    all its clicks, and a window always has the same length, so a seek inside it
+    always has audio (A1, and no way back to the H2 hang)
+  - a preview or export only builds the windows it plays, not the whole recording (B3)
+  - the press list is read off the UI thread; until it's ready the preview waits for
+    it like for a window being built (B4)
+  - a window that failed is tried again after a minute, and when a project is opened
+    (note 2)
+  - old cached click tracks are removed
+- Click sounds at the edge of a window or clip are no longer clipped (every mixer input
+  is padded to full length), and a click-only export is exactly as long as the project
+  (the mix is cut by sample count)
+- Quitting or switching projects waits until the recording's files are in the project
+  (A2); checked in the app with a slowed-down import
+- Cursor logs in the old form are cleaned up like current ones, and a project whose
+  cursor log is too big says so when it opens; an import shows it in a dialog instead
+  of the status bar (B1)
+- Stopping playback forgets the click sounds it was waiting for, and a narration take
+  never reports or waits for click sounds (B2)
+- The autosave lock test tolerates a child process briefly holding the lock (B5)
+
 ## 0.7.4 — 2026-12-20
 
 **Fixes from re-review #7 of 0.7.2 @ 628aeb3 (#1)** — every high, medium and low fixed

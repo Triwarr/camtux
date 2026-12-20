@@ -578,10 +578,19 @@ pub struct Anim {
     /// the arrow continues from there instead of starting over.
     #[serde(default)]
     pub phase: f32,
-    /// For an arrow that was mid-way at a cut, the eased value it had
-    /// reached, so it continues the original curve from the baked state.
-    #[serde(default)]
+    /// Older (0.7.4) form of `from` for an arrow cut mid-way: the eased
+    /// value it had reached. Read for old projects; cuts now write `from`.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub norm: f32,
+    /// For an arrow that was mid-way at a cut: the state it started from
+    /// before the cut, so it continues exactly on its original curve
+    /// (elastic and bounce wobbles included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<AnimState>,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// State at clip-local time `lt`: each arrow eases from the state the
@@ -596,8 +605,10 @@ pub fn anim_state(anims: &[Anim], lt: f64) -> AnimState {
         }
         let u = if a.duration <= 0.0 { 1.0 } else { ((lt - a.start) / a.duration).clamp(0.0, 1.0) as f32 };
         let done = u >= 1.0;
-        let f = a.progress(u);
-        cur = AnimState::lerp(cur, a.to, f);
+        cur = match a.from {
+            Some(from) => AnimState::lerp(from, a.to, a.ease.apply(a.overall(u))),
+            None => AnimState::lerp(cur, a.to, a.progress(u)),
+        };
         if !done {
             break;
         }
@@ -612,7 +623,8 @@ impl Anim {
         let p = self.phase.clamp(0.0, 1.0);
         p + (1.0 - p) * u.clamp(0.0, 1.0)
     }
-    /// Blend factor from the state before this arrow to its end state.
+    /// Blend factor from the state before this arrow to its end state
+    /// (arrows without `from`).
     pub fn progress(&self, u: f32) -> f32 {
         let e = self.ease.apply(self.overall(u));
         let n = self.norm;
@@ -632,7 +644,7 @@ mod tests {
 
     #[test]
     fn arrows_chain_and_restore() {
-        let mk = |id, start, to| Anim { id, kind: AnimKind::Custom, start, duration: 1.0, ease: Ease::Linear, to, phase: 0.0, norm: 0.0 };
+        let mk = |id, start, to| Anim { id, kind: AnimKind::Custom, start, duration: 1.0, ease: Ease::Linear, to, phase: 0.0, norm: 0.0, from: None };
         let up = AnimState { scale: 2.0, ..Default::default() };
         let anims = vec![mk(2, 3.0, AnimState::default()), mk(1, 1.0, up)];
         assert_eq!(anim_state(&anims, 0.5), AnimState::default());
@@ -648,7 +660,7 @@ mod tests {
         let mut p = Project::default();
         let mut c = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 10.0);
         let up = AnimState { scale: 2.0, ..Default::default() };
-        c.anims = vec![Anim { id: 1, kind: AnimKind::ScaleUp, start: 5.0, duration: 1.0, ease: Ease::Linear, to: up, phase: 0.0, norm: 0.0 }, Anim { id: 2, kind: AnimKind::Restore, start: 8.0, duration: 1.0, ease: Ease::Linear, to: AnimState::default(), phase: 0.0, norm: 0.0 }];
+        c.anims = vec![Anim { id: 1, kind: AnimKind::ScaleUp, start: 5.0, duration: 1.0, ease: Ease::Linear, to: up, phase: 0.0, norm: 0.0, from: None }, Anim { id: 2, kind: AnimKind::Restore, start: 8.0, duration: 1.0, ease: Ease::Linear, to: AnimState::default(), phase: 0.0, norm: 0.0, from: None }];
         let before = |lt: f64| anim_state(&c.anims, lt).scale;
         let (s55, s7, s85) = (before(5.5), before(7.0), before(8.5));
         // trim 2 s off the head: the same footage moments keep their state
@@ -663,12 +675,13 @@ mod tests {
         m.cut_head_anims(5.5);
         assert!((anim_state(&m.anims, 0.0).scale - s55).abs() < 1e-5);
         assert!((anim_state(&m.anims, 1.5).scale - s7).abs() < 1e-5);
-        // tail trim drops arrows past the end and shortens the one at it
+        // tail trim drops arrows past the end; the one at it keeps its pace
         let mut r = c.clone();
         r.duration = 8.5;
         r.clip_tail_anims();
         assert_eq!(r.anims.len(), 2);
-        assert!((r.anims[1].duration - 0.5).abs() < 1e-9);
+        assert!((r.anims[1].duration - 1.0).abs() < 1e-9);
+        assert!((anim_state(&r.anims, 8.4).scale - anim_state(&c.anims, 8.4).scale).abs() < 1e-6);
         r.duration = 6.0;
         r.clip_tail_anims();
         assert_eq!(r.anims.len(), 1);

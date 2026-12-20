@@ -782,7 +782,19 @@ mod tests {
         // (flock locks belong to the open file description)
         assert!(App::find_orphan_autosave().is_none());
         drop(held);
-        assert!(App::find_orphan_autosave().is_some());
+        // other tests spawn ffmpeg meanwhile: a child forked in that moment
+        // holds a copy of the lock's fd until its exec closes it (O_CLOEXEC),
+        // so the lock frees a moment later
+        let mut again = None;
+        for _ in 0..150 {
+            again = App::find_orphan_autosave();
+            if again.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(again.is_some(), "the orphan's lock was never released");
+        drop(again);
         App::remove_autosave_files(&dead);
         let _ = std::fs::remove_dir_all(&tmp);
     }
