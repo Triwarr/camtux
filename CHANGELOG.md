@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.1 — 2026-12-20
+
+**Fixes from re-review #10 of 0.8.0 (#1)**
+- C1: pressing Play no longer starts an ffmpeg for every click window to the end of the
+  project.
+  - Preview windows go to one shared queue, built by two workers. The newest playback's
+    windows come first, in the order it reaches them, so seeking and playing moves the
+    new position to the front.
+  - The preview restarts only when the window it is about to reach (or is in) becomes
+    ready; that restart picks up every window ready by then.
+  - Exports still build their windows in order on the export thread.
+  - Tests: a 4-hour recording with a click every 30 s. No more than two encoders at
+    once, the first window ready while the last is still queued, a seek jumping the
+    queue, all 48 windows built. Plus the restart rules
+- C2: an import job that panics now still sends a result (an error the user sees), so a
+  crashed reader can't leave New/Open disabled or block quitting. The same guard covers
+  thumbnail and waveform jobs. Checked in the app with a crashing import: the error
+  shows, File › New is enabled, and Quit goes on to the save prompt
+
 ## 0.8.0 — 2026-12-20
 
 **Fixes from re-reviews #8 and #9 of 0.7.4 (#1)**. Everything is fixed, including the

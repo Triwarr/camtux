@@ -421,14 +421,22 @@ impl App {
         let generation = self.generation;
         self.importing += 1;
         let _ = self.import_jobs.send(Box::new(move || {
-            let thumb = if m.has_video() {
-                media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
-            } else {
-                None
-            };
-            let peaks = if m.has_audio { media::peaks(&m.path).ok() } else { None };
-            let path = m.path.clone();
-            let _ = tx.send(ImportResult { media: Ok(m), path, thumb, peaks, place: None, generation, fresh: false });
+            let plain = m.clone();
+            let r = settle(
+                move || {
+                    let thumb = if m.has_video() {
+                        media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
+                    } else {
+                        None
+                    };
+                    let peaks = if m.has_audio { media::peaks(&m.path).ok() } else { None };
+                    let path = m.path.clone();
+                    ImportResult { media: Ok(m), path, thumb, peaks, place: None, generation, fresh: false }
+                },
+                // no thumbnail or waveform, but the item stays
+                move || ImportResult { path: plain.path.clone(), media: Ok(plain), thumb: None, peaks: None, place: None, generation, fresh: false },
+            );
+            let _ = tx.send(r);
         }));
     }
 
@@ -632,30 +640,44 @@ impl App {
     }
 
     pub fn import_one(&mut self, path: PathBuf, place: Option<Placement>) {
+        // (see `settle`: every job sends exactly one result)
         let id = 0; // real id assigned when the result is merged
         let generation = self.generation;
         let tx = self.import_tx.clone();
         self.importing += 1;
         let _ = self.import_jobs.send(Box::new(move || {
-            // GUI tests: a slow import, to exercise what waits for one
-            if std::env::var_os("CAMTUX_REC_TEST").is_some()
-                && let Some(ms) = std::env::var("CAMTUX_TEST_IMPORT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok())
-            {
-                std::thread::sleep(std::time::Duration::from_millis(ms.min(30_000)));
-            }
-            let m = media::probe(&path, id).map_err(|e| e.to_string());
-            let (thumb, peaks) = match &m {
-                Ok(m) => (
-                    if m.has_video() {
-                        media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
-                    } else {
-                        None
-                    },
-                    if m.has_audio { media::peaks(&m.path).ok() } else { None },
-                ),
-                Err(_) => (None, None),
-            };
-            let _ = tx.send(ImportResult { media: m, path, thumb, peaks, place, generation, fresh: true });
+            let failed = path.clone();
+            let r = settle(
+                move || {
+                    // GUI tests: a slow (or crashing) import, to exercise
+                    // what waits for one
+                    if std::env::var_os("CAMTUX_REC_TEST").is_some() {
+                        if let Some(ms) = std::env::var("CAMTUX_TEST_IMPORT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                            std::thread::sleep(std::time::Duration::from_millis(ms.min(30_000)));
+                        }
+                        if std::env::var_os("CAMTUX_TEST_IMPORT_PANIC").is_some() {
+                            panic!("test: import panics");
+                        }
+                    }
+                    let m = media::probe(&path, id).map_err(|e| e.to_string());
+                    let (thumb, peaks) = match &m {
+                        Ok(m) => (
+                            if m.has_video() {
+                                media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
+                            } else {
+                                None
+                            },
+                            if m.has_audio { media::peaks(&m.path).ok() } else { None },
+                        ),
+                        Err(_) => (None, None),
+                    };
+                    ImportResult { media: m, path, thumb, peaks, place, generation, fresh: true }
+                },
+                // a reader that crashed still answers, so the import count
+                // and the recording guard settle (and the user hears of it)
+                move || ImportResult { media: Err("CamTux couldn't read this file (its reader crashed)".into()), path: failed, thumb: None, peaks: None, place: None, generation, fresh: true },
+            );
+            let _ = tx.send(r);
         }));
     }
 
@@ -2020,22 +2042,23 @@ impl eframe::App for App {
             self.audio.clear_pending_clicks();
         }
         if self.playing.is_some() && !self.audio.pending_clicks().is_empty() {
-            use crate::export::{ClickState, click_state};
-            let states: Vec<ClickState> = self.audio.pending_clicks().iter().map(|p| click_state(p)).collect();
-            if states.contains(&ClickState::Building) {
+            // only what playback is about to reach matters: later windows are
+            // built in order meanwhile and picked up by the restart that
+            // brings in the next one (see export::click_wait)
+            let w = crate::export::click_wait(self.audio.pending_clicks_mut(), self.playhead, crate::export::click_state);
+            if let Some(e) = w.failed {
+                self.status = format!("Click sounds unavailable: {e}");
+            } else if w.preparing {
                 self.status = "Preparing click sounds…".into();
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-            } else {
-                self.audio.clear_pending_clicks();
-                let failed = states.iter().find_map(|s| if let ClickState::Failed(e) = s { Some(e.clone()) } else { None });
-                if let Some(e) = failed {
-                    self.status = format!("Click sounds unavailable: {e}");
-                } else if states.contains(&ClickState::Ready) {
+            }
+            if w.restart {
+                if self.status == "Preparing click sounds…" {
                     self.status = "Click sounds ready".into();
                 }
-                if states.contains(&ClickState::Ready) {
-                    self.restart_playback();
-                }
+                self.restart_playback();
+            }
+            if !self.audio.pending_clicks().is_empty() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
         // window close with unsaved changes
@@ -2194,4 +2217,27 @@ fn intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
     }
     out.sort_by(|p, q| p.0.total_cmp(&q.0));
     out
+}
+
+/// Run a background job so that it always produces a result: if `job`
+/// panics, `fallback` answers instead. Import jobs rely on this: the import
+/// count and the recording guard only settle when a result arrives.
+pub(crate) fn settle<T>(job: impl FnOnce() -> T, fallback: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|_| fallback())
+}
+
+#[cfg(test)]
+mod settle_tests {
+    /// C2 from re-review #10: a job that panics still answers.
+    #[test]
+    fn a_panicking_job_still_answers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let r: Result<u32, String> = super::settle(|| panic!("reader crashed"), || Err("crashed".into()));
+            let _ = tx.send(r);
+        });
+        t.join().unwrap();
+        assert_eq!(rx.recv().unwrap(), Err("crashed".to_string()));
+        assert_eq!(super::settle(|| 5, || 0), 5);
+    }
 }

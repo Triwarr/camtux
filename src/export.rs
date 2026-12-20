@@ -14,14 +14,27 @@ pub struct AudioGraph {
     pub inputs: Vec<OsString>,
     pub filter: String,
     pub audible_clips: usize,
-    /// Click tracks this graph wanted that were still being built (left out).
-    pub pending_clicks: Vec<std::path::PathBuf>,
+    /// Click windows this graph wanted that were still being built (left
+    /// out), with the stretch of the timeline each one covers.
+    pub pending_clicks: Vec<PendingClick>,
+}
+
+/// A click window (or a cursor log's press list) a playback left out because
+/// it wasn't ready yet, and the part of the timeline that needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingClick {
+    pub key: std::path::PathBuf,
+    pub from: f64,
+    pub to: f64,
 }
 
 /// Build ffmpeg inputs + filter_complex that mix every audible clip in
 /// [from, to) into `[aout]` (48 kHz stereo). Input indices start at `first`.
 pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph {
     let total = (to - from).max(0.01);
+    // windows this graph asks for are built before anything asked earlier,
+    // in the order playback reaches them
+    begin_click_requests();
     let mut inputs: Vec<OsString> = vec![];
     let mut chains: Vec<String> = vec![];
     let mut labels: Vec<String> = vec![];
@@ -126,7 +139,7 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
             // the press list is read off the UI thread; until then this
             // playback waits for it like for a track being built
             let Some(presses) = cursor_presses(log_path) else {
-                pending_clicks.push(presses_key(log_path));
+                pending_clicks.push(PendingClick { key: presses_key(log_path), from: vs, to: ve });
                 continue;
             };
             let (a, b) = (off, (off + src_dur).min(CLICK_MAX_T));
@@ -141,11 +154,12 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
                 if sb - sa < 0.005 || !presses_in(&presses, sa, sb) {
                     continue;
                 }
-                let Some(file) = click_chunk(log_path, c.cursor.click_volume, k, &presses) else {
+                let at = vs + (sa - off) / c.speed;
+                let Some(file) = request_click_chunk(log_path, c.cursor.click_volume, k, &presses, at - from) else {
                     if let Some(pth) = click_chunk_path(log_path, c.cursor.click_volume, k)
                         && click_state(&pth) == ClickState::Building
                     {
-                        pending_clicks.push(pth);
+                        pending_clicks.push(PendingClick { key: pth, from: at, to: vs + (sb - off) / c.speed });
                     }
                     continue;
                 };
@@ -160,7 +174,6 @@ pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph 
                     "-i".into(),
                     file.into_os_string(),
                 ]);
-                let at = vs + (sa - off) / c.speed;
                 let delay = ((at - from) * 1000.0).round().max(0.0) as i64;
                 let label = format!("a{}", labels.len());
                 chains.push(format!(
@@ -322,7 +335,14 @@ pub fn click_chunk_path(log_path: &std::path::Path, volume: f32, k: usize) -> Op
 /// ffmpeg seek). Returns None while it is still being built in the
 /// background (UI thread), when it failed (retried after a minute), or when
 /// the window has no clicks.
+#[cfg(test)]
 pub fn click_chunk(log_path: &std::path::Path, volume: f32, k: usize, presses: &[f64]) -> Option<std::path::PathBuf> {
+    request_click_chunk(log_path, volume, k, presses, 0.0)
+}
+
+/// [`click_chunk`], for a playback that needs the window `need` seconds
+/// after it starts (the build queue's order).
+pub fn request_click_chunk(log_path: &std::path::Path, volume: f32, k: usize, presses: &[f64], need: f64) -> Option<std::path::PathBuf> {
     let path = click_chunk_path(log_path, volume, k)?;
     if path.exists() {
         if let Ok(f) = std::fs::File::options().write(true).open(&path) {
@@ -333,8 +353,11 @@ pub fn click_chunk(log_path: &std::path::Path, volume: f32, k: usize, presses: &
     let may_block = MAY_BLOCK.with(|b| b.get());
     match click_state(&path) {
         ClickState::NoClicks => return None,
-        // an export doesn't wait for the preview's build: it builds its own
-        ClickState::Building if !may_block => return None,
+        // queued or building: a newer playback may need it sooner
+        ClickState::Building if !may_block => {
+            queue_click_job(None, path, need);
+            return None;
+        }
         ClickState::Failed(_) if !retry_due(&path) => return None,
         _ => {}
     }
@@ -345,7 +368,8 @@ pub fn click_chunk(log_path: &std::path::Path, volume: f32, k: usize, presses: &
     }
     let mine: Vec<f64> = presses.iter().copied().filter(|&t| t > cs - CLICK_LEN && t < cs + CLICK_CHUNK).collect();
     if may_block {
-        // a background build of the same window may finish first: either works
+        // an export builds in range order right here (a queued build of the
+        // same window may finish first: either works)
         let r = build_click_chunk(&mine, volume, cs, &path);
         if path.exists() {
             return Some(path);
@@ -355,22 +379,158 @@ pub fn click_chunk(log_path: &std::path::Path, volume: f32, k: usize, presses: &
         }
         return None;
     }
-    // build it in the background; the app restarts preview audio when done
-    let busy = building();
-    if busy.lock().map(|mut b| b.insert(path.clone())).unwrap_or(false) {
-        let out = path.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = build_click_chunk(&mine, volume, cs, &out)
-                && !out.exists()
-            {
-                fail(&out, e);
-            }
-            if let Ok(mut b) = busy.lock() {
-                b.remove(&out);
-            }
-        });
-    }
+    // the preview's windows go to the shared build queue; the app restarts
+    // the preview when the one playback reaches is ready
+    queue_click_job(Some(ClickBuild { presses: mine, volume, cs }), path, need);
     None
+}
+
+/// What a queued click window needs to be built.
+struct ClickBuild {
+    presses: Vec<f64>,
+    volume: f32,
+    cs: f64,
+}
+
+struct ClickJob {
+    path: std::path::PathBuf,
+    build: ClickBuild,
+    /// Requests from the newest playback come first…
+    epoch: u64,
+    /// …in the order it reaches them (seconds after it starts).
+    need: f64,
+}
+
+#[derive(Default)]
+struct ClickQueue {
+    jobs: Vec<ClickJob>,
+    epoch: u64,
+    workers: usize,
+}
+
+fn click_queue() -> &'static (std::sync::Mutex<ClickQueue>, std::sync::Condvar) {
+    use std::sync::{Condvar, Mutex, OnceLock};
+    static Q: OnceLock<(Mutex<ClickQueue>, Condvar)> = OnceLock::new();
+    Q.get_or_init(|| (Mutex::new(ClickQueue::default()), Condvar::new()))
+}
+
+/// Click windows are built by this many shared workers (one ffmpeg each), so
+/// pressing Play on a long recording never starts a crowd of encoders.
+pub const CLICK_WORKERS: usize = 2;
+
+/// A playback is about to ask for its windows: they go before older asks.
+fn begin_click_requests() {
+    if !MAY_BLOCK.with(|b| b.get())
+        && let Ok(mut q) = click_queue().0.lock()
+    {
+        q.epoch += 1;
+    }
+}
+
+/// Queue (or re-prioritise, with `build` None) the window at `path`.
+fn queue_click_job(build: Option<ClickBuild>, path: std::path::PathBuf, need: f64) {
+    let (lock, cv) = click_queue();
+    let Ok(mut q) = lock.lock() else { return };
+    let epoch = q.epoch;
+    if let Some(j) = q.jobs.iter_mut().find(|j| j.path == path) {
+        if j.epoch < epoch || need < j.need {
+            (j.epoch, j.need) = (epoch, need);
+        }
+        return;
+    }
+    let Some(build) = build else { return };
+    if let Ok(mut b) = building().lock()
+        && !b.insert(path.clone())
+    {
+        return; // being built right now
+    }
+    q.jobs.push(ClickJob { path, build, epoch, need });
+    if q.workers < CLICK_WORKERS {
+        q.workers += 1;
+        std::thread::spawn(click_worker);
+    }
+    cv.notify_one();
+}
+
+fn click_worker() {
+    let (lock, cv) = click_queue();
+    loop {
+        let job = {
+            let Ok(mut q) = lock.lock() else { return };
+            while q.jobs.is_empty() {
+                q = match cv.wait(q) {
+                    Ok(q) => q,
+                    Err(_) => return,
+                };
+            }
+            // newest playback first, then what it reaches first
+            let i = (0..q.jobs.len())
+                .min_by(|&a, &b| {
+                    let (x, y) = (&q.jobs[a], &q.jobs[b]);
+                    y.epoch.cmp(&x.epoch).then(x.need.total_cmp(&y.need))
+                })
+                .unwrap_or(0);
+            q.jobs.swap_remove(i)
+        };
+        BUILDS_RUNNING.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        BUILDS_PEAK.fetch_max(BUILDS_RUNNING.load(Ordering::SeqCst), Ordering::SeqCst);
+        let r = build_click_chunk(&job.build.presses, job.build.volume, job.build.cs, &job.path);
+        if let Err(e) = r
+            && !job.path.exists()
+        {
+            fail(&job.path, e);
+        }
+        BUILDS_RUNNING.fetch_sub(1, Ordering::SeqCst);
+        if let Ok(mut b) = building().lock() {
+            b.remove(&job.path);
+        }
+    }
+}
+
+/// Click windows being encoded by the workers right now.
+static BUILDS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static BUILDS_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How long before playback reaches a click window that is ready the
+/// preview restarts to include it.
+pub const CLICK_LEAD: f64 = 0.6;
+
+/// What a playback waiting for click windows should do now (`playhead` in
+/// timeline seconds). Windows playback has passed are forgotten; a failed
+/// one is reported once. It restarts only when a window it is about to
+/// reach, or is in, has become ready (the restart picks up every window
+/// ready by then), and says it is preparing while such a window still builds.
+#[derive(Debug, Default, PartialEq)]
+pub struct ClickWait {
+    pub restart: bool,
+    pub preparing: bool,
+    pub failed: Option<String>,
+}
+
+pub fn click_wait(pending: &mut Vec<PendingClick>, playhead: f64, state: impl Fn(&std::path::Path) -> ClickState) -> ClickWait {
+    let mut w = ClickWait::default();
+    pending.retain(|p| p.to > playhead);
+    let soon = |p: &PendingClick| p.from <= playhead + CLICK_LEAD;
+    let mut keep = vec![];
+    for p in pending.drain(..) {
+        match state(&p.key) {
+            ClickState::Building => {
+                w.preparing |= soon(&p);
+                keep.push(p);
+            }
+            ClickState::Ready if soon(&p) => w.restart = true,
+            ClickState::Ready => keep.push(p),
+            ClickState::Failed(e) => w.failed = w.failed.or(Some(e)),
+            ClickState::NoClicks | ClickState::Unknown => {}
+        }
+    }
+    // a restart builds a new graph (and a new list of what it waits for)
+    if !w.restart {
+        *pending = keep;
+    }
+    w
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -968,14 +1128,17 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
 pub struct AudioPreview {
     procs: Vec<Child>,
     graph_file: Option<PathBuf>,
-    /// Click tracks this playback is waiting for.
-    pending_clicks: Vec<PathBuf>,
+    /// Click windows this playback is waiting for.
+    pending_clicks: Vec<PendingClick>,
 }
 
 impl AudioPreview {
-    /// Click tracks this playback left out because they were still building.
-    pub fn pending_clicks(&self) -> &[PathBuf] {
+    /// Click windows this playback left out because they were still building.
+    pub fn pending_clicks(&self) -> &[PendingClick] {
         &self.pending_clicks
+    }
+    pub fn pending_clicks_mut(&mut self) -> &mut Vec<PendingClick> {
+        &mut self.pending_clicks
     }
     pub fn clear_pending_clicks(&mut self) {
         self.pending_clicks.clear();
@@ -1372,8 +1535,10 @@ mod click_tests {
         dir
     }
 
+    /// (Generous: under a parallel test run other tests' windows share the
+    /// two workers.)
     fn wait_for(key: &std::path::Path) {
-        for _ in 0..800 {
+        for _ in 0..4800 {
             if !is_building(key) {
                 return;
             }
@@ -1536,6 +1701,104 @@ mod click_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// C1 from re-review #10: Play on a 4-hour recording with a click every
+    /// 30 s. The windows go through the shared workers (never more than
+    /// CLICK_WORKERS encoders), in the order playback reaches them, and a
+    /// later Play (a seek) jumps the queue.
+    #[test]
+    fn preview_builds_windows_in_order_on_shared_workers() {
+        let dir = with_cache("queue");
+        let times: Vec<f32> = (0..480).map(|i| 15.0 + i as f32 * 30.0).collect();
+        let lp = press_log(&dir, "cursor.json", &times);
+        let mut p = Project::default();
+        let id = p.new_id();
+        let hours = 4.0 * 3600.0;
+        p.media.push(MediaItem { id, path: dir.join("screen.mp4"), kind: MediaKind::Video, duration: hours, width: 10, height: 10, has_audio: false, cursor_log: Some(lp.clone()), cursor_layer: false });
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, hours);
+        c.cursor.click_sound = true;
+        p.tracks[0].clips.push(c);
+        MAY_BLOCK.with(|b| b.set(false));
+        // the press list first (read in the background)
+        let _ = audio_graph(&p, 0.0, hours, 0);
+        wait_for(&presses_key(&lp));
+        let win = |k: usize| click_chunk_path(&lp, 1.0, k).unwrap();
+        BUILDS_PEAK.store(0, Ordering::SeqCst);
+        let t0 = std::time::Instant::now();
+        let started = std::time::Instant::now();
+        let mut g = audio_graph(&p, 0.0, hours, 0);
+        assert!(started.elapsed().as_millis() < 200, "asking for 48 windows blocked the UI thread");
+        assert_eq!(g.pending_clicks.len(), 48);
+        // one ffmpeg per worker, not one per window
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // (counted by the workers: other tests' exports run encoders too)
+        let running = BUILDS_RUNNING.load(Ordering::SeqCst);
+        assert!((1..=CLICK_WORKERS).contains(&running), "{running} encoders at once");
+        assert!(click_queue().0.lock().unwrap().jobs.len() >= 40, "the windows should wait in the queue");
+        // the window playback starts in is ready first, quickly
+        wait_for(&win(0));
+        let first = t0.elapsed();
+        assert!(win(0).exists(), "window 0 failed: {:?}", click_state(&win(0)));
+        eprintln!("first window ready after {first:?}, all 48 to follow");
+        // (seconds on its own; the bound is loose because a parallel test
+        // run shares the two workers)
+        assert!(first.as_secs_f64() < 20.0, "first window took {first:?}");
+        assert!(!win(47).exists(), "the last window was built before the first was ready");
+        // seek to 3 h and play: that window jumps ahead of 1–35
+        let _ = audio_graph(&p, 36.0 * CLICK_CHUNK, hours, 0);
+        wait_for(&win(36));
+        let done_early = (1..20).filter(|&k| win(k).exists()).count();
+        assert!(done_early < 19, "window 36 waited for windows 1–19 ({done_early} of them were done first)");
+        // and everything gets built, never by more than CLICK_WORKERS at once
+        for k in 0..48 {
+            wait_for(&win(k));
+            assert!(win(k).exists(), "window {k}: {:?}", click_state(&win(k)));
+        }
+        assert!(BUILDS_PEAK.load(Ordering::SeqCst) <= CLICK_WORKERS);
+        eprintln!("all 48 windows after {:?}", t0.elapsed());
+        // a graph now has every window and waits for nothing
+        g = audio_graph(&p, 0.0, hours, 0);
+        assert!(g.pending_clicks.is_empty());
+        assert_eq!(g.inputs.iter().filter(|a| a.to_string_lossy().ends_with(".mka")).count(), 48);
+        CACHE_OVERRIDE.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// C1: the preview restarts only for the window it's about to reach.
+    #[test]
+    fn preview_restarts_only_for_the_window_it_reaches() {
+        use std::path::Path;
+        let key = |k: usize| PathBuf::from(format!("/w{k}"));
+        let pend = |k: usize| PendingClick { key: key(k), from: k as f64 * 300.0, to: (k + 1) as f64 * 300.0 };
+        let mut pending: Vec<PendingClick> = (0..4).map(pend).collect();
+        // window 0 still building, the others ready: wait, preparing
+        let ready_from = |n: usize| move |p: &Path| if (0..n).any(|k| p == key(k)) { ClickState::Building } else { ClickState::Ready };
+        let w = click_wait(&mut pending, 1.0, ready_from(1));
+        assert_eq!(w, ClickWait { restart: false, preparing: true, failed: None });
+        assert_eq!(pending.len(), 4);
+        // window 0 ready: restart (the new graph takes everything ready)
+        let w = click_wait(&mut pending, 2.0, |_: &Path| ClickState::Ready);
+        assert!(w.restart);
+        // playing window 0 with window 1 ready but 5 minutes away: no restart
+        let mut pending = vec![pend(1), pend(2)];
+        let w = click_wait(&mut pending, 10.0, |_: &Path| ClickState::Ready);
+        assert_eq!(w, ClickWait::default());
+        assert_eq!(pending.len(), 2);
+        // …until playback is about to reach it
+        let w = click_wait(&mut pending, 300.0 - CLICK_LEAD / 2.0, |_: &Path| ClickState::Ready);
+        assert!(w.restart);
+        // a later window still building isn't "preparing" yet, and windows
+        // playback has passed are dropped
+        let mut pending = vec![pend(0), pend(2)];
+        let w = click_wait(&mut pending, 301.0, |_: &Path| ClickState::Building);
+        assert_eq!(w, ClickWait::default());
+        assert_eq!(pending, vec![pend(2)]);
+        // a failure is reported once and dropped
+        let mut pending = vec![pend(0)];
+        let w = click_wait(&mut pending, 0.0, |_: &Path| ClickState::Failed("disk full".into()));
+        assert_eq!(w.failed.as_deref(), Some("disk full"));
+        assert!(pending.is_empty());
+    }
+
     #[test]
     fn failed_or_empty_tracks_are_not_retried() {
         let dir = with_cache("noclick");
@@ -1550,7 +1813,7 @@ mod click_tests {
         p.tracks[0].clips.push(c);
         // the first graph waits for the press list (read in the background)…
         let g = audio_graph(&p, 0.0, 6.0, 0);
-        assert_eq!(g.pending_clicks, vec![presses_key(&lp)]);
+        assert_eq!(g.pending_clicks, vec![PendingClick { key: presses_key(&lp), from: 0.0, to: 6.0 }]);
         wait_for(&presses_key(&lp));
         assert_eq!(click_state(&presses_key(&lp)), ClickState::Ready);
         // …and then has nothing to wait for, ever
