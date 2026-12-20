@@ -37,6 +37,8 @@ part of M2 that 0.7.4 left open.
 - Stopping playback forgets the click sounds it was waiting for, and a narration take
   never reports or waits for click sounds (B2)
 - The autosave lock test tolerates a child process briefly holding the lock (B5)
+- Two more tests made robust under heavy parallelism: the click-retry test checks only
+  its own builds, and the first-sample test no longer assumes ffmpeg starts quickly
 
 ## 0.7.4 — 2026-12-20
 

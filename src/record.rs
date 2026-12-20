@@ -802,10 +802,16 @@ mod tests {
             .unwrap();
         let first = super::watch_first_sample(&mut child);
         let _ = child.wait();
+        let end = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(100));
-        let t = first.lock().unwrap().expect("progress reports").duration_since(spawn).as_secs_f64();
+        let at = first.lock().unwrap().expect("progress reports");
+        let t = at.duration_since(spawn).as_secs_f64();
         eprintln!("first sample after {t:.3} s");
-        assert!((0.55..1.0).contains(&t), "first sample at {t}");
+        // after the delayed start, and at the start of the 1.5 s of real-time
+        // audio, not its end (a busy machine may start ffmpeg late, so no
+        // fixed upper bound)
+        assert!(t >= 0.55, "first sample at {t}, before the recorder started");
+        assert!(end.duration_since(at).as_secs_f64() > 1.0, "first sample at {t} came near the end");
     }
 
     /// Needs an X server in $DISPLAY: CAMTUX_REC_TEST=1 cargo test record_x11

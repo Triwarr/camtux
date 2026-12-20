@@ -431,10 +431,11 @@ fn building() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::
     BUSY.get_or_init(|| Mutex::new(Default::default()))
 }
 
-/// True while click tracks are being built in the background.
+/// Tests: is this window (or press list) being built in the background?
+/// (Per key: other tests build their own at the same time.)
 #[cfg(test)]
-pub fn click_tracks_building() -> bool {
-    building().lock().map(|b| !b.is_empty()).unwrap_or(false)
+pub fn is_building(path: &std::path::Path) -> bool {
+    building().lock().map(|b| b.contains(path)).unwrap_or(false)
 }
 
 /// The click sound itself: a short noise tick over a fast-fading 3 kHz ping.
@@ -1371,13 +1372,14 @@ mod click_tests {
         dir
     }
 
-    fn wait_idle() {
-        for _ in 0..400 {
-            if !click_tracks_building() {
+    fn wait_for(key: &std::path::Path) {
+        for _ in 0..800 {
+            if !is_building(key) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        panic!("{} still building", key.display());
     }
 
     /// H2 from re-review #7: a recording with no other audio, split in two;
@@ -1549,12 +1551,12 @@ mod click_tests {
         // the first graph waits for the press list (read in the background)…
         let g = audio_graph(&p, 0.0, 6.0, 0);
         assert_eq!(g.pending_clicks, vec![presses_key(&lp)]);
-        wait_idle();
+        wait_for(&presses_key(&lp));
         assert_eq!(click_state(&presses_key(&lp)), ClickState::Ready);
         // …and then has nothing to wait for, ever
         for _ in 0..5 {
             assert!(audio_graph(&p, 0.0, 6.0, 0).pending_clicks.is_empty());
-            assert!(!click_tracks_building(), "no build should start");
+            assert!(!is_building(&click_chunk_path(&lp, 1.0, 0).unwrap()), "no build should start");
         }
         // a window that can't be written: the cache "folder" is a file
         let blocker = dir.join("blocked");
@@ -1564,17 +1566,17 @@ mod click_tests {
         let presses = vec![1.0];
         let path2 = click_chunk_path(&lp2, 1.0, 0).unwrap();
         assert!(click_chunk(&lp2, 1.0, 0, &presses).is_none());
-        wait_idle();
+        wait_for(&path2);
         assert!(matches!(click_state(&path2), ClickState::Failed(_)), "{:?}", click_state(&path2));
         // not retried right away…
         assert!(click_chunk(&lp2, 1.0, 0, &presses).is_none());
         assert!(matches!(click_state(&path2), ClickState::Failed(_)));
-        assert!(!click_tracks_building());
+        assert!(!is_building(&path2));
         // …but once the cause is gone and a project is opened, it works
         CACHE_OVERRIDE.with(|c| *c.borrow_mut() = Some(dir.join("ok")));
         let path3 = click_chunk_path(&lp2, 1.0, 0).unwrap();
         let _ = click_chunk(&lp2, 1.0, 0, &presses);
-        wait_idle();
+        wait_for(&path3);
         assert_eq!(click_state(&path3), ClickState::Ready);
         CACHE_OVERRIDE.with(|c| *c.borrow_mut() = Some(blocker.clone()));
         forget_click_failures();
@@ -1594,7 +1596,7 @@ mod click_tests {
         let started = std::time::Instant::now();
         assert!(cursor_presses(&lp).is_none());
         assert!(started.elapsed().as_millis() < 100, "UI thread blocked");
-        wait_idle();
+        wait_for(&presses_key(&lp));
         let presses = cursor_presses(&lp).expect("read in the background");
         assert_eq!(*presses, vec![1.0, 3.0, 3600.0]);
         assert!(presses_in(&presses, 0.99, 1.001) && presses_in(&presses, 1.02, 2.0) && !presses_in(&presses, 1.03, 2.9));
@@ -1635,7 +1637,7 @@ mod click_tests {
         // same window, same file
         assert_eq!(click_chunk(&lp, 1.0, 0, &presses).unwrap(), w0);
         MAY_BLOCK.with(|b| b.set(false));
-        wait_idle();
+        wait_for(&w0);
         CACHE_OVERRIDE.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
