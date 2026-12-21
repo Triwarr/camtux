@@ -6,18 +6,34 @@
 //! * Microphone and system audio via PulseAudio/PipeWire-pulse (ffmpeg -f pulse),
 //!   webcam via V4L2. Each source is written to its own file so they land
 //!   on separate timeline tracks.
+//! * Windows: see `record_win.rs` (gdigrab, WASAPI, DirectShow).
+// (the Linux recorders use more of this module's shared pieces)
+#![cfg_attr(windows, allow(unused_imports, dead_code))]
 
-use anyhow::{Context, Result, anyhow};
-use x11rb::connection::Connection;
+#[cfg(target_os = "linux")]
+use anyhow::anyhow;
+use anyhow::{Context, Result};
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::Sender;
+#[cfg(target_os = "linux")]
+use x11rb::connection::Connection;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+#[path = "record_win.rs"]
+mod win;
+#[cfg(windows)]
+pub use win::*;
 
 #[derive(Clone, Debug)]
 pub struct RecordSettings {
@@ -68,6 +84,7 @@ pub struct RecordedFiles {
     pub webcam: Option<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
 pub fn is_wayland() -> bool {
     match std::env::var("XDG_SESSION_TYPE").as_deref() {
         Ok("wayland") => true,
@@ -76,17 +93,19 @@ pub fn is_wayland() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// (name, description) of capture sources, excluding monitors.
 /// Run `pactl` with untranslated labels but UTF-8 intact (`C.UTF-8`),
 /// falling back to plain `C` where that locale doesn't exist.
 fn pactl(args: &[&str]) -> std::io::Result<std::process::Output> {
-    let run = |loc: &str| Command::new("pactl").env("LC_ALL", loc).args(args).output();
+    let run = |loc: &str| crate::proc::command("pactl").env("LC_ALL", loc).args(args).output();
     match run("C.UTF-8") {
         Ok(o) if o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("locale") => Ok(o),
         _ => run("C"),
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn list_mics() -> Vec<(String, String)> {
     let mut v = vec![("default".to_string(), "Default microphone".to_string())];
     if let Ok(out) = pactl(&["list", "sources"]) {
@@ -105,6 +124,7 @@ pub fn list_mics() -> Vec<(String, String)> {
     v
 }
 
+#[cfg(target_os = "linux")]
 /// (sink name, description) of the outputs whose sound can be recorded.
 pub fn list_outputs() -> Vec<(String, String)> {
     let mut v = vec![];
@@ -125,6 +145,7 @@ pub fn list_outputs() -> Vec<(String, String)> {
     v
 }
 
+#[cfg(target_os = "linux")]
 /// The monitor source that carries an output's sound. Without a named
 /// output, the current default one: PulseAudio and PipeWire both accept
 /// `@DEFAULT_MONITOR@`, so this works even when `pactl` isn't installed.
@@ -138,6 +159,7 @@ pub fn monitor_source(output: Option<&str>) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn list_webcams() -> Vec<(String, String)> {
     let mut v = vec![];
     if let Ok(rd) = std::fs::read_dir("/sys/class/video4linux") {
@@ -160,6 +182,7 @@ enum Stop {
     /// Write "q" to ffmpeg's stdin.
     Quit,
     /// Send SIGINT (gst-launch -e turns it into EOS).
+    #[cfg(target_os = "linux")]
     Interrupt,
     /// Wait for it to exit on its own (stage after a SIGINT'd producer).
     Wait,
@@ -187,7 +210,9 @@ impl Proc {
 
 pub struct Recording {
     procs: Vec<Proc>,
+    #[cfg(target_os = "linux")]
     portal_stop: Option<Sender<()>>,
+    #[cfg(target_os = "linux")]
     _fd: Option<OwnedFd>,
     /// Cursor logger: stop flag, thread, its clock start and its file.
     cursor: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>, Instant, PathBuf)>,
@@ -199,7 +224,7 @@ pub struct Recording {
 /// ffmpeg for recording: reports its progress on stderr so we can tell when
 /// the first sample really arrived (see `watch_first_sample`).
 fn ff() -> Command {
-    let mut c = Command::new("ffmpeg");
+    let mut c = crate::proc::command("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-progress", "pipe:2", "-stats_period", "0.1"]);
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     c
@@ -235,12 +260,14 @@ fn watch_first_sample(child: &mut Child) -> FirstSample {
     first
 }
 
+#[cfg(target_os = "linux")]
 fn audio_cmd(source: &str, out: &Path) -> Command {
     let mut c = ff();
     c.args(["-f", "pulse", "-i", source, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"]).arg(out);
     c
 }
 
+#[cfg(target_os = "linux")]
 /// Voice narration: record a microphone (None = the default one) to a WAV
 /// file. Stop with [`stop_narration`].
 pub fn start_narration(mic: Option<&str>, out: &Path) -> Result<(std::process::Child, FirstSample)> {
@@ -269,12 +296,14 @@ pub fn stop_narration(mut child: std::process::Child) {
     let _ = child.wait();
 }
 
+#[cfg(target_os = "linux")]
 fn x11_screen_size() -> Option<(u32, u32)> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let s = &conn.setup().roots[screen];
     Some((s.width_in_pixels as u32, s.height_in_pixels as u32))
 }
 
+#[cfg(target_os = "linux")]
 /// True when the X server can hand out cursor images (XFixes 4+), so the
 /// cursor can be recorded as its own editable layer.
 fn xfixes_cursor_images() -> bool {
@@ -283,6 +312,7 @@ fn xfixes_cursor_images() -> bool {
     conn.xfixes_query_version(4, 0).ok().and_then(|c| c.reply().ok()).is_some_and(|v| v.major_version >= 2)
 }
 
+#[cfg(target_os = "linux")]
 /// Log cursor position, pressed buttons and (when `layer`) every cursor
 /// image, ~60 times a second, into `path` as a [`crate::media::CursorLog`].
 fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool, t0: Instant) -> std::thread::JoinHandle<()> {
@@ -348,28 +378,65 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 let m = u16::from(r.mask);
                 let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1);
                 let p = CursorSample(t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1, buttons, serial);
-                // keep the log readable however long the recording runs:
-                // past SOFT samples only ~10 a second (button changes
-                // always), and nothing past HARD
-                let n = log.samples.len();
-                let keep = match log.samples.last() {
-                    None => true,
-                    Some(l) if l.3 != p.3 => n < HARD_SAMPLES,
-                    Some(l) if n >= SOFT_SAMPLES => n < HARD_SAMPLES - 50_000 && p.0 - l.0 >= 0.1 && (l.1 != p.1 || l.2 != p.2 || l.4 != p.4),
-                    Some(l) => l.1 != p.1 || l.2 != p.2 || l.4 != p.4,
-                };
-                if keep {
+                if keep_sample(&log, &p) {
                     log.samples.push(p);
                 }
             }
             std::thread::sleep(Duration::from_millis(16));
         }
-        // atomic: a reader never sees half a log
-        let tmp = path.with_extension("json.part");
-        if std::fs::write(&tmp, serde_json::to_string(&log).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        write_cursor_log(&path, &log);
     })
+}
+
+/// Give the recorders a moment, then drop the optional sources that failed
+/// to start (bad device, missing pulse support, …) with a warning. A
+/// failing screen capture is fatal: its message is returned.
+fn check_started(procs: &mut Vec<Proc>, files: &mut RecordedFiles, warnings: &mut Vec<String>) -> Option<String> {
+    std::thread::sleep(Duration::from_millis(600));
+    let mut fatal = None;
+    procs.retain_mut(|p| match p.child.try_wait() {
+        Ok(Some(st)) => {
+            match p.name {
+                "mic" => {
+                    files.mic = None;
+                    warnings.push("Microphone could not be opened; recording without it.".to_string());
+                }
+                "system" => {
+                    files.system = None;
+                    warnings.push("System audio could not be captured; recording without it.".to_string());
+                }
+                "webcam" => {
+                    files.webcam = None;
+                    warnings.push("Camera could not be opened; recording without it.".to_string());
+                }
+                name => fatal = Some(format!("The {name} recorder stopped immediately ({st}).")),
+            }
+            false
+        }
+        _ => true,
+    });
+    fatal
+}
+
+/// Whether a new cursor sample is worth keeping. Keeps the log readable
+/// however long the recording runs: past SOFT samples only ~10 a second
+/// (button changes always), and nothing past HARD.
+fn keep_sample(log: &crate::media::CursorLog, p: &crate::media::CursorSample) -> bool {
+    let n = log.samples.len();
+    match log.samples.last() {
+        None => true,
+        Some(l) if l.3 != p.3 => n < HARD_SAMPLES,
+        Some(l) if n >= SOFT_SAMPLES => n < HARD_SAMPLES - 50_000 && p.0 - l.0 >= 0.1 && (l.1 != p.1 || l.2 != p.2 || l.4 != p.4),
+        Some(l) => l.1 != p.1 || l.2 != p.2 || l.4 != p.4,
+    }
+}
+
+/// Write a finished cursor log atomically: a reader never sees half a log.
+fn write_cursor_log(path: &Path, log: &crate::media::CursorLog) {
+    let tmp = path.with_extension("json.part");
+    if std::fs::write(&tmp, serde_json::to_string(log).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /// Cursor samples a recording logs at full rate (~4 h of constant
@@ -402,6 +469,7 @@ fn shift_cursor_log(path: &Path, lead: f32) {
     let _ = std::fs::remove_file(&tmp);
 }
 
+#[cfg(target_os = "linux")]
 fn token_path() -> PathBuf {
     let d = dirs::config_dir().unwrap_or_default().join("camtux");
     let _ = std::fs::create_dir_all(&d);
@@ -412,8 +480,10 @@ fn token_path() -> PathBuf {
 /// a sender that ends the portal session when the recording stops.
 /// Screencast stream fd, PipeWire node, optional stream size and a sender
 /// that closes the portal session when dropped.
+#[cfg(target_os = "linux")]
 type PortalStream = (OwnedFd, u32, Option<(i32, i32)>, Sender<()>);
 
+#[cfg(target_os = "linux")]
 fn open_portal() -> Result<PortalStream> {
     let (tx, rx) = channel::<Result<(OwnedFd, u32, Option<(i32, i32)>)>>();
     let (stop_tx, stop_rx) = channel::<()>();
@@ -464,6 +534,7 @@ fn open_portal() -> Result<PortalStream> {
     Ok((fd, node, size, stop_tx))
 }
 
+#[cfg(target_os = "linux")]
 /// Start everything. Blocks while the Wayland portal dialog is open, so call
 /// from a worker thread.
 pub fn start(settings: &RecordSettings) -> Result<Recording> {
@@ -492,7 +563,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             let (w, h) = size.map(|(w, h)| (w.max(2) as u32, h.max(2) as u32)).unwrap_or((1920, 1080));
             let (w, h) = (w & !1, h & !1);
             let raw = fd.as_raw_fd();
-            let mut gst = Command::new("gst-launch-1.0");
+            let mut gst = crate::proc::command("gst-launch-1.0");
             gst.args(["-q", "-e", "pipewiresrc"])
                 .arg(format!("fd={raw}"))
                 .arg(format!("path={node}"))
@@ -586,32 +657,8 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         anyhow::bail!("Nothing to record: enable the screen, a microphone, system audio or a webcam");
     }
 
-    // early failure check (bad device, missing pulse support, …): optional
-    // sources are dropped with a warning, a failing screen capture aborts.
-    std::thread::sleep(Duration::from_millis(600));
     let mut warnings = early_warnings;
-    let mut fatal = None;
-    procs.retain_mut(|p| match p.child.try_wait() {
-        Ok(Some(st)) => {
-            match p.name {
-                "mic" => {
-                    files.mic = None;
-                    warnings.push("Microphone could not be opened; recording without it.".to_string());
-                }
-                "system" => {
-                    files.system = None;
-                    warnings.push("System audio could not be captured; recording without it.".to_string());
-                }
-                "webcam" => {
-                    files.webcam = None;
-                    warnings.push("Camera could not be opened; recording without it.".to_string());
-                }
-                name => fatal = Some(format!("The {name} recorder stopped immediately ({st}).")),
-            }
-            false
-        }
-        _ => true,
-    });
+    let fatal = check_started(&mut procs, &mut files, &mut warnings);
     let mut rec = Recording { procs, portal_stop, _fd: keep_fd, cursor, started: Instant::now(), files, warnings };
     if let Some(f) = fatal {
         let _ = rec.stop_inner();
@@ -641,7 +688,7 @@ fn finalize_mp4(path: &Path) {
         return;
     }
     let tmp = path.with_extension("remux.mp4");
-    let ok = Command::new("ffmpeg")
+    let ok = crate::proc::command("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(path)
         .args(["-c", "copy", "-movflags", "+faststart"])
@@ -669,6 +716,7 @@ impl Recording {
                         let _ = stdin.flush();
                     }
                 }
+                #[cfg(target_os = "linux")]
                 Stop::Interrupt => unsafe {
                     libc::kill(p.child.id() as i32, libc::SIGINT);
                 },
@@ -713,6 +761,7 @@ impl Recording {
                 shift_cursor_log(&cpath, ss.saturating_duration_since(t0).as_secs_f32());
             }
         }
+        #[cfg(target_os = "linux")]
         if let Some(s) = self.portal_stop.take() {
             let _ = s.send(());
         }
@@ -733,6 +782,7 @@ impl Recording {
 
 // ------------------------------------------------------------ global toggle
 
+#[cfg(target_os = "linux")]
 /// Per-user socket location: $XDG_RUNTIME_DIR, or a private 0700 directory
 /// in the user's cache (never a world-shared path like /tmp).
 fn socket_path() -> Option<PathBuf> {
@@ -746,6 +796,7 @@ fn socket_path() -> Option<PathBuf> {
     Some(d.join("camtux.sock"))
 }
 
+#[cfg(target_os = "linux")]
 /// Send a command to a running CamTux (`camtux --toggle-record`).
 pub fn ipc_send(cmd: &str) -> bool {
     let Some(path) = socket_path() else { return false };
@@ -755,6 +806,7 @@ pub fn ipc_send(cmd: &str) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Listen for commands; each received message is forwarded on the channel.
 /// A socket that still belongs to another running instance is left alone.
 pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
@@ -787,6 +839,7 @@ pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
 #[cfg(test)]
 mod tests {
     /// N7: offsets come from the first sample, not from process spawn.
+    #[cfg(unix)]
     #[test]
     fn first_sample_is_measured() {
         if !crate::media::tool_available("ffmpeg") {
@@ -794,7 +847,7 @@ mod tests {
         }
         let spawn = std::time::Instant::now();
         // a recorder that only starts producing (real-time) audio after 0.6 s
-        let mut child = std::process::Command::new("sh")
+        let mut child = crate::proc::command("sh")
             .args(["-c", "sleep 0.6; exec ffmpeg -hide_banner -loglevel error -nostats -progress pipe:2 -stats_period 0.1 -f lavfi -i sine=d=1.5,arealtime -f null -"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -815,6 +868,7 @@ mod tests {
     }
 
     /// Needs an X server in $DISPLAY: CAMTUX_REC_TEST=1 cargo test record_x11
+    #[cfg(target_os = "linux")]
     #[test]
     fn record_x11() {
         if std::env::var_os("CAMTUX_REC_TEST").is_none() {

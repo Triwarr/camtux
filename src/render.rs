@@ -108,8 +108,15 @@ pub struct TextEngine {
 const TEXT_CACHE_BYTES: usize = 128 << 20;
 
 
+#[cfg(windows)]
 fn find_font_file(family: &str) -> Option<PathBuf> {
-    if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", "--", family]).output() {
+    let fonts = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+    windows_font(family).or_else(|| ["segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"].iter().map(|f| fonts.join(f)).find(|p| p.is_file()))
+}
+
+#[cfg(not(windows))]
+fn find_font_file(family: &str) -> Option<PathBuf> {
+    if let Ok(out) = crate::proc::command("fc-match").args(["-f", "%{file}", "--", family]).output() {
         let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         if p.is_file() {
             return Some(p);
@@ -124,6 +131,57 @@ fn find_font_file(family: &str) -> Option<PathBuf> {
     .iter()
     .map(PathBuf::from)
     .find(|p| p.is_file())
+}
+
+/// Windows has no fontconfig: find a font file by family name in the
+/// registry's font list. Takes fontconfig-style names ("Segoe UI:bold",
+/// "sans-serif:bold", "monospace") so projects work on both systems.
+#[cfg(windows)]
+pub fn windows_font(family: &str) -> Option<PathBuf> {
+    use std::sync::OnceLock;
+    static INDEX: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let mut v = vec![];
+        let fonts = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+        for key in [r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts", r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"] {
+            let Ok(out) = crate::proc::command("reg").args(["query", key]).output() else { continue };
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let Some((name, file)) = line.split_once("REG_SZ") else { continue };
+                let name = name.trim().trim_end_matches("(TrueType)").trim_end_matches("(OpenType)").trim().to_lowercase();
+                let file = file.trim();
+                let p = if std::path::Path::new(file).is_absolute() { PathBuf::from(file) } else { fonts.join(file) };
+                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf")) {
+                    v.push((name, p));
+                }
+            }
+        }
+        v
+    });
+    let mut parts = family.split(':');
+    let base = parts.next().unwrap_or("").trim().to_lowercase();
+    let styles: Vec<String> = parts.map(|s| s.trim().to_lowercase()).collect();
+    let bold = styles.iter().any(|s| s.contains("bold"));
+    let italic = styles.iter().any(|s| s.contains("italic") || s.contains("oblique"));
+    let base = match base.as_str() {
+        "" | "sans" | "sans-serif" | "system-ui" => "segoe ui",
+        "serif" => "georgia",
+        "monospace" | "mono" => "consolas",
+        b => b,
+    }
+    .to_string();
+    let want = match (bold, italic) {
+        (false, false) => base.clone(),
+        (true, false) => format!("{base} bold"),
+        (false, true) => format!("{base} italic"),
+        (true, true) => format!("{base} bold italic"),
+    };
+    index
+        .iter()
+        .find(|(n, _)| *n == want)
+        .or_else(|| index.iter().find(|(n, _)| *n == base))
+        .or_else(|| index.iter().find(|(n, _)| n.starts_with(&base)))
+        .map(|(_, p)| p.clone())
+        .filter(|p| p.is_file())
 }
 
 /// A text box split for letter-by-letter animation.
@@ -1442,7 +1500,7 @@ mod cursor_tests {
         let dir = std::env::temp_dir().join(format!("camtux-cursor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let video = dir.join("screen.mp4");
-        let ok = std::process::Command::new("ffmpeg")
+        let ok = crate::proc::command("ffmpeg")
             .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=320x180:d=2", "-pix_fmt", "yuv420p"])
             .arg(&video)
             .status()

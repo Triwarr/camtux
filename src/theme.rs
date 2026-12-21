@@ -27,9 +27,14 @@ pub const TRACK_TAGS: [Color32; 6] = [
 /// keeping egui's built-in fonts as fallback (they carry the icon glyphs).
 fn load_ui_font(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
-    let candidates = ["Inter:medium", "Inter", "Cantarell", "Noto Sans", "Fira Sans", "DejaVu Sans"];
-    for fam in candidates {
-        let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{family}\n%{file}", "--", fam]).output() else { continue };
+    #[cfg(windows)]
+    if let Some(bytes) = crate::render::windows_font("Segoe UI").and_then(|p| std::fs::read(p).ok()) {
+        defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
+    }
+    #[cfg(not(windows))]
+    for fam in ["Inter:medium", "Inter", "Cantarell", "Noto Sans", "Fira Sans", "DejaVu Sans"] {
+        let Ok(out) = crate::proc::command("fc-match").args(["-f", "%{family}\n%{file}", "--", fam]).output() else { continue };
         let s = String::from_utf8_lossy(&out.stdout).to_string();
         let mut lines = s.lines();
         let (Some(found), Some(file)) = (lines.next(), lines.next()) else { continue };

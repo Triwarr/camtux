@@ -2,28 +2,38 @@
 name = "camtux"
 version = "0.8.3"
 license = "MIT"
-description = "Screen recorder and video/audio editor for Linux"
+description = "Screen recorder and video/audio editor for Linux and Windows"
 edition = "2024"
 
 [dependencies]
 ab_glyph = "0.2.33"
 anyhow = "1.0.105"
-ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "async-io"] }
 dirs = "7.0.0"
 eframe = "0.38.1"
 epaint_default_fonts = "0.38.1"
-libc = "0.2.191"
-wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 resvg = { version = "0.45", default-features = false }
 emojis = "0.6"
-pollster = "1.0.3"
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11"
 tiny-skia = "0.12.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "async-io"] }
+libc = "0.2.191"
+pollster = "1.0.3"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
 x11rb = { version = "0.14.0", features = ["xfixes"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_System_Threading"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 # keep debug builds usable: optimise dependencies (decoding, egui, tiny-skia)
 [profile.dev.package."*"]

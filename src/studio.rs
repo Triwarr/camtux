@@ -403,7 +403,7 @@ impl App {
         // smart focus
         let cursor_clip = self.selected.and_then(|id| self.project.clip(id)).and_then(|c| c.media_id()).and_then(|m| self.project.media(m)).is_some_and(|m| m.cursor_log.is_some());
         section(ui, "Smart focus");
-        ui.label(RichText::new("Zoom in automatically wherever the cursor settles in a screen recording (X11 recordings with a cursor log).").weak().small());
+        ui.label(RichText::new("Zoom in automatically wherever the cursor settles in a screen recording (X11 and Windows recordings carry a cursor log).").weak().small());
         if ui.add_enabled(cursor_clip, egui::Button::new("✨ Add smart focus to the selected recording")).clicked() {
             let n = self.smart_focus();
             self.status = if n == 0 { "No spots to zoom into were found".into() } else { format!("Added {n} zooms (see Effects › Zoom-n-pan)") };
@@ -573,7 +573,7 @@ impl App {
     // --------------------------------------------------------- cursor effects
 
     pub fn cursor_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Make the mouse easy to follow in screen recordings: highlights, a spotlight, a magnifier and click effects. Works on recordings made on X11 (they carry a cursor log).").weak().small());
+        ui.label(RichText::new("Make the mouse easy to follow in screen recordings: highlights, a spotlight, a magnifier and click effects. Works on recordings made by CamTux on X11 or Windows (they carry a cursor log).").weak().small());
         ui.add_space(4.0);
         let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned() else {
             ui.label(RichText::new("Select a screen recording on the timeline.").weak());
@@ -584,7 +584,7 @@ impl App {
             return;
         };
         let Some(log_path) = m.cursor_log.clone() else {
-            ui.label(RichText::new("This clip has no cursor data. Record on X11 with CamTux to use cursor effects. (Wayland's screen-sharing portal doesn't tell apps where the cursor is, so it's drawn into the video there.)").weak());
+            ui.label(RichText::new("This clip has no cursor data. Record with CamTux on X11 or Windows to use cursor effects. (Wayland's screen-sharing portal doesn't tell apps where the cursor is, so it's drawn into the video there.)").weak());
             return;
         };
         let layer = *self.cursor_layer_cache.entry(m.id).or_insert_with(|| crate::media::load_cursor_log(&log_path).layer);

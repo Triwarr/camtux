@@ -43,7 +43,7 @@ pub fn download() -> Result<PathBuf, String> {
     let parent = dir.parent().ok_or("no data folder")?.to_path_buf();
     std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let tgz = parent.join("fluentui-emoji.tgz.part");
-    let st = std::process::Command::new("curl")
+    let st = crate::proc::command("curl")
         .args(["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "-o"])
         .arg(&tgz)
         .arg(PACK_URL)
@@ -53,19 +53,20 @@ pub fn download() -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&tgz);
         return Err("Could not download the emoji pack.".into());
     }
-    let out = std::process::Command::new("sha256sum").arg(&tgz).output().map_err(|e| e.to_string())?;
-    let got = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or("").to_string();
-    if got != PACK_SHA256 {
+    if crate::proc::sha256_file(&tgz).as_deref() != Some(PACK_SHA256) {
         let _ = std::fs::remove_file(&tgz);
         return Err("The emoji pack's checksum didn't match; not installed.".into());
     }
     let tmp = parent.join("fluent-modern.part");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    let st = std::process::Command::new("tar")
-        .args(["xzf"])
-        .arg(&tgz)
-        .args(["--strip-components=3", "--no-same-owner", "--no-same-permissions", "-C"])
+    // (Windows 10+ ships tar and curl too)
+    let mut tar = crate::proc::command("tar");
+    tar.args(["xzf"]).arg(&tgz).arg("--strip-components=3");
+    #[cfg(not(windows))]
+    tar.args(["--no-same-owner", "--no-same-permissions"]);
+    let st = tar
+        .arg("-C")
         .arg(&tmp)
         .arg("package/icons/modern")
         .status()

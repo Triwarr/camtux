@@ -1,4 +1,7 @@
-//! CamTux — a screen recorder and video/audio editor for Linux.
+//! CamTux — a screen recorder and video/audio editor for Linux and Windows.
+
+// a windowed app on Windows (no console window behind it)
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod canvas;
@@ -12,12 +15,14 @@ mod model;
 mod motion;
 mod panels;
 mod preview;
+mod proc;
 mod record;
 mod render;
 mod studio;
 mod theme;
 mod timeline;
 mod transitions;
+#[cfg(target_os = "linux")]
 mod wayland_dnd;
 
 use std::path::PathBuf;
@@ -34,16 +39,23 @@ Bind --toggle-record to a keyboard shortcut in your desktop settings to
 start and stop recordings without switching windows.";
 
 /// Tools installed per-user (whisper-cli, CamTux itself) live in
-/// ~/.local/bin, which app launchers don't always put on PATH.
+/// ~/.local/bin, which app launchers don't always put on PATH. On Windows
+/// the tools CamTux ships with (ffmpeg, ffprobe, ffplay) sit next to it.
 fn add_user_bin_to_path() {
-    let Some(home) = dirs::home_dir() else { return };
-    let bin = home.join(".local").join("bin");
+    #[cfg(windows)]
+    let Some(bin) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) else { return };
+    #[cfg(not(windows))]
+    let Some(bin) = dirs::home_dir().map(|h| h.join(".local").join("bin")) else { return };
     let path = std::env::var_os("PATH").unwrap_or_default();
     if std::env::split_paths(&path).any(|p| p == bin) {
         return;
     }
     let mut parts: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
-    parts.push(bin);
+    if cfg!(windows) {
+        parts.insert(0, bin);
+    } else {
+        parts.push(bin);
+    }
     if let Ok(new) = std::env::join_paths(parts) {
         // SAFETY: called at the very start of main, before any thread exists.
         unsafe { std::env::set_var("PATH", new) };
@@ -52,13 +64,21 @@ fn add_user_bin_to_path() {
 
 fn main() -> eframe::Result {
     add_user_bin_to_path();
-    std::thread::spawn(media::prune_peaks_cache);
-    std::thread::spawn(export::prune_clicks);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Windows: CamTux records sound with a helper copy of itself
+    #[cfg(windows)]
+    if args.first().map(String::as_str) == Some("--capture-audio") && args.len() == 4 {
+        std::process::exit(record::capture_audio_main(&args[1], &args[2], std::path::Path::new(&args[3])));
+    }
     let mut open: Option<PathBuf> = None;
-    for a in std::env::args().skip(1) {
+    for a in args {
         let cmd = match a.as_str() {
             "-h" | "--help" => {
                 println!("{HELP}");
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!("CamTux {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--toggle-record" => Some("toggle"),
@@ -75,6 +95,9 @@ fn main() -> eframe::Result {
         }
         open = Some(PathBuf::from(a));
     }
+
+    std::thread::spawn(media::prune_peaks_cache);
+    std::thread::spawn(export::prune_clicks);
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

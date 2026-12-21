@@ -8,7 +8,6 @@ use crate::media;
 use crate::model::*;
 use crate::render::Renderer;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 
 /// Pinned to a fixed revision so an upstream update can't change the file.
@@ -278,7 +277,7 @@ impl App {
                     anyhow::bail!("There is no sound to transcribe");
                 }
                 let (gargs, gfile) = export::graph_args(&g.filter);
-                let st = Command::new("ffmpeg")
+                let st = crate::proc::command("ffmpeg")
                     .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
                     .stdin(std::process::Stdio::null())
                     .args(&g.inputs)
@@ -293,7 +292,7 @@ impl App {
                     anyhow::bail!("could not mix the audio");
                 }
                 let srt = if engine == "whisper" {
-                    let out = Command::new("whisper")
+                    let out = crate::proc::command("whisper")
                         .arg(&wav)
                         .args(["--model", "base", "--output_format", "srt", "--output_dir"])
                         .arg(&dir)
@@ -304,7 +303,7 @@ impl App {
                     dir.join("speech.srt")
                 } else {
                     let base = dir.join("speech");
-                    let out = Command::new(engine).arg("-m").arg(&model).arg("-f").arg(&wav).arg("-osrt").arg("-of").arg(&base).output()?;
+                    let out = crate::proc::command(engine).arg("-m").arg(&model).arg("-f").arg(&wav).arg("-osrt").arg("-of").arg(&base).output()?;
                     if !out.status.success() {
                         anyhow::bail!("{engine} failed: {}", String::from_utf8_lossy(&out.stderr));
                     }
@@ -327,10 +326,10 @@ impl App {
             let Some(dir) = path.parent() else { return Err("bad model path".into()) };
             let _ = std::fs::create_dir_all(dir);
             let tmp = path.with_extension("part");
-            let r = Command::new("curl").args(["-L", "--fail", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
+            let r = crate::proc::command("curl").args(["-L", "--fail", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
             let r = match r {
                 Ok(s) if s.success() => {
-                    let sum = Command::new("sha256sum").arg(&tmp).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string());
+                    let sum = crate::proc::sha256_file(&tmp);
                     if sum.as_deref() == Some(WHISPER_MODEL_SHA256) {
                         std::fs::rename(&tmp, &path).map(|_| path.clone()).map_err(|e| e.to_string())
                     } else {
@@ -648,10 +647,8 @@ impl App {
         static LOCK: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| {
             let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(Self::autosave_path().with_extension("lock")).ok()?;
-            use std::os::fd::AsRawFd;
-            // SAFETY: plain flock on a file descriptor we own.
-            let ok = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-            ok.then_some(f)
+            // (std's file lock: flock on Linux, LockFileEx on Windows)
+            f.try_lock().is_ok().then_some(f)
         });
     }
 
@@ -660,10 +657,9 @@ impl App {
     /// chooses Recover or Discard, so two instances can't both claim it.
     /// Lock files left over from clean sessions are tidied up on the way.
     pub fn find_orphan_autosave() -> Option<(PathBuf, std::fs::File)> {
-        use std::os::fd::AsRawFd;
         let mine = Self::autosave_path();
         let rd = std::fs::read_dir(Self::autosave_dir()).ok()?;
-        let try_lock = |f: &std::fs::File| unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        let try_lock = |f: &std::fs::File| f.try_lock().is_ok();
         let open = |p: &std::path::Path| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p);
         let mut found: Vec<(std::time::SystemTime, PathBuf, std::fs::File)> = vec![];
         for e in rd.flatten() {
@@ -677,6 +673,8 @@ impl App {
                 if !p.with_extension("camtux").exists()
                     && let Ok(l) = std::fs::OpenOptions::new().write(true).open(&p)
                         && try_lock(&l) {
+                            // (closed first: Windows can't delete an open file)
+                            drop(l);
                             let _ = std::fs::remove_file(&p);
                         }
                 continue;

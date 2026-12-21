@@ -181,6 +181,7 @@ pub struct App {
     pub emoji_pending: std::collections::HashSet<String>,
     /// Files dragged in from the desktop: native Wayland events, hover
     /// position, and the drop zones drawn last frame.
+    #[cfg(target_os = "linux")]
     dnd_rx: Receiver<crate::wayland_dnd::DndEvent>,
     dnd_hover: Option<egui::Pos2>,
     tools_rect: egui::Rect,
@@ -258,7 +259,9 @@ impl App {
         let project = Project::default();
         App::hold_session_lock();
         let orphan = App::find_orphan_autosave();
+        #[cfg(target_os = "linux")]
         let (dnd_tx, dnd_rx) = channel();
+        #[cfg(target_os = "linux")]
         {
             use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
             if let Ok(h) = cc.display_handle()
@@ -333,6 +336,7 @@ impl App {
             logo_tex: None,
             emoji_worker: None,
             emoji_pending: Default::default(),
+            #[cfg(target_os = "linux")]
             dnd_rx,
             dnd_hover: None,
             tools_rect: egui::Rect::NOTHING,
@@ -1850,10 +1854,10 @@ impl App {
                         ui.horizontal(|ui| {
                             if ui.button("Open folder").clicked()
                                 && let Some(dir) = p.parent() {
-                                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                                    crate::proc::open(dir);
                                 }
                             if ui.button("Play").clicked() {
-                                let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                                crate::proc::open(p);
                             }
                             if ui.button("Close").clicked() {
                                 self.export_job = None;
@@ -1922,6 +1926,8 @@ impl App {
                 ui.label(
                     RichText::new(if wayland {
                         "Wayland: your desktop will ask which screen or window to share."
+                    } else if cfg!(windows) {
+                        "Records the whole desktop (all screens) with the cursor."
                     } else {
                         "X11: records the whole desktop with the cursor."
                     })
@@ -2021,7 +2027,8 @@ impl App {
             ui.label("Window");
             ui.checkbox(&mut s.minimize, "Minimise CamTux while recording");
             ui.end_row();
-            if !record::is_wayland() {
+            // (an editable cursor layer needs X11's cursor images)
+            if cfg!(target_os = "linux") && !record::is_wayland() {
                 ui.label("Cursor");
                 ui.checkbox(&mut s.cursor_layer, "Editable cursor").on_hover_text("Record the cursor as its own layer so you can resize, hide or smooth it later in Cursor Effects.");
                 ui.end_row();
@@ -2171,7 +2178,9 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.drop_files(dropped, pointer);
         }
+        #[cfg(target_os = "linux")]
         let zoom = ctx.zoom_factor().max(0.1);
+        #[cfg(target_os = "linux")]
         while let Ok(ev) = self.dnd_rx.try_recv() {
             match ev {
                 crate::wayland_dnd::DndEvent::Hover(p) => self.dnd_hover = p.map(|(x, y)| egui::pos2(x / zoom, y / zoom)),

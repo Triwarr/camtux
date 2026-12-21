@@ -30,7 +30,7 @@ pub fn is_safe_media_path(p: &Path) -> bool {
 }
 
 pub fn ffmpeg() -> Command {
-    let mut c = Command::new("ffmpeg");
+    let mut c = crate::proc::command("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     c.stdin(Stdio::null());
     c
@@ -38,14 +38,14 @@ pub fn ffmpeg() -> Command {
 
 /// ffprobe restricted to local files.
 pub fn ffprobe() -> Command {
-    let mut c = Command::new("ffprobe");
+    let mut c = crate::proc::command("ffprobe");
     c.args(["-protocol_whitelist", PROTOCOLS]);
     c.stdin(Stdio::null());
     c
 }
 
 pub fn tool_available(name: &str) -> bool {
-    Command::new(name)
+    crate::proc::command(name)
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -527,7 +527,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod limit_tests {
     use super::*;
 
@@ -536,23 +536,23 @@ mod limit_tests {
     #[test]
     fn stalled_readers_are_cut_off() {
         let t = std::time::Instant::now();
-        let mut cmd = Command::new("sh");
+        let mut cmd = crate::proc::command("sh");
         cmd.args(["-c", "sleep 20"]);
         let r = output_within(cmd, std::time::Duration::from_millis(300));
         assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
         assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
         // a waveform decoder that hangs half-way
         let t = std::time::Instant::now();
-        let mut cmd = Command::new("sh");
+        let mut cmd = crate::proc::command("sh");
         cmd.args(["-c", "head -c 3200 /dev/zero; sleep 20"]);
         assert!(peak_bytes(cmd, 8000, std::time::Duration::from_millis(300)).is_err());
         assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
         // and ones that finish are read in full
-        let mut cmd = Command::new("sh");
+        let mut cmd = crate::proc::command("sh");
         cmd.args(["-c", "printf 'hi'; printf 'oops' >&2"]);
         let o = output_within(cmd, std::time::Duration::from_secs(10)).unwrap();
         assert_eq!((o.stdout.as_slice(), o.stderr.as_slice()), (b"hi".as_slice(), b"oops".as_slice()));
-        let mut cmd = Command::new("sh");
+        let mut cmd = crate::proc::command("sh");
         cmd.args(["-c", "head -c 3200 /dev/zero"]);
         // 1600 samples at 8 kHz = 0.2 s = 20 peaks of silence
         assert_eq!(peak_bytes(cmd, 8000, std::time::Duration::from_secs(10)).unwrap(), vec![0u8; 20]);

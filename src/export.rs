@@ -6,7 +6,7 @@ use crate::render::Renderer;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -470,7 +470,7 @@ pub fn cancel_queued_clicks(keys: &[std::path::PathBuf]) {
 fn have_nice() -> bool {
     use std::sync::OnceLock;
     static N: OnceLock<bool> = OnceLock::new();
-    *N.get_or_init(|| std::process::Command::new("nice").args(["-n", "10", "true"]).status().is_ok_and(|s| s.success()))
+    *N.get_or_init(|| cfg!(unix) && crate::proc::command("nice").args(["-n", "10", "true"]).status().is_ok_and(|s| s.success()))
 }
 
 /// What a queued click window needs to be built.
@@ -747,11 +747,11 @@ fn build_click_chunk_niced(presses: &[f64], volume: f32, cs: f64, out: &std::pat
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = out.with_extension(format!("{}-{}.part", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut cmd = if niced && have_nice() {
-        let mut c = std::process::Command::new("nice");
+        let mut c = crate::proc::command("nice");
         c.args(["-n", "10", "ffmpeg"]);
         c
     } else {
-        std::process::Command::new("ffmpeg")
+        crate::proc::command("ffmpeg")
     };
     let Ok(mut child) = cmd
         .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "matroska"])
@@ -935,7 +935,7 @@ pub fn graph_args(filter: &str) -> (Vec<OsString>, Option<PathBuf>) {
 pub fn ffmpeg_major() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
-        let out = Command::new("ffmpeg").arg("-version").stdin(Stdio::null()).output();
+        let out = crate::proc::command("ffmpeg").arg("-version").stdin(Stdio::null()).output();
         let s = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         s.split_whitespace()
             .nth(2)
@@ -1097,7 +1097,7 @@ pub fn run_export(
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
         let even = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
         let mut graph_file: Option<PathBuf> = None;
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = crate::proc::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{out_w}x{out_h}")])
             .args(["-r", &p.fps.to_string(), "-i", "-"]);
@@ -1172,7 +1172,7 @@ pub fn run_export(
     }
     let (af, alabel) = finish(&graph);
     let (gargs, graph_file) = graph_args(&af);
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::proc::command("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1"])
         .stdin(Stdio::null())
         .args(&graph.inputs)
@@ -1221,7 +1221,7 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
     if !media::is_safe_media_path(&m.path) {
         anyhow::bail!("media file is missing or not allowed: {}", m.path.display());
     }
-    let out = Command::new("ffmpeg")
+    let out = crate::proc::command("ffmpeg")
         .stdin(Stdio::null())
         .args(["-hide_banner", "-nostdin", "-loglevel", "info"])
         .args(["-ss", &format!("{:.4}", clip.src_in), "-t", &format!("{:.4}", clip.src_len())])
@@ -1288,13 +1288,16 @@ impl AudioPreview {
         if graph.audible_clips == 0 {
             return;
         }
-        let player: Option<(&str, Vec<&str>)> = [
+        #[cfg(not(windows))]
+        let players = [
             ("pacat", vec!["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=60", "--client-name=CamTux"]),
             ("pw-cat", vec!["--playback", "--format", "s16", "--rate", "48000", "--channels", "2", "-"]),
             ("aplay", vec!["-q", "-f", "S16_LE", "-r", "48000", "-c", "2"]),
-        ]
-        .into_iter()
-        .find(|(bin, _)| which(bin));
+        ];
+        // Windows: ffplay (shipped next to ffmpeg), without a window
+        #[cfg(windows)]
+        let players = [("ffplay", vec!["-hide_banner", "-loglevel", "quiet", "-nodisp", "-autoexit", "-fflags", "nobuffer", "-f", "s16le", "-ar", "48000", "-ch_layout", "stereo", "-i", "-"])];
+        let player: Option<(&str, Vec<&str>)> = players.into_iter().find(|(bin, _)| which(bin));
         let Some((bin, args)) = player else { return };
         let (gargs, gfile) = graph_args(&graph.filter);
         self.graph_file = gfile;
@@ -1308,7 +1311,7 @@ impl AudioPreview {
             .spawn();
         let Ok(mut dec) = dec else { return };
         let Some(out) = dec.stdout.take() else { return };
-        let play = Command::new(bin)
+        let play = crate::proc::command(bin)
             .args(args)
             .stdin(Stdio::from(out))
             .stdout(Stdio::null())
@@ -1343,9 +1346,7 @@ impl Drop for AudioPreview {
 }
 
 pub fn which(bin: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).is_file()))
-        .unwrap_or(false)
+    crate::proc::on_path(bin)
 }
 
 #[cfg(test)]
@@ -1366,7 +1367,7 @@ mod tests {
             let d = std::env::temp_dir().join(format!("camtux-gen-media-{}", std::process::id()));
             std::fs::create_dir_all(&d).ok()?;
             let make = |args: &[&str], out: &str| -> bool {
-                Command::new("ffmpeg")
+                crate::proc::command("ffmpeg")
                     .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
                     .args(args)
                     .arg(d.join(out))
@@ -1606,7 +1607,7 @@ mod tests {
         c.sort_envelope();
         let expr = envelope_expr(&c.envelope, "t");
         // feed a constant 1.0 signal through the envelope and read it back
-        let out = Command::new("ffmpeg")
+        let out = crate::proc::command("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "aevalsrc=1:s=8000:d=10:n=1"])
             .args(["-af", &format!("volume='{expr}':eval=frame"), "-f", "f32le", "-ac", "1", "-"])
             .output()
@@ -1641,7 +1642,7 @@ mod click_tests {
     }
 
     fn gray_video(path: &std::path::Path, secs: f64) -> bool {
-        std::process::Command::new("ffmpeg")
+        crate::proc::command("ffmpeg")
             .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("color=c=gray:s=160x90:d={secs}"), "-pix_fmt", "yuv420p"])
             .arg(path)
             .status()
@@ -1661,7 +1662,7 @@ mod click_tests {
             let _ = tx.send(run_export(&p2, &o2, ExportKind::Wav, None, 1.0, None, &job).map_err(|e| e.to_string()));
         });
         rx.recv_timeout(std::time::Duration::from_secs(90)).expect("export hung").unwrap();
-        let pcm = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-i"]).arg(&out).args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"]).output().unwrap().stdout;
+        let pcm = crate::proc::command("ffmpeg").args(["-loglevel", "error", "-i"]).arg(&out).args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"]).output().unwrap().stdout;
         pcm.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect()
     }
 
@@ -1812,7 +1813,7 @@ mod click_tests {
     fn late_clips_keep_their_end() {
         let dir = with_cache("late");
         let src = dir.join("tone.mp4");
-        let ok = std::process::Command::new("ffmpeg")
+        let ok = crate::proc::command("ffmpeg")
             .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=10", "-c:a", "aac"])
             .arg(&src)
             .status()
@@ -2160,14 +2161,14 @@ mod click_tests {
         let size = std::fs::metadata(&w0).unwrap().len();
         assert!(size < 1 << 20, "five minutes of mostly silence should be tiny, got {size} bytes");
         assert!(built.as_secs() < 20, "too slow: {built:?}");
-        let dur: f64 = String::from_utf8_lossy(&std::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(&w0).output().unwrap().stdout).trim().parse().unwrap();
+        let dur: f64 = String::from_utf8_lossy(&crate::proc::command("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(&w0).output().unwrap().stdout).trim().parse().unwrap();
         assert!((dur - CLICK_CHUNK).abs() < 0.05, "a window is always full length: {dur}");
         // only the windows with clicks exist
         assert!(click_chunk(&lp, 1.0, 1, &presses).is_none());
         assert_eq!(click_state(&click_chunk_path(&lp, 1.0, 1).unwrap()), ClickState::NoClicks);
         let w12 = click_chunk(&lp, 1.0, 12, &presses).expect("window 12 (the hour)");
         let pcm = |f: &std::path::Path, ss: f64| -> Vec<i16> {
-            let out = std::process::Command::new("ffmpeg")
+            let out = crate::proc::command("ffmpeg")
                 .args(["-loglevel", "error", "-ss", &format!("{ss}"), "-t", "4", "-i"])
                 .arg(f)
                 .args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"])
