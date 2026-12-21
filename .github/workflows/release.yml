@@ -123,6 +123,14 @@ jobs:
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
             $bmp.Save("$PWD/shots/$name.png")
+            # a small copy in the log too (artifact storage isn't always reachable)
+            $small = New-Object System.Drawing.Bitmap $bmp, 960, ([int]($b.Height * 960 / $b.Width))
+            $ms = New-Object System.IO.MemoryStream
+            $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            $s64 = [Convert]::ToBase64String($ms.ToArray())
+            Write-Output "=== SHOT $name BEGIN"
+            for ($i = 0; $i -lt $s64.Length; $i += 4000) { Write-Output $s64.Substring($i, [Math]::Min(4000, $s64.Length - $i)) }
+            Write-Output "=== SHOT $name END"
           }
           New-Item -ItemType Directory -Force shots | Out-Null
           $V = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
