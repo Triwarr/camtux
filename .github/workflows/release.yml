@@ -172,7 +172,7 @@ jobs:
           path: dist/*
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -189,7 +189,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          V=${GITHUB_REF_NAME#v}
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG=$GITHUB_REF_NAME
+          else
+            # Run by hand from the Actions page: tag the current commit
+            # with the version in Cargo.toml.
+            TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          fi
+          V=${TAG#v}
           (cd dist && sha256sum * > SHA256SUMS.txt)
           {
             echo "## Downloads"
@@ -204,4 +211,4 @@ jobs:
             echo "## What's new"
             awk -v v="$V" '$0 ~ "^## "v" " {f=1; next} f && /^## / {exit} f' CHANGELOG.md
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "CamTux $V" --notes-file notes.md
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "CamTux $V" --notes-file notes.md
