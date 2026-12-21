@@ -2,7 +2,6 @@
 
 use crate::model::{Id, MediaItem, MediaKind};
 use anyhow::{Context, Result, anyhow};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -86,8 +85,8 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let out = ffprobe()
-        .args([
+    let mut out = ffprobe();
+    out.args([
             "-v",
             "error",
             "-show_entries",
@@ -95,9 +94,8 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
             "-of",
             "json",
         ])
-        .arg(path)
-        .output()
-        .context("could not run ffprobe (is ffmpeg installed?)")?;
+        .arg(path);
+    let out = output_within(out, READ_LIMIT).context("could not read the file with ffprobe")?;
     if !out.status.success() {
         return Err(anyhow!(
             "ffprobe failed: {}",
@@ -171,10 +169,9 @@ pub fn grab_frame(path: &Path, at: f64, max_w: u32, max_h: u32) -> Result<(u32, 
     if !is_safe_media_path(path) {
         return Err(anyhow!("not a local file"));
     }
-    let tmp_probe = ffprobe()
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
-        .arg(path)
-        .output()?;
+    let mut tmp_probe = ffprobe();
+    tmp_probe.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(path);
+    let tmp_probe = output_within(tmp_probe, READ_LIMIT)?;
     let s = String::from_utf8_lossy(&tmp_probe.stdout);
     let mut it = s.trim().lines().next().unwrap_or("").split(',');
     let sw: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(16.0);
@@ -186,13 +183,12 @@ pub fn grab_frame(path: &Path, at: f64, max_w: u32, max_h: u32) -> Result<(u32, 
     if at > 0.0 {
         cmd.args(["-ss", &format!("{at:.3}")]);
     }
-    let out = cmd
-        .args(["-protocol_whitelist", PROTOCOLS, "-i"])
+    cmd.args(["-protocol_whitelist", PROTOCOLS, "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-an", "-vf"])
         .arg(format!("scale={w}:{h}"))
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-        .output()?;
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+    let out = output_within(cmd, READ_LIMIT)?;
     let need = (w * h * 4) as usize;
     if out.stdout.len() < need {
         return Err(anyhow!("frame decode failed"));
@@ -226,13 +222,81 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
         return Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect());
     }
     let rate = 8000u32;
-    let mut child = ffmpeg()
-        .args(["-protocol_whitelist", PROTOCOLS, "-i"])
-        .arg(path)
-        .args(["-vn", "-ac", "1", "-ar", &rate.to_string(), "-f", "s16le", "-"])
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut stdout = child.stdout.take().unwrap();
+    let mut cmd = ffmpeg();
+    cmd.args(["-protocol_whitelist", PROTOCOLS, "-i"]).arg(path).args(["-vn", "-ac", "1", "-ar", &rate.to_string(), "-f", "s16le", "-"]);
+    // decoding to 8 kHz mono runs hundreds of times faster than real time:
+    // allow 10 minutes for the longest recordings, then give up on a stall
+    let bytes = peak_bytes(cmd, rate, PEAKS_LIMIT)?;
+    let _ = std::fs::write(&cache, &bytes);
+    Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect())
+}
+
+/// How long one ffprobe / frame grab may take before it counts as stalled.
+pub const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a waveform decode may take.
+pub const PEAKS_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Run a reader with a time limit: a stalled ffprobe or ffmpeg (a hung
+/// network mount, a file that never ends) is killed instead of keeping an
+/// import, and everything waiting for it, busy forever.
+pub fn output_within(mut cmd: Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
+    let out = std::thread::spawn(move || {
+        let mut v = vec![];
+        if let Some(s) = so.as_mut() {
+            let _ = s.read_to_end(&mut v);
+        }
+        v
+    });
+    let err = std::thread::spawn(move || {
+        let mut v = vec![];
+        if let Some(s) = se.as_mut() {
+            let _ = s.read_to_end(&mut v);
+        }
+        v
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the file took too long to read"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+/// Peak bytes (sqrt-scaled, 0..255, one per 10 ms) from a decoder writing
+/// s16le mono at `rate` to stdout, killed if it runs past `limit`.
+fn peak_bytes(mut cmd: Command, rate: u32, limit: std::time::Duration) -> Result<Vec<u8>> {
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no output"))?;
+    // read on a thread of its own: a stalled decoder (or something holding
+    // its pipe open) can't keep this one waiting past the limit
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_peaks(&mut stdout, rate));
+    });
+    let r = rx.recv_timeout(limit);
+    if r.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let out = match r {
+        Ok(r) => r?,
+        Err(_) => return Err(anyhow!("the waveform took too long to read")),
+    };
+    Ok(out.iter().map(|v| (v.sqrt() * 255.0) as u8).collect())
+}
+
+fn read_peaks(stdout: &mut impl std::io::Read, rate: u32) -> std::io::Result<Vec<f32>> {
     let per = (rate as f64 / PEAKS_PER_SEC) as usize;
     let mut buf = vec![0u8; per * 2 * 256];
     let mut out = Vec::new();
@@ -240,15 +304,7 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
     let mut count = 0usize;
     let mut carry: Option<u8> = None;
     loop {
-        let n = match stdout.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                // don't leave the decoder behind as a zombie
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.into());
-            }
-        };
+        let n = stdout.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -273,13 +329,10 @@ pub fn peaks(path: &Path) -> Result<Vec<f32>> {
             carry = Some(data[i]);
         }
     }
-    let _ = child.wait();
     if count > 0 {
         out.push((cur_max as f32 / 32768.0).min(1.0));
     }
-    let bytes: Vec<u8> = out.iter().map(|v| (v.sqrt() * 255.0) as u8).collect();
-    let _ = std::fs::write(&cache, &bytes);
-    Ok(bytes.iter().map(|b| *b as f32 / 255.0).collect())
+    Ok(out)
 }
 
 /// FNV-1a: a fixed hash, so on-disk cache names survive toolchain updates
@@ -471,5 +524,37 @@ mod tests {
         let notes = p.validate();
         assert!(notes.iter().any(|n| n.contains("cursor log is too large")), "{notes:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    /// L4 from re-review #12: a reader that stalls is killed, so an import
+    /// (and the recording guard waiting for it) always finishes.
+    #[test]
+    fn stalled_readers_are_cut_off() {
+        let t = std::time::Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 20"]);
+        let r = output_within(cmd, std::time::Duration::from_millis(300));
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
+        // a waveform decoder that hangs half-way
+        let t = std::time::Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 3200 /dev/zero; sleep 20"]);
+        assert!(peak_bytes(cmd, 8000, std::time::Duration::from_millis(300)).is_err());
+        assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
+        // and ones that finish are read in full
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf 'hi'; printf 'oops' >&2"]);
+        let o = output_within(cmd, std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!((o.stdout.as_slice(), o.stderr.as_slice()), (b"hi".as_slice(), b"oops".as_slice()));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 3200 /dev/zero"]);
+        // 1600 samples at 8 kHz = 0.2 s = 20 peaks of silence
+        assert_eq!(peak_bytes(cmd, 8000, std::time::Duration::from_secs(10)).unwrap(), vec![0u8; 20]);
     }
 }

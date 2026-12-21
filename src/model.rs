@@ -1512,8 +1512,15 @@ impl Project {
                     a.start = fin(a.start, 0.0, 1e6, 0.0);
                     a.duration = fin(a.duration, 0.0, 600.0, 1.0);
                     a.phase = finf(a.phase, 0.0, 1.0, 0.0);
-                    // norm 1 would freeze the arrow, above 1 reverse it
-                    a.norm = finf(a.norm, 0.0, 0.999, 0.0);
+                    // a 0.7.4 cut arrow's norm is its ease at `phase`, which
+                    // overshooting eases legitimately take above 1: keep it,
+                    // but never a value that doesn't belong to the arrow
+                    if a.norm != 0.0 {
+                        let want = a.ease.apply(a.phase);
+                        if !a.norm.is_finite() || (a.norm - want).abs() > 1e-3 {
+                            a.norm = want;
+                        }
+                    }
                     if let Some(f) = &mut a.from {
                         f.scale = finf(f.scale, 0.01, 50.0, 1.0);
                         f.dx = finf(f.dx, -1e5, 1e5, 0.0);
@@ -1527,6 +1534,7 @@ impl Project {
                     a.to.rot = finf(a.to.rot, -3600.0, 3600.0, 0.0);
                     a.to.opacity = finf(a.to.opacity, 0.0, 1.0, 1.0);
                 }
+                upgrade_cut_arrows(&mut c.anims);
                 match &mut c.content {
                     ClipContent::Text(t) => {
                         t.size = finf(t.size, 4.0, 600.0, 64.0);
@@ -1678,13 +1686,33 @@ fn start_state(sorted: &[crate::motion::Anim], i: usize) -> crate::motion::AnimS
     let prev = if i == 0 { AnimState::default() } else { sorted[i - 1].to };
     let a = &sorted[i];
     let n = a.norm;
-    if n == 0.0 || n >= 0.999 {
+    // (an overshooting ease can have reached above 1; exactly 1 is the one
+    // value the start can't be recovered from: the arrow is at its end)
+    if n == 0.0 || (1.0 - n).abs() < 1e-6 {
         return prev;
     }
     // a 0.7.4 arrow: it eases from `prev` along the part of its curve after
     // `norm`; the state the whole curve started from is
     let back = |p: f32, t: f32| (p - n * t) / (1.0 - n);
     AnimState { scale: back(prev.scale, a.to.scale), dx: back(prev.dx, a.to.dx), dy: back(prev.dy, a.to.dy), rot: back(prev.rot, a.to.rot), opacity: back(prev.opacity, a.to.opacity) }
+}
+
+/// Turn arrows cut by 0.7.4 (`norm`) into the exact `from` form, so they
+/// evaluate without dividing by what was left of the ease.
+fn upgrade_cut_arrows(anims: &mut [crate::motion::Anim]) {
+    if !anims.iter().any(|a| a.norm != 0.0 && a.from.is_none()) {
+        return;
+    }
+    let mut order: Vec<usize> = (0..anims.len()).collect();
+    order.sort_by(|&a, &b| anims[a].start.total_cmp(&anims[b].start));
+    let sorted: Vec<crate::motion::Anim> = order.iter().map(|&i| anims[i]).collect();
+    for (pos, &i) in order.iter().enumerate() {
+        let a = &sorted[pos];
+        if a.norm != 0.0 && a.from.is_none() && (1.0 - a.norm).abs() >= 1e-6 {
+            anims[i].from = Some(start_state(&sorted, pos));
+            anims[i].norm = 0.0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1800,10 +1828,12 @@ mod tests {
     /// Note 1 of re-review #8: hand-edited arrow and move values are tamed.
     #[test]
     fn validate_tames_cut_state() {
+        use crate::motion::{Ease, anim_state};
         let (mut p, id) = proj_with_clip(10.0);
         {
             let c = p.clip_mut(id).unwrap();
-            let mut a = arrow(1, 0.0, 4.0, crate::motion::Ease::Linear, 2.0);
+            // a norm that doesn't belong to its arrow, and a broken phase
+            let mut a = arrow(1, 0.0, 4.0, Ease::Linear, 2.0);
             a.norm = 1.5;
             a.phase = f32::NAN;
             c.anims = vec![a];
@@ -1811,12 +1841,57 @@ mod tests {
         }
         p.validate();
         let c = p.clip(id).unwrap();
-        assert!(c.anims[0].norm < 1.0 && c.anims[0].phase == 0.0);
+        assert_eq!((c.anims[0].phase, c.anims[0].norm), (0.0, 0.0));
         assert_eq!(c.move_span, [0.0, 1.0]);
-        // the arrow still moves forwards
-        let s1 = crate::motion::anim_state(&c.anims, 1.0).scale;
-        let s3 = crate::motion::anim_state(&c.anims, 3.0).scale;
-        assert!(s3 > s1, "{s1} {s3}");
+        // it's an ordinary linear arrow 1 → 2 over 4 s again: exact values
+        for (t, want) in [(0.0, 1.0), (1.0, 1.25), (2.0, 1.5), (4.0, 2.0), (6.0, 2.0)] {
+            let got = anim_state(&c.anims, t).scale;
+            assert!((got - want).abs() < 1e-5, "t {t}: {got} vs {want}");
+        }
+    }
+
+    /// H1 from re-review #12: projects saved by 0.7.4 with an overshooting
+    /// arrow (Back, Elastic) cut mid-way: their `norm` is above 1, and they
+    /// must load (and cut again) on the original curve.
+    #[test]
+    fn overshooting_arrows_cut_by_0_7_4_survive_loading() {
+        use crate::motion::{Anim, AnimKind, Ease, anim_state};
+        for ease in [Ease::Back, Ease::Elastic, Ease::Bounce, Ease::InOut] {
+            for cut in [2.0f64, 5.0, 7.5] {
+                let whole = vec![arrow(1, 0.0, 10.0, ease, 3.0)];
+                // exactly what 0.7.4 wrote for the right piece of a cut
+                let k = (cut / 10.0) as f32;
+                let bake = Anim { id: 9, kind: AnimKind::Custom, start: 0.0, duration: 0.0, ease: Ease::Linear, to: anim_state(&whole, cut), phase: 0.0, norm: 0.0, from: None };
+                let mut old = arrow(1, 0.0, 10.0 - cut, ease, 3.0);
+                old.phase = k;
+                old.norm = ease.apply(k);
+                let (mut p, id) = proj_with_clip(20.0);
+                p.clip_mut(id).unwrap().anims = vec![bake, old];
+                // what 0.7.4 showed, before and after loading
+                let before: Vec<f32> = (0..=40).map(|i| anim_state(&p.clip(id).unwrap().anims, i as f64 * 0.25).scale).collect();
+                // through a save and load
+                let json = serde_json::to_string(&p).unwrap();
+                let mut q: Project = serde_json::from_str(&json).unwrap();
+                q.validate();
+                let loaded = q.clip(id).unwrap().anims.clone();
+                for (i, b) in before.iter().enumerate() {
+                    let t = i as f64 * 0.25;
+                    let want = anim_state(&whole, t + cut).scale;
+                    let got = anim_state(&loaded, t).scale;
+                    assert!((b - want).abs() < 1e-3, "{ease:?} cut {cut}: 0.7.4 itself differs at {t}");
+                    assert!((got - want).abs() < 1e-3, "{ease:?} cut {cut} t {t}: {got} vs {want}");
+                }
+                // and a second cut, now
+                let r = q.split_clip(id, 1.5).unwrap();
+                let again = q.clip(r).unwrap().anims.clone();
+                for i in 0..=30 {
+                    let t = i as f64 * 0.25;
+                    let want = anim_state(&whole, t + cut + 1.5).scale;
+                    let got = anim_state(&again, t).scale;
+                    assert!((got - want).abs() < 1e-3, "{ease:?} cut {cut}, then 1.5, t {t}: {got} vs {want}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -407,7 +407,8 @@ impl App {
         self.last_sent = None;
         // (the clipboard stays: paste finds its media by path)
         self.cursor_layer_cache.clear();
-        // click sounds that failed get another try in the new project
+        // click sounds that failed get another try in the new project (the
+        // old project's queued windows were dropped when its playback stopped)
         crate::export::forget_click_failures();
         self.sel_anim = None;
         // regenerate thumbnails and waveforms
@@ -546,6 +547,12 @@ impl App {
                 if let Some(p) = rfd::FileDialog::new().add_filter("CamTux project", &[PROJECT_EXT]).pick_file() {
                     self.open_path(&p);
                 }
+            }
+            Pending::Quit if self.recording_busy() => {
+                // a recording started while the question was open: close the
+                // way the window does, which finishes and imports it first
+                // (and asks about saving again once it's in)
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Pending::Quit => {
                 App::end_session();
@@ -1047,7 +1054,10 @@ impl App {
         }
     }
 
-    fn update_preview(&mut self, ctx: &egui::Context) {
+    /// Move the playhead with the playback clock (and stop at the end).
+    /// Runs from `logic` too, which keeps running while the window is
+    /// minimised or hidden and `ui` doesn't.
+    fn advance_playhead(&mut self) {
         if let Some((clock, t0)) = self.playing {
             self.playhead = t0 + clock.elapsed().as_secs_f64();
             let end = self.play_until.unwrap_or(self.project.duration()).min(self.project.duration());
@@ -1055,6 +1065,12 @@ impl App {
                 self.playhead = end;
                 self.stop_playback();
             }
+        }
+    }
+
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        if self.playing.is_some() {
+            self.advance_playhead();
             ctx.request_repaint();
         }
         if self.playing.is_none() {
@@ -1102,6 +1118,12 @@ impl App {
     }
 
     pub fn begin_recording(&mut self) {
+        // not while a question about this project is open (its answer may
+        // quit or replace the project)
+        if self.pending.is_some() || self.recover.is_some() {
+            self.status = "Answer the open question before recording.".into();
+            return;
+        }
         self.rec_dialog = false;
         self.stop_playback();
         self.rec_state = if self.rec_settings.countdown > 0 {
@@ -1641,6 +1663,30 @@ impl App {
         }
     }
 
+    /// The Recover button: load the orphaned autosave (not while a
+    /// recording is running or being imported: that would lose the take).
+    fn recover_now(&mut self, file: &Path) {
+        if self.recording_busy() {
+            self.status = "Stop the recording before recovering the other project.".into();
+            return;
+        }
+        self.recover = None;
+        let _held = self.recover_lock.take();
+        match Project::load(file) {
+            Ok(p) => {
+                let origin = std::fs::read_to_string(file.with_extension("origin")).ok().map(PathBuf::from);
+                self.reset_with(p, origin);
+                self.saved = Project::default();
+                // keep the recovered copy until it's saved again
+                let _ = self.project.save(&App::autosave_path());
+                App::remove_autosave_files(file);
+            }
+            Err(e) => {
+                self.error = Some(format!("The autosave could not be loaded ({e}). It was kept at\n{}", file.display()));
+            }
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.scopes_window(ctx);
         if let Some(file) = self.recover.clone() {
@@ -1648,21 +1694,7 @@ impl App {
                 ui.label("CamTux didn't close normally last time. Recover the unsaved work?");
                 ui.horizontal(|ui| {
                     if ui.button("Recover").clicked() {
-                        self.recover = None;
-                        let _held = self.recover_lock.take();
-                        match Project::load(&file) {
-                            Ok(p) => {
-                                let origin = std::fs::read_to_string(file.with_extension("origin")).ok().map(PathBuf::from);
-                                self.reset_with(p, origin);
-                                self.saved = Project::default();
-                                // keep the recovered copy until it's saved again
-                                let _ = self.project.save(&App::autosave_path());
-                                App::remove_autosave_files(&file);
-                            }
-                            Err(e) => {
-                                self.error = Some(format!("The autosave could not be loaded ({e}). It was kept at\n{}", file.display()));
-                            }
-                        }
+                        self.recover_now(&file);
                     }
                     if ui.button("Discard").clicked() {
                         self.recover = None;
@@ -2045,11 +2077,18 @@ impl eframe::App for App {
             // only what playback is about to reach matters: later windows are
             // built in order meanwhile and picked up by the restart that
             // brings in the next one (see export::click_wait)
-            let w = crate::export::click_wait(self.audio.pending_clicks_mut(), self.playhead, crate::export::click_state);
+            // (the live position: `ui` doesn't run while the window is hidden)
+            self.advance_playhead();
+            let w = crate::export::click_wait_now(self.audio.pending_clicks_mut(), self.playhead);
+            for (key, need) in &w.retry {
+                crate::export::retry_click(key, *need);
+            }
             if let Some(e) = w.failed {
                 self.status = format!("Click sounds unavailable: {e}");
             } else if w.preparing {
                 self.status = "Preparing click sounds…".into();
+            } else if self.status == "Preparing click sounds…" {
+                self.status.clear();
             }
             if w.restart {
                 if self.status == "Preparing click sounds…" {
@@ -2239,5 +2278,96 @@ mod settle_tests {
         t.join().unwrap();
         assert_eq!(rx.recv().unwrap(), Err("crashed".to_string()));
         assert_eq!(super::settle(|| 5, || 0), 5);
+    }
+}
+
+/// Tests that build an `App` (it takes the autosave session and looks for
+/// orphans) run one at a time with the autosave tests.
+#[cfg(test)]
+pub(crate) static APP_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+    use eframe::App as _;
+
+    fn app() -> (App, egui::Context) {
+        // never the real session and recovery folders
+        let state = std::env::temp_dir().join(format!("camtux-app-test-{}", std::process::id()));
+        crate::extras::STATE_OVERRIDE.with(|s| *s.borrow_mut() = Some(state));
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut a = App::new(&cc, None);
+        // whatever another run left behind isn't this test's business
+        a.recover = None;
+        a.recover_lock = None;
+        // a 20 s project (a title), so playback has somewhere to go
+        let c = a.project.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 20.0);
+        a.project.tracks[0].clips.push(c);
+        (a, ctx)
+    }
+
+    /// M2 from re-review #12: with the window minimised eframe runs only
+    /// `logic`, and the click wait must use where playback really is.
+    #[test]
+    fn hidden_playback_follows_the_clock() {
+        let _g = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut a, ctx) = app();
+        let dir = std::env::temp_dir().join(format!("camtux-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = dir.join("w.mka");
+        std::fs::write(&ready, "x").unwrap();
+        // playing for 5 s, `ui` never ran (playhead still 0), and a window
+        // from 4.5 s on that has become ready
+        a.playing = Some((Instant::now() - std::time::Duration::from_secs(5), 0.0));
+        a.playhead = 0.0;
+        *a.audio.pending_clicks_mut() = vec![crate::export::PendingClick::new(ready.clone(), 4.5, 300.0)];
+        let mut frame = eframe::Frame::_new_kittest();
+        a.logic(&ctx, &mut frame);
+        assert!((a.playhead - 5.0).abs() < 0.5, "playhead {}", a.playhead);
+        // restarted from where playback is (not rewound to 0)
+        let (_, t0) = a.playing.expect("still playing");
+        assert!((t0 - 5.0).abs() < 0.5, "restarted from {t0}");
+        assert!(a.audio.pending_clicks().is_empty());
+        // a window playback went past while hidden is dropped, not restarted for
+        a.playing = Some((Instant::now() - std::time::Duration::from_secs(12), 0.0));
+        a.playhead = 0.0;
+        *a.audio.pending_clicks_mut() = vec![crate::export::PendingClick::new(ready.clone(), 2.0, 6.0)];
+        a.logic(&ctx, &mut frame);
+        let (_, t0) = a.playing.expect("still playing");
+        assert_eq!(t0, 0.0, "it restarted for a window already passed");
+        assert!(a.audio.pending_clicks().is_empty());
+        a.stop_playback();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M3 from re-review #12: a recording started while a question is open
+    /// can't be lost by answering it.
+    #[test]
+    fn answering_a_question_never_drops_a_recording() {
+        let _g = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut a, ctx) = app();
+        // a recording is still on its way into the project
+        a.rec_imports.insert(PathBuf::from("/tmp/camtux-take/screen.mp4"));
+        assert!(a.recording_busy());
+        // "Don't save" on the quit question: doesn't quit past it
+        a.do_pending(Pending::Quit, &ctx);
+        assert!(!a.allow_close, "quit without the take");
+        // the Recover question: not now either
+        let before = a.project.clone();
+        a.recover = Some(PathBuf::from("/tmp/camtux-no-such-autosave.camtux"));
+        a.recover_now(&PathBuf::from("/tmp/camtux-no-such-autosave.camtux"));
+        assert!(a.recover.is_some() && a.project == before && a.error.is_none());
+        a.recover = None;
+        a.rec_imports.clear();
+        // and no recording starts while a question is open
+        a.pending = Some(Pending::Quit);
+        a.begin_recording();
+        assert!(matches!(a.rec_state, RecState::Idle));
+        assert!(a.status.contains("Answer the open question"), "{}", a.status);
+        a.pending = None;
+        // without a recording, Quit quits
+        a.do_pending(Pending::Quit, &ctx);
+        assert!(a.allow_close);
     }
 }

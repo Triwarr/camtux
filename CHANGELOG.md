@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.8.2 — 2026-12-21
+
+**Fixes from re-reviews #11 and #12 of 0.8.1 (#1)**. Every finding is fixed, each with a
+test that fails on 0.8.1.
+- H1: projects saved by 0.7.4 with an Overshoot or Elastic arrow cut mid-way load on
+  their original curve again (0.8.1's validation clamped their `norm`, turning a scale
+  of 3.18 into −12.4). On load such arrows are converted to the exact `from` form, a
+  `norm` is only corrected when it doesn't belong to its arrow, and cutting them again
+  stays on the curve. Tested with Back, Elastic, Bounce and InOut, cut at 2, 5 and 7.5 s,
+  through save, load and a second cut
+- Stopping playback (or opening another project) drops the click windows it queued that
+  no worker has started, and windows playback passes while it waits are dropped too.
+  Background encoders run under `nice` (#11)
+- M1: Auto captions mixes without click sounds and no longer touches the preview's
+  build queue
+- M2: with the window minimised or hidden (eframe then runs only `logic`), the click
+  wait follows the playback clock: no missed restarts, and no rewinding to where the
+  window was hidden. Tested by driving `App::logic` alone
+- M3: answering the unsaved-changes question while a recording runs or imports closes
+  through the window's close path (finish, import, ask again). Recording can't start
+  while a question is open, and Recover waits for the recording too. Tested on the app
+  and checked in it
+- L1: when a cursor log's press list becomes ready, the restart happens right away, so a
+  later clip's windows are queued long before playback reaches it
+- L2: a window request reports its own state (ready / building / failed) and the graph
+  uses it as is, so a window finishing in between can't be lost
+- L3: a failed window is reported once and retried during playback once its retry is
+  due; the "Preparing click sounds…" status clears when nothing is being prepared
+- L4: ffprobe, frame grabs and waveform decodes have time limits (30 s / 30 s /
+  10 min), so a stalled reader can't keep an import, or the recording guard, busy
+  forever
+- Tests that build the app use a private state folder
+
 ## 0.8.1 — 2026-12-20
 
 **Fixes from re-review #10 of 0.8.0 (#1)**

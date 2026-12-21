@@ -272,7 +272,8 @@ impl App {
                 let dir = media::cache_dir().join(format!("asr-{}", std::process::id()));
                 let _ = std::fs::create_dir_all(&dir);
                 let wav = dir.join("speech.wav");
-                let g = export::audio_graph(&p, from, to, 0);
+                // speech only: no click sounds (and no touching the preview's queue)
+                let g = export::audio_graph_without_clicks(&p, from, to, 0);
                 if g.audible_clips == 0 {
                     anyhow::bail!("There is no sound to transcribe");
                 }
@@ -763,6 +764,8 @@ mod tests {
 
     #[test]
     fn autosave_orphans_use_locks_not_pids() {
+        // (an App built by another test looks for orphans too)
+        let _g = crate::app::APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // never touch the real recovery folder
         let tmp = std::env::temp_dir().join(format!("camtux-state-test-{}", std::process::id()));
         STATE_OVERRIDE.with(|s| *s.borrow_mut() = Some(tmp.clone()));
