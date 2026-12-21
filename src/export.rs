@@ -1625,6 +1625,10 @@ mod tests {
 mod click_tests {
     use super::*;
 
+    /// Tests that make click windows fail, or forget failures (which is
+    /// process-wide), take turns.
+    static FAILURES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn press_log(dir: &std::path::Path, name: &str, times: &[f32]) -> PathBuf {
         let mut samples = vec![crate::media::CursorSample(0.0, 0.0, 0.0, 0, 0)];
         for &t in times {
@@ -2047,6 +2051,7 @@ mod click_tests {
     /// failed window is reported once and retried during playback.
     #[test]
     fn failed_windows_are_retried_during_playback() {
+        let _g = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
         let dir = with_cache("retry");
         MAY_BLOCK.with(|b| b.set(false));
         let lp = press_log(&dir, "cursor.json", &[1.0]);
@@ -2082,6 +2087,7 @@ mod click_tests {
 
     #[test]
     fn failed_or_empty_tracks_are_not_retried() {
+        let _g = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
         let dir = with_cache("noclick");
         MAY_BLOCK.with(|b| b.set(false));
         // a keyboard-only recording: no presses at all

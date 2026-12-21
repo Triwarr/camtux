@@ -32,7 +32,8 @@ test that fails on 0.8.1.
   10 min), so a stalled reader can't keep an import, or the recording guard, busy
   forever
 - Tests that build the app use a private state folder; two export tests no longer rely
-  on another test having created their output folder (a CI-only failure)
+  on another test having created their output folder, and the two click-failure tests
+  take turns (forgetting failures is process-wide); both only failed on CI
 
 **New app icon**: the penguin icon is used for the window, the taskbar and the app menu.
 `install.sh` installs it at 64–1024 px and removes the old drawn icon.
