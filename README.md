@@ -241,3 +241,9 @@ MIT — see [LICENSE](LICENSE). Free to use, modify and redistribute.
 - Emoji: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft, MIT licence. Downloaded on install; not included in this repository.
 - App icon: made for CamTux.
 - The Windows packages include [FFmpeg](https://ffmpeg.org) (GPL) from the [BtbN builds](https://github.com/BtbN/FFmpeg-Builds), run as separate programs.
+
+---
+
+<p align="center">
+  <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
+</p>
