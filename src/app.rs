@@ -174,6 +174,8 @@ pub struct App {
     pub emoji_search: String,
     pub emoji_tone: usize,
     pub emoji_tex: HashMap<String, egui::TextureHandle>,
+    /// The app icon, shown at the left of the menu bar.
+    logo_tex: Option<egui::TextureHandle>,
     /// Background thumbnail worker for the emoji browser.
     pub emoji_worker: Option<EmojiWorker>,
     pub emoji_pending: std::collections::HashSet<String>,
@@ -328,6 +330,7 @@ impl App {
             emoji_search: String::new(),
             emoji_tone: 0,
             emoji_tex: HashMap::new(),
+            logo_tex: None,
             emoji_worker: None,
             emoji_pending: Default::default(),
             dnd_rx,
@@ -1537,12 +1540,16 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-            // brand mark
-            let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 7.0, theme::ACCENT_DIM);
-            p.circle_filled(r.center(), 6.0, theme::ACCENT);
-            p.circle_filled(r.center(), 2.5, theme::REC);
+            // brand mark: the app icon (64 px, so it stays sharp on HiDPI)
+            let logo = self
+                .logo_tex
+                .get_or_insert_with(|| {
+                    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/camtux-64.png")).unwrap_or_default();
+                    let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                    ui.ctx().load_texture("camtux-logo", img, egui::TextureOptions::LINEAR)
+                })
+                .clone();
+            ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(28.0, 28.0)));
             ui.label(RichText::new("CamTux").strong().size(15.0).color(theme::TEXT));
             ui.add_space(6.0);
             self.menu(ui);
