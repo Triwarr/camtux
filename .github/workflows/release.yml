@@ -1,0 +1,194 @@
+name: Release
+
+# Builds the Linux and Windows packages. A pushed tag (v1.2.3) also publishes
+# them as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+    branches: [windows-port]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # an older Ubuntu: the binary then runs on older and newer distributions
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev xvfb ffmpeg desktop-file-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          set -euo pipefail
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          mkdir -p dist
+          strip target/release/camtux
+          # release package: binary, icons, desktop entry and an installer
+          D=camtux-$V-linux-x86_64
+          mkdir -p $D/icons
+          cp target/release/camtux assets/camtux.desktop packaging/linux/install.sh packaging/linux/README.txt LICENSE CHANGELOG.md $D/
+          for s in 64 128 256 512 1024; do cp assets/icons/camtux-$s.png $D/icons/; done
+          tar czf dist/$D.tar.gz $D
+          # portable package: an AppImage
+          A=AppDir
+          mkdir -p $A/usr/bin $A/usr/share/applications $A/usr/share/icons/hicolor/256x256/apps
+          cp target/release/camtux $A/usr/bin/
+          cp packaging/linux/AppRun $A/
+          cp assets/camtux.desktop $A/camtux.desktop
+          cp assets/camtux.desktop $A/usr/share/applications/
+          cp assets/icons/camtux-256.png $A/camtux.png
+          cp assets/icons/camtux-256.png $A/usr/share/icons/hicolor/256x256/apps/camtux.png
+          ln -s camtux.png $A/.DirIcon
+          desktop-file-validate $A/camtux.desktop
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage --no-appstream $A dist/CamTux-$V-x86_64.AppImage
+          ls -la dist
+      - name: Check the packages
+        run: |
+          set -euo pipefail
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          # the AppImage runs
+          chmod +x dist/CamTux-$V-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/CamTux-$V-x86_64.AppImage --version | grep "CamTux $V"
+          # the release package installs, runs and uninstalls
+          export HOME=$(mktemp -d)
+          tar xzf dist/camtux-$V-linux-x86_64.tar.gz -C $HOME
+          $HOME/camtux-$V-linux-x86_64/install.sh
+          $HOME/.local/bin/camtux --version | grep "CamTux $V"
+          test -f $HOME/.local/share/applications/camtux.desktop
+          test -f $HOME/.local/share/icons/hicolor/256x256/apps/camtux.png
+          # the app starts and keeps running
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c "$HOME/.local/bin/camtux & p=\$!; sleep 8; kill -0 \$p && kill \$p"
+          $HOME/camtux-$V-linux-x86_64/install.sh --uninstall
+          test ! -e $HOME/.local/bin/camtux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: FFmpeg (BtbN GPL build)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ff
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $V = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $bin = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          $lic = (Get-ChildItem ff -Recurse -Filter LICENSE.txt | Select-Object -First 1).FullName
+          $stage = "packaging/windows/stage"
+          New-Item -ItemType Directory -Force $stage, dist | Out-Null
+          Copy-Item target/release/camtux.exe $stage
+          foreach ($t in 'ffmpeg', 'ffprobe', 'ffplay') { Copy-Item "$bin/$t.exe" $stage }
+          Copy-Item LICENSE "$stage/LICENSE.txt"
+          Copy-Item $lic "$stage/FFMPEG-LICENSE.txt"
+          Copy-Item packaging/windows/README.txt $stage
+          # portable package: a folder to unzip anywhere
+          New-Item -ItemType Directory -Force portable/CamTux | Out-Null
+          Copy-Item "$stage/*" portable/CamTux
+          Compress-Archive -Path portable/CamTux -DestinationPath "dist/CamTux-$V-windows-x64-portable.zip"
+          # installer
+          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $nsis) { choco install nsis -y --no-progress | Out-Null; $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          & $nsis /V2 /DVERSION=$V packaging/windows/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Move-Item "packaging/windows/CamTux-$V-windows-x64-setup.exe" dist/
+          Get-ChildItem dist
+      - name: Check the packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD/shots/$name.png")
+          }
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $V = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          # installer: silent install for this user, run, uninstall
+          Start-Process "dist/CamTux-$V-windows-x64-setup.exe" -ArgumentList '/S' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\CamTux\camtux.exe"
+          if (-not (Test-Path $exe)) { Write-Error "not installed" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\CamTux.lnk")) { Write-Error "no Start menu entry" }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 12
+          Shot "installed"
+          if ($p.HasExited) { Write-Error "installed CamTux exited ($($p.ExitCode))" }
+          Stop-Process -Id $p.Id
+          Start-Sleep -Seconds 2
+          Start-Process "$env:LOCALAPPDATA\Programs\CamTux\uninstall.exe" -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path $exe) { Write-Error "uninstall left camtux.exe" }
+          # portable: unzip and run
+          Expand-Archive "dist/CamTux-$V-windows-x64-portable.zip" -DestinationPath porttest
+          $p = Start-Process porttest/CamTux/camtux.exe -PassThru
+          Start-Sleep -Seconds 12
+          Shot "portable"
+          if ($p.HasExited) { Write-Error "portable CamTux exited ($($p.ExitCode))" }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: shots/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{linux,windows}'
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          V=${GITHUB_REF_NAME#v}
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          {
+            echo "## Downloads"
+            echo
+            echo "| | Install | Portable |"
+            echo "|---|---|---|"
+            echo "| **Linux** (x86-64) | \`camtux-$V-linux-x86_64.tar.gz\`: unpack, run \`./install.sh\` | \`CamTux-$V-x86_64.AppImage\`: \`chmod +x\` and run |"
+            echo "| **Windows** 10/11 (x64) | \`CamTux-$V-windows-x64-setup.exe\` | \`CamTux-$V-windows-x64-portable.zip\`: unzip, run \`camtux.exe\` |"
+            echo
+            echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds)."
+            echo
+            echo "## What's new"
+            awk -v v="$V" '$0 ~ "^## "v" " {f=1; next} f && /^## / {exit} f' CHANGELOG.md
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "CamTux $V" --notes-file notes.md
