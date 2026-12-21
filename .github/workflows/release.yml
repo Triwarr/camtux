@@ -5,7 +5,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [windows-port]
   workflow_dispatch:
 
 permissions:
