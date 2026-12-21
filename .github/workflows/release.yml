@@ -59,6 +59,8 @@ jobs:
           # the AppImage runs
           chmod +x dist/CamTux-$V-x86_64.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 dist/CamTux-$V-x86_64.AppImage --version | grep "CamTux $V"
+          A=$PWD/dist/CamTux-$V-x86_64.AppImage
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c "APPIMAGE_EXTRACT_AND_RUN=1 $A & p=\$!; sleep 10; kill -0 \$p && kill \$p"
           # the release package installs, runs and uninstalls
           export HOME=$(mktemp -d)
           tar xzf dist/camtux-$V-linux-x86_64.tar.gz -C $HOME
