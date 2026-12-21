@@ -28,9 +28,19 @@ pub const TRACK_TAGS: [Color32; 6] = [
 fn load_ui_font(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
     #[cfg(windows)]
-    if let Some(bytes) = crate::render::windows_font("Segoe UI").and_then(|p| std::fs::read(p).ok()) {
-        defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
+    {
+        if let Some(bytes) = crate::render::windows_font("Segoe UI").and_then(|p| std::fs::read(p).ok()) {
+            defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
+        }
+        // symbols the interface uses (✦ ➚ ⌖ ♫ ◉ …) that neither Segoe UI
+        // nor egui's own fonts have
+        if let Some(bytes) = crate::render::windows_font("Segoe UI Symbol").and_then(|p| std::fs::read(p).ok()) {
+            defs.font_data.insert("symbols".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+                defs.families.entry(fam).or_default().push("symbols".into());
+            }
+        }
     }
     #[cfg(not(windows))]
     for fam in ["Inter:medium", "Inter", "Cantarell", "Noto Sans", "Fira Sans", "DejaVu Sans"] {
@@ -56,6 +66,9 @@ fn load_ui_font(ctx: &egui::Context) {
 
 pub fn apply(ctx: &egui::Context) {
     load_ui_font(ctx);
+    // always the dark look: following a light system theme (Windows' default)
+    // would put dark text on CamTux's dark panels
+    ctx.set_theme(egui::ThemePreference::Dark);
     ctx.set_visuals(egui::Visuals::dark());
     ctx.global_style_mut(|s| {
         s.text_styles = [

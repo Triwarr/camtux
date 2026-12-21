@@ -299,12 +299,26 @@ fn capture_audio(kind: &str, device: &str, out: &Path) -> Result<()> {
             stop.store(true, Ordering::SeqCst);
         });
     }
+    record_loop(&rx, &stop, &mut wav, system, &mut std::io::stderr())?;
+    drop(stream);
+    while let Ok(buf) = rx.try_recv() {
+        wav.write(&buf)?;
+    }
+    wav.update_header()?;
+    Ok(())
+}
+
+/// Write what arrives until `stop`: progress lines for the recorder's
+/// first-sample clock, a header kept current, and (for loopback, which
+/// delivers nothing while nothing plays) silence filling the gaps so the
+/// file keeps real time.
+fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWriter, fill_gaps: bool, progress: &mut impl Write) -> Result<()> {
     let t0 = Instant::now();
     let mut last_data = Instant::now();
     let mut last_report = Instant::now();
     let mut last_header = Instant::now();
-    let ch = channels.max(1) as u64;
-    let mut stderr = std::io::stderr();
+    let rate = wav.rate.max(1) as u64;
+    let ch = wav.channels.max(1) as u64;
     while !stop.load(Ordering::SeqCst) {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(buf) => {
@@ -314,31 +328,23 @@ fn capture_audio(kind: &str, device: &str, out: &Path) -> Result<()> {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        // loopback delivers nothing while nothing plays: fill the gap with
-        // silence, so the file keeps real time and stays in sync
-        if system && last_data.elapsed() > Duration::from_millis(150) {
+        if fill_gaps && last_data.elapsed() > Duration::from_millis(150) {
             let expected = (t0.elapsed().as_secs_f64() * rate as f64) as u64;
             let have = wav.samples / ch;
-            if expected > have + rate as u64 / 10 {
+            if expected > have + rate / 10 {
                 wav.write_silence((expected - have) * ch)?;
             }
         }
         let frames = wav.samples / ch;
         if frames > 0 && last_report.elapsed() >= Duration::from_millis(100) {
             last_report = Instant::now();
-            let _ = writeln!(stderr, "out_time_us={}", frames * 1_000_000 / rate.max(1) as u64);
+            let _ = writeln!(progress, "out_time_us={}", frames * 1_000_000 / rate);
         }
-        // keep the header current: a killed helper still leaves a valid file
         if last_header.elapsed() >= Duration::from_secs(1) {
             last_header = Instant::now();
             wav.update_header()?;
         }
     }
-    drop(stream);
-    while let Ok(buf) = rx.try_recv() {
-        wav.write(&buf)?;
-    }
-    wav.update_header()?;
     Ok(())
 }
 
@@ -516,6 +522,50 @@ mod tests {
         assert_eq!(super::capture_area(desk, None), desk);
         assert_eq!(super::capture_area(desk, Some((100, 50, 801, 601))), (100, 50, 800, 600));
         assert_eq!(super::capture_area(desk, Some((5000, 5000, 400, 400))), (1904, 1064, 16, 16));
+    }
+
+    /// The capture loop: real audio is written as it comes, a silent
+    /// loopback is filled so the file keeps real time, progress is reported
+    /// for the start-time alignment, and the file is a valid WAV.
+    #[test]
+    fn capture_loop_keeps_real_time() {
+        use std::sync::atomic::AtomicBool;
+        let p = std::env::temp_dir().join(format!("camtux-loop-{}.wav", std::process::id()));
+        let mut wav = super::WavWriter::create(&p, 48000, 2).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            // 0.25 s of sound, then nothing (nothing playing) for 1 s
+            for _ in 0..5 {
+                tx.send(vec![1000i16; 4800]).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            s2.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(tx);
+        });
+        let mut progress = Vec::new();
+        super::record_loop(&rx, &stop, &mut wav, true, &mut progress).unwrap();
+        wav.update_header().unwrap();
+        drop(wav);
+        let secs = (std::fs::metadata(&p).unwrap().len() - 44) as f64 / (48000.0 * 4.0);
+        assert!((secs - 1.25).abs() < 0.2, "{secs} s for 1.25 s of real time");
+        let text = String::from_utf8(progress).unwrap();
+        assert!(text.lines().any(|l| l.starts_with("out_time_us=")), "{text}");
+        let m = crate::media::probe(&p, 1).unwrap();
+        assert!((m.duration - secs).abs() < 0.05, "{} vs {secs}", m.duration);
+        // a microphone isn't filled: only what arrived
+        let p2 = p.with_extension("mic.wav");
+        let mut wav = super::WavWriter::create(&p2, 48000, 2).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(vec![5i16; 9600]).unwrap();
+        drop(tx);
+        super::record_loop(&rx, &AtomicBool::new(false), &mut wav, false, &mut Vec::new()).unwrap();
+        wav.update_header().unwrap();
+        assert_eq!(std::fs::metadata(&p2).unwrap().len(), 44 + 9600 * 2);
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&p2);
     }
 
     #[test]

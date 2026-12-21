@@ -139,6 +139,10 @@ jobs:
           $exe = "$env:LOCALAPPDATA\Programs\CamTux\camtux.exe"
           if (-not (Test-Path $exe)) { Write-Error "not installed" }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\CamTux.lnk")) { Write-Error "no Start menu entry" }
+          # the sound recorder helper answers (this machine has no audio device)
+          $h = Start-Process $exe -ArgumentList '--capture-audio', 'mic', 'default', "$env:TEMP\camtux-mic.wav" -RedirectStandardError "$env:TEMP\helper.txt" -PassThru -Wait
+          Write-Output "helper exit $($h.ExitCode): $(Get-Content "$env:TEMP\helper.txt")"
+          if ($h.ExitCode -ne 1 -or -not (Select-String -Path "$env:TEMP\helper.txt" -Pattern 'audio' -Quiet)) { Write-Error "capture helper didn't answer" }
           $p = Start-Process $exe -PassThru
           Start-Sleep -Seconds 12
           Shot "installed"
