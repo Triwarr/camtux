@@ -14,3 +14,5 @@ Wayland also needs GStreamer with the PipeWire plugin:
   sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire
 
 Project page: https://github.com/Triwarr/camtux
+
+Licence: GNU General Public License v3 or later (see LICENSE).

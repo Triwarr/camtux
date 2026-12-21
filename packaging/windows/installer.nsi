@@ -40,7 +40,7 @@ VIAddVersionKey "ProductName" "CamTux"
 VIAddVersionKey "FileDescription" "CamTux installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "MIT licence"
+VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Triwarr. GNU GPL v3 or later"
 
 Section "CamTux (required)" SecMain
   SectionIn RO

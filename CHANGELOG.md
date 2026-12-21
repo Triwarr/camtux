@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 — 2026-12-21
+
+- Licence changed from MIT to the **GNU General Public License v3 or later**
+  (`LICENSE`, `Cargo.toml`, the Windows installer and exe details, README).
+  Releases up to 0.9.0 stay available under MIT.
+- README: Open Source Alternatives badge in the footer.
+
 ## 0.9.0 — 2026-12-21
 
 **CamTux runs on Windows**, and every release now comes as ready-made packages.

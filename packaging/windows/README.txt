@@ -15,7 +15,8 @@ Portable (CamTux-VERSION-windows-x64-portable.zip)
 ffmpeg.exe, ffprobe.exe and ffplay.exe are FFmpeg (https://ffmpeg.org),
 GPL licensed, from the BtbN FFmpeg builds
 (https://github.com/BtbN/FFmpeg-Builds). See FFMPEG-LICENSE.txt. CamTux runs
-them as separate programs; CamTux itself is MIT licensed (LICENSE.txt).
+them as separate programs; CamTux itself is licensed under the GNU General Public
+License v3 or later (LICENSE.txt).
 
 Auto captions need whisper.cpp's whisper-cli.exe on the PATH or next to
 camtux.exe (https://github.com/ggml-org/whisper.cpp/releases).

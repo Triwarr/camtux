@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Triwarr/camtux/actions/workflows/ci.yml"><img src="https://github.com/Triwarr/camtux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT licence"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg" alt="GNU GPL v3 licence"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational.svg" alt="Linux and Windows">
   <a href="https://github.com/Triwarr/camtux/releases/latest"><img src="https://img.shields.io/github/v/release/Triwarr/camtux?label=download" alt="Latest release"></a>
 </p>
@@ -234,7 +234,13 @@ GitHub Actions runs clippy and the full suite on every push.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Free to use, modify and redistribute.
+Copyright (C) 2026 Triwarr.
+
+CamTux is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License](LICENSE) as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. It comes with no warranty.
+
+Releases up to and including 0.9.0 were published under the MIT licence.
 
 ## Credits
 
