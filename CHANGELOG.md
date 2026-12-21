@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0 — 2026-12-21
+
+**CamTux runs on Windows**, and every release now comes as ready-made packages.
+- Windows 10/11 port:
+  - screen recording of all screens or an area (ffmpeg gdigrab), with a cursor log for
+    cursor effects and click sounds
+  - microphone and system audio through WASAPI (system audio is loopback of any output,
+    silence included so it stays in sync), webcam through DirectShow
+  - preview sound through ffplay; fonts found by name (fontconfig-style names such as
+    "sans-serif:bold" work on both systems); the `--toggle-record` shortcut; the app icon
+    in the exe; no console windows for the helper programs
+- Release packages, built and checked by GitHub Actions for every release:
+  - Linux: `camtux-VERSION-linux-x86_64.tar.gz` (with `install.sh`, also `--system`
+    and `--uninstall`) and a portable `CamTux-VERSION-x86_64.AppImage`
+  - Windows: `CamTux-VERSION-windows-x64-setup.exe` (per-user installer, Start menu,
+    optional desktop shortcut and .camtux association) and a portable
+    `CamTux-VERSION-windows-x64-portable.zip`; both include FFmpeg
+- `camtux --version`
+- Checksums for downloads are computed by CamTux itself (no `sha256sum` needed)
+- CI builds and tests on Windows too
+
 ## 0.8.3 — 2026-12-21
 
 - New project page: the logo, highlights, a screenshot gallery (editor, transitions,

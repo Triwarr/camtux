@@ -5,14 +5,15 @@
 <h1 align="center">CamTux</h1>
 
 <p align="center">
-  <b>Screen recorder and video editor for Linux</b><br>
+  <b>Screen recorder and video editor for Linux and Windows</b><br>
   Record your screen, edit on a multi-track timeline, export. Written in Rust.
 </p>
 
 <p align="center">
   <a href="https://github.com/Triwarr/camtux/actions/workflows/ci.yml"><img src="https://github.com/Triwarr/camtux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT licence"></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%2B%20X11)-informational.svg" alt="Linux">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational.svg" alt="Linux and Windows">
+  <a href="https://github.com/Triwarr/camtux/releases/latest"><img src="https://img.shields.io/github/v/release/Triwarr/camtux?label=download" alt="Latest release"></a>
 </p>
 
 CamTux follows Camtasia's workflow (record → edit → export), but it is an independent
@@ -22,8 +23,8 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 
 ## Highlights
 
-- **Record** the screen on Wayland or X11, together with the microphone, system audio and
-  webcam. Each source gets its own track, ready to edit.
+- **Record** the screen on Linux (Wayland or X11) or Windows, together with the microphone,
+  system audio and webcam. Each source gets its own track, ready to edit.
 - **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
   markers, undo, autosave and crash recovery.
 - **Make it clear**: callouts and speech bubbles, arrows and highlights, an animated
@@ -33,6 +34,19 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 - **Caption it**: caption clips, SRT import and export, and local auto captions with Whisper.
 - **Export** to MP4, WebM, GIF, MP3, M4A, OGG, FLAC or WAV. What you see in the preview is
   exactly what you get.
+
+## Download
+
+Get the latest version from the [**Releases page**](https://github.com/Triwarr/camtux/releases/latest):
+
+| | Install | Portable (nothing to install) |
+|---|---|---|
+| **Linux** (x86-64) | `camtux-VERSION-linux-x86_64.tar.gz`: unpack and run `./install.sh` | `CamTux-VERSION-x86_64.AppImage`: `chmod +x` and run |
+| **Windows** 10/11 (x64) | `CamTux-VERSION-windows-x64-setup.exe` | `CamTux-VERSION-windows-x64-portable.zip`: unzip, run `camtux.exe` |
+
+On Linux CamTux uses your system's ffmpeg (`sudo pacman -S ffmpeg`; Wayland recording also
+needs `gstreamer gst-plugins-base gst-plugin-pipewire`). The Windows packages include
+FFmpeg. To build from source instead, see [Install](#install-cachyos--arch).
 
 ## Screenshots
 
@@ -60,10 +74,11 @@ Feature ideas come from Camtasia, CapCut, Premiere and DaVinci Resolve. Every li
 is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpeg filters).
 
 **Recording**
-- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire) and **X11** (ffmpeg x11grab, full screen or a custom area)
+- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11** (ffmpeg x11grab, full screen or a custom area) and **Windows** (all screens or a custom area)
 - Microphone, **system audio** and webcam, each on its own track; countdown and auto-minimise
 - Global start/stop with `camtux --toggle-record` (bind it to a key); a failing mic or camera is skipped, not fatal
-- On X11 a cursor log is recorded too, for cursor effects, an editable cursor and click sounds
+- On X11 and Windows a cursor log is recorded too, for cursor effects and click sounds (on X11 also an editable cursor)
+- Windows: microphone and system audio through WASAPI (system audio is loopback of any output), webcam through DirectShow
 - Recordings are kept as separate files in your Videos folder; quitting or switching projects always waits until the take is in the project
 
 **Timeline editing**
@@ -88,7 +103,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - **Callouts**: speech bubble, thought cloud, burst, banner, ribbon, sticky note and more, with a draggable tail
 - **Emoji**: the full [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) set, searchable
 - **Library** of animated titles, lower thirds, chapters, calls to action, intros and outros, plus your own saved assets
-- **Cursor effects** (X11 recordings): highlight, spotlight, magnifier, click rings and ripples, an editable cursor, and **click sounds**
+- **Cursor effects** (X11 and Windows recordings): highlight, spotlight, magnifier, click rings and ripples, an editable cursor, and **click sounds**
 - **Transitions**: 87 in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live previews
 - Zoom-n-pan keyframes with a draggable frame on the canvas
 - Voice narration recorded over the timeline
@@ -134,6 +149,12 @@ cargo run --release
 Debian/Ubuntu equivalents: `ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base
 gstreamer1.0-pipewire pulseaudio-utils libxkbcommon-dev`.
 
+### Windows
+
+Download the installer or the portable zip from the Releases page. To build it yourself:
+install Rust, put `ffmpeg.exe`, `ffprobe.exe` and `ffplay.exe` on the PATH (or next to
+`camtux.exe`) and run `cargo build --release`.
+
 ### Start/stop recording from a keyboard shortcut
 
 Add a custom shortcut in your desktop settings that runs:
@@ -141,6 +162,9 @@ Add a custom shortcut in your desktop settings that runs:
 ```
 camtux --toggle-record
 ```
+
+On Windows, make a shortcut to `camtux.exe --toggle-record` (for example on the desktop)
+and give it a key in its Properties (Shortcut key).
 
 ## Keyboard shortcuts
 
@@ -179,6 +203,8 @@ double-click a point to remove it.
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
+| `record_win.rs` | Windows recorders (gdigrab, WASAPI capture helper, DirectShow), toggle shortcut |
+| `proc.rs` | Starting helper programs (no console windows on Windows), checksums |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
 | `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
@@ -189,8 +215,9 @@ Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos fo
 ## Known limitations
 
 - On Wayland the cursor is baked into the video (portals don't give apps cursor
-  positions), so cursor effects, the editable cursor and click sounds only work on
-  recordings made under X11.
+  positions), so cursor effects and click sounds only work on recordings made under X11
+  or Windows. The editable cursor layer needs X11.
+- On Windows the cursor is drawn into the video; effects and click sounds use the cursor log.
 - Auto captions need Whisper installed (see Install); everything runs locally.
 - Preview is rendered at reduced size for speed; export is always full resolution.
 
@@ -213,3 +240,4 @@ MIT — see [LICENSE](LICENSE). Free to use, modify and redistribute.
 
 - Emoji: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft, MIT licence. Downloaded on install; not included in this repository.
 - App icon: made for CamTux.
+- The Windows packages include [FFmpeg](https://ffmpeg.org) (GPL) from the [BtbN builds](https://github.com/BtbN/FFmpeg-Builds), run as separate programs.
