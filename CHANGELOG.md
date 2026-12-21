@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.3 — 2026-12-21
+
+- New project page: the logo, highlights, a screenshot gallery (editor, transitions,
+  library, annotations, behaviors, audio, recording, export) and an up-to-date feature
+  list
+
 ## 0.8.2 — 2026-12-21
 
 **Fixes from re-reviews #11 and #12 of 0.8.1 (#1)**. Every finding is fixed, each with a

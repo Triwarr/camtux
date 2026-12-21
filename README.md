@@ -1,51 +1,101 @@
-# CamTux
+<p align="center">
+  <img src="assets/icons/camtux-256.png" width="160" alt="CamTux logo">
+</p>
 
-A screen recorder and video/audio editor for Linux, written in Rust. Its workflow
-follows Camtasia's (record → edit on a multi-track timeline → export), but it is an
-independent clean-room implementation: no code, assets or branding from TechSmith.
+<h1 align="center">CamTux</h1>
 
-![CamTux](docs/screenshot.png)
+<p align="center">
+  <b>Screen recorder and video editor for Linux</b><br>
+  Record your screen, edit on a multi-track timeline, export. Written in Rust.
+</p>
 
-Layout: tool rail and media bin on the left, preview canvas in the centre, properties on the right, timeline along the bottom.
+<p align="center">
+  <a href="https://github.com/Triwarr/camtux/actions/workflows/ci.yml"><img src="https://github.com/Triwarr/camtux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%2B%20X11)-informational.svg" alt="Linux">
+</p>
+
+CamTux follows Camtasia's workflow (record → edit → export), but it is an independent
+clean-room implementation: no code, assets or branding from TechSmith or any other editor.
+
+![The CamTux editor: tool rail and panels on the left, preview in the centre, properties on the right, timeline along the bottom](docs/screenshot.png)
+
+## Highlights
+
+- **Record** the screen on Wayland or X11, together with the microphone, system audio and
+  webcam. Each source gets its own track, ready to edit.
+- **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
+  markers, undo, autosave and crash recovery.
+- **Make it clear**: callouts and speech bubbles, arrows and highlights, an animated
+  library, behaviors, cursor effects and click sounds, zoom-n-pan, and 87 transitions.
+- **Sound right**: volume points, noise removal, levelling, auto-duck music under speech,
+  and automatic silence removal.
+- **Caption it**: caption clips, SRT import and export, and local auto captions with Whisper.
+- **Export** to MP4, WebM, GIF, MP3, M4A, OGG, FLAC or WAV. What you see in the preview is
+  exactly what you get.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/shots/transitions.png" alt="Transitions panel"><br><b>Transitions</b>: 87 of them in 8 groups, with live preview tiles</td>
+    <td width="50%"><img src="docs/shots/library.png" alt="Library panel"><br><b>Library</b>: animated titles, lower thirds, calls to action and your own saved assets</td>
+  </tr>
+  <tr>
+    <td><img src="docs/shots/annotate.png" alt="Annotations panel"><br><b>Annotations</b>: callouts, titles, typewriter text, captions and callout shapes</td>
+    <td><img src="docs/shots/behaviors.png" alt="Behaviors panel"><br><b>Behaviors</b>: In / During / Out motion presets, also letter by letter</td>
+  </tr>
+  <tr>
+    <td><img src="docs/shots/audio.png" alt="Audio panel"><br><b>Audio</b>: speed, auto-duck, silence removal, separate audio</td>
+    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: screen or area, mic, system audio, webcam, countdown</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/shots/export.png" alt="Export dialog" width="45%"><br><b>Export</b>: video or audio only, size, quality, loudness normalisation, selected range</td>
+  </tr>
+</table>
 
 ## Features
 
-A full recording + video + audio suite. Feature ideas are inspired by Camtasia, CapCut,
-Premiere and DaVinci Resolve; every line of code is original (clean room), and only open
-formats are used (.cube LUTs, SRT, ffmpeg filters).
+Feature ideas come from Camtasia, CapCut, Premiere and DaVinci Resolve. Every line of code
+is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpeg filters).
 
 **Recording**
-- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire) and **X11** (ffmpeg x11grab, full screen or custom area)
-- Microphone, system audio and webcam, each on its own track; countdown, auto-minimise
-- Global start/stop: `camtux --toggle-record` (bind it to a key); a failing mic/camera is skipped, not fatal
-- X11 cursor log for cursor highlight effects
+- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire) and **X11** (ffmpeg x11grab, full screen or a custom area)
+- Microphone, **system audio** and webcam, each on its own track; countdown and auto-minimise
+- Global start/stop with `camtux --toggle-record` (bind it to a key); a failing mic or camera is skipped, not fatal
+- On X11 a cursor log is recorded too, for cursor effects, an editable cursor and click sounds
+- Recordings are kept as separate files in your Videos folder; quitting or switching projects always waits until the take is in the project
 
 **Timeline editing**
-- Multi-track timeline: move between tracks, trim, split (`S`), duplicate, copy/paste, ripple delete, snapping toggle
-- Range selection → ripple cut (`Ctrl+X`), delete, play selection (`Shift+Space`), silence
+- Multi-track timeline: move clips between tracks, trim, split (`S`), duplicate, ripple delete, snapping toggle
+- Drag files from your file manager straight into the media bin or the timeline (Wayland and X11)
+- Copy and paste clips, also between projects (the media comes along)
+- Range selection → ripple cut (`Ctrl+X`), delete, play the selection (`Shift+Space`), silence it
 - Markers (`M`, `[` `]`), with "Copy YouTube chapters"
-- Clip speed 10–1600 % (picture and pitch-preserved sound), freeze frame (`F`)
-- J/K/L shuttle, frame stepping, undo/redo, autosave + crash recovery, recent projects
+- Clip speed 10–1600 % (picture, and sound with its pitch kept), freeze frame (`F`)
+- J/K/L shuttle, frame stepping, undo/redo, autosave with crash recovery, recent projects
+- Splits, cuts and trims keep every animation on its original curve
 
 **Video**
-- Canvas: drag to move, drag a corner to scale; rotation, opacity
-- Animation between a start and end position (Ken Burns presets: slow zoom in/out, pan)
+- Canvas: drag to move, drag a corner to scale; rotation and opacity
+- Start-to-end animation (Ken Burns presets: slow zoom in/out, pan) and **animation arrows** with easing, draggable right on the clip
+- **Behaviors**: In / During / Out motion presets, for whole clips or letter by letter for text
 - Colour: brightness, contrast, saturation, temperature, vignette, filter presets (Vivid, Warm, Cool, Vintage, Noir, Faded)
 - Colour wheels (lift / gamma / gain per channel) and **.cube LUT** support with strength
 - Crop, rounded corners, border, drop shadow ("picture-in-picture look")
 - Green-screen / colour removal, blurred background fill for vertical video
 - Annotations: text, titles, typewriter text, lower thirds, captions, arrows, lines, rectangles, ellipses, highlight, spotlight, blur
-- Library of animated titles, lower thirds, calls to action and more, plus your own saved assets
-- Behaviors (In / During / Out motion presets) and animation arrows with easing
-- Cursor effects: highlight, spotlight, magnifier, click rings/ripples, editable cursor (X11)
-- Voice narration recorded over the timeline
-- Callout shapes (speech bubble, thought cloud, burst, banner, ribbon…) and the full emoji set
-- 89 transitions in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live preview tiles
+- **Callouts**: speech bubble, thought cloud, burst, banner, ribbon, sticky note and more, with a draggable tail
+- **Emoji**: the full [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) set, searchable
+- **Library** of animated titles, lower thirds, chapters, calls to action, intros and outros, plus your own saved assets
+- **Cursor effects** (X11 recordings): highlight, spotlight, magnifier, click rings and ripples, an editable cursor, and **click sounds**
+- **Transitions**: 87 in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live previews
 - Zoom-n-pan keyframes with a draggable frame on the canvas
+- Voice narration recorded over the timeline
 - Video scopes: luma waveform + RGB histogram
 
 **Audio**
-- Import MP3, WAV, FLAC, OGG, M4A, Opus, AAC…; waveforms on every clip
+- Import MP3, WAV, FLAC, OGG, M4A, Opus, AAC and more; waveforms on every clip
 - Volume points (envelope) drawn on the waveform, quick "duck here"
 - Fades, volume up to 400 %, noise removal, volume levelling, compressor, bass/treble, mono
 - **Remove silences** automatically (threshold + minimum length), keeping all tracks in sync
@@ -54,13 +104,13 @@ formats are used (.cube LUTs, SRT, ffmpeg filters).
 
 **Captions**
 - Caption clips on a Captions track, SRT import/export (burned into video exports too)
-- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper)
+- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper); nothing leaves your computer
 
 **Export**
-- Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF — at 100/75/50/25 % size
+- Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF, at 100/75/50/25 % size
 - Audio: MP3, M4A, OGG, FLAC, WAV
-- Whole timeline or selected range; optional loudness normalisation (−14 / −16 / −23 LUFS)
-- Current frame as PNG; preview and export share one compositor (what you see is what you get)
+- Whole timeline or the selected range; optional loudness normalisation (−14 / −16 / −23 LUFS)
+- Current frame as PNG; preview and export share one compositor, so what you see is what you get
 
 ## Install (CachyOS / Arch)
 
@@ -73,8 +123,9 @@ paru -S whisper.cpp        # or: pipx install openai-whisper
 ./install.sh
 ```
 
-`install.sh` builds a release binary and installs it to `~/.local/bin/camtux` with a
-desktop entry and icon. Or just run it in place:
+`install.sh` builds a release binary and installs it to `~/.local/bin/camtux`, with a
+desktop entry, the app icon, and the emoji set (downloaded and checksummed). Or just run
+it in place:
 
 ```bash
 cargo run --release
@@ -119,36 +170,40 @@ double-click a point to remove it.
 | --- | --- |
 | `model.rs` | Project, tracks, clips, annotations, zoom keys; split / ripple-cut; undo history |
 | `render.rs` | Compositor (tiny-skia): video frames, text (ab_glyph + fontconfig), shapes, blur, zoom |
-| `motion.rs` | Behaviors and animation arrows |
+| `motion.rs` | Behaviors, animation arrows and easing curves |
 | `library.rs` | Built-in and saved library assets |
 | `studio.rs` | Library, Behaviors, Animations, Cursor and Narration panels |
 | `transitions.rs` | Transition engine: motion, reveal masks, layer effects, colour dips, preview tiles |
 | `preview.rs` | Background thread rendering preview frames for scrubbing and playback |
-| `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), all exports, silence detection, audio preview |
+| `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), click sounds, all exports, silence detection, audio preview |
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
+| `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
 | `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
 
-Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` as separate files
+Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos folder) as separate files
 (`screen.mp4`, `microphone.wav`, `system-audio.wav`, `webcam.mp4`).
 
 ## Known limitations
 
 - On Wayland the cursor is baked into the video (portals don't give apps cursor
-  positions), so cursor highlight only works on recordings made under X11.
+  positions), so cursor effects, the editable cursor and click sounds only work on
+  recordings made under X11.
 - Auto captions need Whisper installed (see Install); everything runs locally.
 - Preview is rendered at reduced size for speed; export is always full resolution.
 
 ## Tests
 
 ```bash
-cargo test                                         # model tests
-CAMTUX_TESTMEDIA=/dir/containing/clip.mp4+song.mp3+logo.png cargo test --release export_everything
-CAMTUX_REC_TEST=1 cargo test --release record_x11  # needs an X11 session
-# export tests also need gap.mp3: a 6 s tone with silence from 2-4 s
+cargo test --release                               # the whole suite (needs ffmpeg)
+cargo clippy --release --all-targets -- -D warnings
+CAMTUX_REC_TEST=1 cargo test --release record_x11  # also records the screen: needs an X11 session
+CAMTUX_TESTMEDIA=/dir/with/clip.mp4+song.mp3+logo.png+gap.mp3 cargo test --release export_everything
 ```
+
+GitHub Actions runs clippy and the full suite on every push.
 
 ## License
 
@@ -156,4 +211,5 @@ MIT — see [LICENSE](LICENSE). Free to use, modify and redistribute.
 
 ## Credits
 
-Emoji: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft, MIT licence. Downloaded on install; not included in this repository.
+- Emoji: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft, MIT licence. Downloaded on install; not included in this repository.
+- App icon: made for CamTux.
