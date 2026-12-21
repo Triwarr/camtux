@@ -15,7 +15,14 @@ install -Dm755 target/release/camtux "$HOME/.local/bin/camtux"
 install -Dm644 assets/camtux.desktop "$HOME/.local/share/applications/camtux.desktop"
 # use the full path so the menu entry works even if ~/.local/bin isn't on PATH
 sed -i "s|^Exec=camtux|Exec=$HOME/.local/bin/camtux|" "$HOME/.local/share/applications/camtux.desktop"
-install -Dm644 assets/camtux.svg "$HOME/.local/share/icons/hicolor/scalable/apps/camtux.svg"
+# app icon in every size the menus and docks ask for (the old drawn
+# scalable icon from before 0.8.2 is removed so it doesn't win)
+for size in 64 128 256 512 1024; do
+  install -Dm644 "assets/icons/camtux-$size.png" "$HOME/.local/share/icons/hicolor/${size}x${size}/apps/camtux.png"
+done
+rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/camtux.svg"
+# (a newer folder time tells icon caches to look again)
+touch "$HOME/.local/share/icons/hicolor"
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 # emoji: Microsoft's open-source Fluent Emoji (MIT), pinned and checksummed
 EMOJI_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/camtux/emoji/fluent-modern"

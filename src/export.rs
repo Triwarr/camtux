@@ -1491,6 +1491,8 @@ mod tests {
         c.audio_fx = AudioFx { compressor: true, mono: true, bass: 6.0, treble: -3.0, noise_reduction: true, leveling: false };
         p.place_clip(c, 0);
         let out = std::env::temp_dir().join("camtux-test/env.wav");
+        // (its own folder: don't rely on another test having made it)
+        let _ = std::fs::create_dir_all(out.parent().unwrap());
         let job = ExportJob::new(out.clone());
         run_export(&p, &out, ExportKind::Wav, None, 1.0, None, &job).unwrap();
         let m = crate::media::probe(&out, 9).unwrap();
@@ -1562,6 +1564,8 @@ mod tests {
         c.envelope = (0..1200).map(|i| (i as f64 * 0.0066, if i % 2 == 0 { 1.0 } else { 0.3 })).collect();
         p.place_clip(c, 0);
         let out = std::env::temp_dir().join("camtux-test/long_env.mp3");
+        // (its own folder: don't rely on another test having made it)
+        let _ = std::fs::create_dir_all(out.parent().unwrap());
         let job = ExportJob::new(out.clone());
         export_to(&p, &out, ExportKind::Mp3 { kbps: 128 }, None, 1.0, None, &job).unwrap();
         assert!(out.exists());
