@@ -436,9 +436,21 @@ fn wav_header(rate: u32, channels: u16, data_bytes: u32) -> Vec<u8> {
 /// per-user folder that the running CamTux watches. Whether one is running
 /// is told by the lock it holds on `listener.lock`.
 fn ipc_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(d) = IPC_OVERRIDE.with(|o| o.borrow().clone()) {
+        std::fs::create_dir_all(&d).ok()?;
+        return Some(d);
+    }
     let d = dirs::data_local_dir()?.join("CamTux").join("ipc");
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: a private message folder for this thread (an App built by
+    /// another test holds the real one).
+    static IPC_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Send a command to a running CamTux.
@@ -518,6 +530,10 @@ mod tests {
     /// The toggle shortcut reaches a running CamTux, and says when none runs.
     #[test]
     fn toggle_messages_arrive() {
+        let dir = std::env::temp_dir().join(format!("camtux-ipc-{}", std::process::id()));
+        super::IPC_OVERRIDE.with(|o| *o.borrow_mut() = Some(dir));
+        // nobody listening yet
+        assert!(!super::ipc_send("toggle"));
         let rx = super::ipc_listen(|| {});
         assert!(super::ipc_send("toggle"));
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap(), "toggle");
