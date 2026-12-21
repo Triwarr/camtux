@@ -350,7 +350,7 @@ where
     use cpal::Sample;
     use cpal::traits::DeviceTrait;
     let stream = dev.build_input_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |data: &[T], _| {
             let _ = tx.send(data.iter().map(|&s| s.to_sample::<i16>()).collect());
         },
