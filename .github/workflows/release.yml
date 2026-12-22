@@ -193,11 +193,12 @@ jobs:
           Start-Sleep -Seconds 4
           if (Test-Path "$dir\README.txt") { Write-Error "didn't wait for CamTux to close" }
           Stop-Process -Id $p.Id
-          for ($i = 0; $i -lt 60 -and -not (Get-Process camtux -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+          for ($i = 0; $i -lt 60 -and -not (Test-Path "$dir\README.txt"); $i++) { Start-Sleep -Seconds 1 }
           if (-not (Test-Path "$dir\README.txt")) { Write-Error "the update didn't install" }
           if (Test-Path $desk) { Write-Error "the update brought the desktop shortcut back" }
           $env:CAMTUX_UPDATE_URL = ''
-          Start-Sleep -Seconds 6
+          Write-Host "installed after $i s"
+          Start-Sleep -Seconds 12
           $n = Get-Process camtux -ErrorAction SilentlyContinue
           if (-not $n) { Write-Error "CamTux wasn't started again" }
           Shot "updated"

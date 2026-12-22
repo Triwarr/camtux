@@ -48,6 +48,11 @@ On Linux CamTux uses your system's ffmpeg (`sudo pacman -S ffmpeg`; Wayland reco
 needs `gstreamer gst-plugins-base gst-plugin-pipewire`). The Windows packages include
 FFmpeg. To build from source instead, see [Install](#install-cachyos--arch).
 
+**Updates:** CamTux looks for a newer release when it starts and offers to install it (Update,
+Later or Skip this version). **Help > Download the latest version** does it on demand, and the
+startup check can be switched off there. The check asks GitHub for the latest version number;
+nothing about you or your projects is sent. In a terminal: `camtux --update`.
+
 ## Screenshots
 
 <table>
@@ -201,6 +206,7 @@ double-click a point to remove it.
 | `studio.rs` | Library, Behaviors, Animations, Cursor and Narration panels |
 | `transitions.rs` | Transition engine: motion, reveal masks, layer effects, colour dips, preview tiles |
 | `preview.rs` | Background threads rendering preview frames: quick ones for scrubbing and playback, exact ones when the playhead rests |
+| `update.rs` | Updates from GitHub releases: check, download, checksum, install, restart |
 | `proxy.rs` | Preview copies of videos: built in the background, cached, cleaned up |
 | `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), click sounds, all exports, silence detection, audio preview |
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
