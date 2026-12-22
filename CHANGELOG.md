@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.1 — 2026-12-22
+
+**CamTux keeps itself up to date.**
+- At startup CamTux looks on GitHub for a newer release and, if there is one, shows what's
+  new and offers to update. You choose: Update, Later or Skip this version
+- Help > Download the latest version does the same whenever you want, and
+  Help > Look for updates at startup switches the startup check off
+- Updating downloads the package that matches how CamTux was installed (Windows installer or
+  portable folder, Linux AppImage or user install), checks it against the release's
+  checksums, puts it in place and restarts after asking about unsaved work
+- `camtux --update` does it from a terminal
+
 ## 0.10.0 — 2026-12-22
 
 **A much quicker editor** ([#3](https://github.com/Triwarr/camtux/issues/3)) and no more

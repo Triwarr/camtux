@@ -204,6 +204,7 @@ pub struct App {
     /// so on Windows).
     dev_rx: Option<Receiver<Devices>>,
     pub devices_asked: bool,
+    pub updater: crate::update::Updater,
     want_devices: bool,
     /// Result of looking for ffmpeg and ffprobe at startup.
     tools_rx: Option<Receiver<bool>>,
@@ -365,6 +366,7 @@ impl App {
             webcams: vec![],
             dev_rx: None,
             devices_asked: false,
+            updater: crate::update::Updater::new(&cc.egui_ctx, !cfg!(test)),
             want_devices: false,
             tools_rx: None,
             restore_window: false,
@@ -549,6 +551,11 @@ impl App {
     /// switching projects now would lose it.
     pub fn recording_busy(&self) -> bool {
         !matches!(self.rec_state, RecState::Idle) || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop || !self.rec_imports.is_empty()
+    }
+
+    /// A question or message is open.
+    pub fn asking(&self) -> bool {
+        self.pending.is_some() || self.recover.is_some() || self.error.is_some()
     }
 
     fn request(&mut self, what: Pending, ctx: &egui::Context) {
@@ -1619,6 +1626,7 @@ impl App {
             ui.menu_button("Help", |ui| {
                 ui.label("CamTux — screen recorder & video editor");
                 ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).weak());
+                self.update_menu(ui);
                 ui.separator();
                 ui.label("Space play/pause · Shift+Space play selection\nJ/K/L back 5 s, stop, play · ←/→ frame step\nS split · Del delete · Shift+Del ripple delete\nCtrl+C/V copy/paste · Ctrl+D duplicate\nShift-drag the ruler or drag an empty lane to select\nCtrl+X ripple-cut the selection\nM marker · [ ] previous/next marker · F freeze frame\nCtrl+wheel zoom the timeline");
             });
@@ -1789,6 +1797,7 @@ impl App {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.scopes_window(ctx);
+        self.update_window(ctx);
         if let Some(file) = self.recover.clone() {
             egui::Window::new("Recover project?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label("CamTux didn't close normally last time. Recover the unsaved work?");
@@ -1822,6 +1831,8 @@ impl App {
                         self.pending = None;
                         if self.save(false) {
                             self.do_pending(p.clone(), ctx);
+                        } else {
+                            self.updater.restart = false; // not closing after all
                         }
                     }
                     if ui.button("Don't save").clicked() {
@@ -1830,6 +1841,7 @@ impl App {
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending = None;
+                        self.updater.restart = false;
                     }
                 });
             });
@@ -2254,6 +2266,11 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         crate::proxy::shutdown();
+        self.updater.stop();
+        if let Some(r) = self.updater.handover() {
+            self.preview.stop();
+            crate::update::hand_over(r, self.path.as_deref());
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

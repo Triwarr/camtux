@@ -1,6 +1,6 @@
 [package]
 name = "camtux"
-version = "0.10.0"
+version = "0.10.1"
 license = "GPL-3.0-or-later"
 description = "Screen recorder and video/audio editor for Linux and Windows"
 edition = "2024"

@@ -5,6 +5,9 @@
 
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
+!include "Sections.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -42,6 +45,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Triwarr. GNU GPL v3 or later"
 
+Var Updating
+
 Section "CamTux (required)" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
@@ -77,6 +82,49 @@ SectionEnd
 Section "Desktop shortcut" SecDesktop
   CreateShortcut "$DESKTOP\CamTux.lnk" "$INSTDIR\camtux.exe"
 SectionEnd
+
+; Runs after the others: an update starts CamTux again.
+Section "-Restart"
+  ${If} $Updating == 1
+    Exec '"$INSTDIR\camtux.exe"'
+  ${EndIf}
+SectionEnd
+
+; CamTux updates itself with "/S /UPDATE" and then closes: wait for that, and
+; leave the user's choices (desktop shortcut, file type) as they are.
+Function .onInit
+  StrCpy $Updating 0
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+    ${IfNot} ${FileExists} "$DESKTOP\CamTux.lnk"
+      !insertmacro UnselectSection ${SecDesktop}
+    ${EndIf}
+    ReadRegStr $R2 HKCU "Software\Classes\.camtux" ""
+    ${If} $R2 != "CamTux.Project"
+      !insertmacro UnselectSection ${SecAssoc}
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\camtux.exe"
+      StrCpy $R3 0
+      ${Do}
+        ClearErrors
+        FileOpen $R4 "$INSTDIR\camtux.exe" a
+        ${IfNot} ${Errors}
+          FileClose $R4
+          ${ExitDo}
+        ${EndIf}
+        IntOp $R3 $R3 + 1
+        ${If} $R3 > 120
+          ; another CamTux is still open: change nothing
+          Abort
+        ${EndIf}
+        Sleep 250
+      ${Loop}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\camtux.exe"

@@ -23,6 +23,7 @@ mod studio;
 mod theme;
 mod timeline;
 mod transitions;
+mod update;
 #[cfg(target_os = "linux")]
 mod wayland_dnd;
 
@@ -35,6 +36,7 @@ Usage:
   camtux --toggle-record   start/stop recording in the running CamTux
   camtux --start-record    start recording in the running CamTux
   camtux --stop-record     stop recording in the running CamTux
+  camtux --update          download and install the latest release
 
 Bind --toggle-record to a keyboard shortcut in your desktop settings to
 start and stop recordings without switching windows.";
@@ -65,6 +67,12 @@ fn add_user_bin_to_path() {
 
 fn main() -> eframe::Result {
     add_user_bin_to_path();
+    if std::env::var_os("CAMTUX_RESTARTED").is_some() {
+        // started by the CamTux that has just updated itself: let it finish
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        // SAFETY: still before any thread exists.
+        unsafe { std::env::remove_var("CAMTUX_RESTARTED") };
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Windows: CamTux records sound with a helper copy of itself
     #[cfg(windows)]
@@ -82,6 +90,7 @@ fn main() -> eframe::Result {
                 println!("CamTux {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
+            "--update" => std::process::exit(update::update_main()),
             "--toggle-record" => Some("toggle"),
             "--start-record" => Some("start"),
             "--stop-record" => Some("stop"),

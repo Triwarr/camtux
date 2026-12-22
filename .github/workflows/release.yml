@@ -5,6 +5,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [windows-port]
   workflow_dispatch:
 
 permissions:
@@ -69,6 +70,21 @@ jobs:
           test -f $HOME/.local/share/icons/hicolor/256x256/apps/camtux.png
           # the app starts and keeps running
           xvfb-run -a -s "-screen 0 1440x900x24" bash -c "$HOME/.local/bin/camtux & p=\$!; sleep 8; kill -0 \$p && kill \$p"
+          # it updates itself, and only with the right checksum
+          python3 packaging/test-feed.py dist 8765 & F1=$!
+          python3 packaging/test-feed.py dist 8766 bad & F2=$!
+          sleep 2
+          export CAMTUX_REC_TEST=1
+          C=$HOME/.local/bin/camtux
+          echo marker >> $C
+          if CAMTUX_UPDATE_URL=http://127.0.0.1:8766/latest $C --update; then echo "accepted a wrong checksum"; exit 1; fi
+          tail -c 7 $C | grep -q marker
+          CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest $C --update
+          cmp $C $HOME/camtux-$V-linux-x86_64/camtux
+          cp $A $HOME/My.AppImage; echo marker >> $HOME/My.AppImage
+          CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest APPIMAGE_EXTRACT_AND_RUN=1 $HOME/My.AppImage --update
+          cmp $A $HOME/My.AppImage
+          kill $F1 $F2
           $HOME/camtux-$V-linux-x86_64/install.sh --uninstall
           test ! -e $HOME/.local/bin/camtux
       - uses: actions/upload-artifact@v4
@@ -150,6 +166,43 @@ jobs:
           if ($p.HasExited) { Write-Error "installed CamTux exited ($($p.ExitCode))" }
           Stop-Process -Id $p.Id
           Start-Sleep -Seconds 2
+          # it updates itself: the installer waits for CamTux to close, puts
+          # the files in place, keeps the user's choices and starts it again
+          $feed = Start-Process python -ArgumentList 'packaging/test-feed.py', 'dist', '8765' -PassThru -NoNewWindow
+          $badfeed = Start-Process python -ArgumentList 'packaging/test-feed.py', 'dist', '8766', 'bad' -PassThru -NoNewWindow
+          Start-Sleep -Seconds 5
+          $env:CAMTUX_REC_TEST = '1'
+          function Update($exe, $port) {
+            $env:CAMTUX_UPDATE_URL = "http://127.0.0.1:$port/latest"
+            $u = Start-Process $exe -ArgumentList '--update' -PassThru -Wait:$false -RedirectStandardOutput "$env:TEMP\upd.txt" -RedirectStandardError "$env:TEMP\upderr.txt"
+            $null = $u.Handle
+            if (-not $u.WaitForExit(180000)) { Write-Error "update hangs" }
+            Write-Host "update: exit $($u.ExitCode) $(Get-Content "$env:TEMP\upd.txt") $(Get-Content "$env:TEMP\upderr.txt")"
+            return $u.ExitCode
+          }
+          $dir = Split-Path $exe
+          Remove-Item "$dir\README.txt"
+          $desk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'CamTux.lnk'
+          if (Test-Path $desk) { Remove-Item $desk }
+          if ((Update $exe 8766) -eq 0) { Write-Error "accepted a wrong checksum" }
+          if (Test-Path "$dir\README.txt") { Write-Error "installed a bad download" }
+          # a CamTux that takes a moment to close
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 5
+          if ((Update $exe 8765) -ne 0) { Write-Error "update failed" }
+          Start-Sleep -Seconds 4
+          if (Test-Path "$dir\README.txt") { Write-Error "didn't wait for CamTux to close" }
+          Stop-Process -Id $p.Id
+          for ($i = 0; $i -lt 60 -and -not (Get-Process camtux -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path "$dir\README.txt")) { Write-Error "the update didn't install" }
+          if (Test-Path $desk) { Write-Error "the update brought the desktop shortcut back" }
+          $env:CAMTUX_UPDATE_URL = ''
+          Start-Sleep -Seconds 6
+          $n = Get-Process camtux -ErrorAction SilentlyContinue
+          if (-not $n) { Write-Error "CamTux wasn't started again" }
+          Shot "updated"
+          $n | Stop-Process
+          Start-Sleep -Seconds 2
           Start-Process "$env:LOCALAPPDATA\Programs\CamTux\uninstall.exe" -ArgumentList '/S' -Wait
           Start-Sleep -Seconds 3
           if (Test-Path $exe) { Write-Error "uninstall left camtux.exe" }
@@ -159,7 +212,21 @@ jobs:
           Start-Sleep -Seconds 12
           Shot "portable"
           if ($p.HasExited) { Write-Error "portable CamTux exited ($($p.ExitCode))" }
+          # it updates itself while it runs
+          Remove-Item porttest/CamTux/README.txt
+          if ((Update "$PWD/porttest/CamTux/camtux.exe" 8765) -ne 0) { Write-Error "portable update failed" }
+          if (-not (Test-Path porttest/CamTux/README.txt)) { Write-Error "portable update did nothing" }
+          if (-not (Get-ChildItem porttest/CamTux -Filter *.camtux-old)) { Write-Error "the running program wasn't replaced" }
           Stop-Process -Id $p.Id
+          Start-Sleep -Seconds 2
+          $env:CAMTUX_UPDATE_URL = ''
+          $p = Start-Process porttest/CamTux/camtux.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { Write-Error "the updated portable CamTux doesn't run" }
+          Get-ChildItem porttest/CamTux -Force | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+          if (Get-ChildItem porttest/CamTux -Force -Filter *camtux-*) { Write-Error "the update left files behind" }
+          Stop-Process -Id $p.Id
+          Stop-Process -Id $feed.Id, $badfeed.Id
       - uses: actions/upload-artifact@v4
         if: always()
         with:
