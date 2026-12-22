@@ -122,3 +122,87 @@ fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn
         }
     }
 }
+
+/// Editor speed, measured through the real preview worker (issue #3):
+/// `CAMTUX_PERF_CLIP=/path/1080p60.mp4 cargo test --release preview_speed -- --nocapture`
+#[cfg(test)]
+mod perf {
+    use super::*;
+    use crate::model::*;
+
+    fn wait_new(w: &PreviewWorker, last: u64, limit: f64) -> Option<(u64, f64)> {
+        let t0 = Instant::now();
+        while t0.elapsed().as_secs_f64() < limit {
+            if let Some(f) = w.latest.lock().unwrap().as_ref()
+                && f.serial > last
+            {
+                return Some((f.serial, f.t));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    fn play_fps(w: &PreviewWorker, p: &Arc<Project>, from: f64, secs: f64) -> (f64, f64, f64) {
+        let mut last = w.latest.lock().unwrap().as_ref().map(|f| f.serial).unwrap_or(0);
+        let clock = Instant::now();
+        w.play(p.clone(), from, clock, 1280);
+        let (mut first, mut n, mut worst, mut prev) = (0.0, 0, 0.0f64, 0.0);
+        while clock.elapsed().as_secs_f64() < secs {
+            if let Some((s, _)) = wait_new(w, last, 3.0) {
+                last = s;
+                let now = clock.elapsed().as_secs_f64();
+                if n == 0 {
+                    first = now;
+                } else {
+                    worst = worst.max(now - prev);
+                }
+                prev = now;
+                n += 1;
+            }
+        }
+        w.stop();
+        std::thread::sleep(Duration::from_millis(100));
+        (first, n as f64 / secs, worst)
+    }
+
+    #[test]
+    fn preview_speed() {
+        let Some(clip) = std::env::var_os("CAMTUX_PERF_CLIP") else { return };
+        let mut p = Project::default();
+        p.fps = 60;
+        let id = p.new_id();
+        let m = crate::media::probe(std::path::Path::new(&clip), id).unwrap();
+        let dur = m.duration;
+        (p.width, p.height) = (m.width, m.height);
+        p.media.push(m);
+        let c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, dur);
+        p.tracks[0].clips.push(c);
+        let plain = Arc::new(p.clone());
+        let zid = p.new_id();
+        p.zooms.push(ZoomKey { id: zid, time: 3.0, ramp: 3.0, scale: 2.0, cx: 600.0, cy: 400.0, auto: false });
+        let zoomed = Arc::new(p);
+        let run = |name: &str| {
+            let w = PreviewWorker::new(|| {});
+            let mut times = vec![];
+            let mut last = 0;
+            for t in [4.0, 8.2, 2.1, 20.3, 12.3, 7.9, 16.5] {
+                let a = Instant::now();
+                w.still(plain.clone(), t, 1280);
+                if let Some((s, _)) = wait_new(&w, last, 20.0) {
+                    last = s;
+                    times.push(a.elapsed().as_secs_f64() * 1000.0);
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                last = last.max(w.latest.lock().unwrap().as_ref().map(|f| f.serial).unwrap_or(0));
+            }
+            times.sort_by(f64::total_cmp);
+            eprintln!("PERF {name}: jump median {:.0} ms, worst {:.0} ms", times[times.len() / 2], times[times.len() - 1]);
+            let (f, fps, worst) = play_fps(&w, &plain, 3.9, 5.0);
+            eprintln!("PERF {name}: play: first picture {:.0} ms, {fps:.0} pictures/s, longest gap {:.0} ms", f * 1000.0, worst * 1000.0);
+            let (f, fps, worst) = play_fps(&w, &zoomed, 3.0, 3.0);
+            eprintln!("PERF {name}: play through a zoom: first {:.0} ms, {fps:.0} pictures/s, longest gap {:.0} ms", f * 1000.0, worst * 1000.0);
+        };
+        run("originals");
+    }
+}

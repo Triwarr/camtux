@@ -613,7 +613,9 @@ mod tests {
         let s = super::RecordSettings { mic: None, system_audio: false, countdown: 0, out_root: std::env::temp_dir().join("camtux-rec"), ..Default::default() };
         let r = super::start(&s).expect("start");
         std::thread::sleep(std::time::Duration::from_secs(3));
+        let t0 = std::time::Instant::now();
         let f = r.stop();
+        eprintln!("PERF stop took {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
         let screen = f.screen.expect("screen file");
         let m = crate::media::probe(&screen, 1).unwrap();
         eprintln!("screen: {} s {}x{}", m.duration, m.width, m.height);
