@@ -714,9 +714,12 @@ impl App {
                         act = Do::Close;
                     }
                 }
-                State::Ready(_) => {
+                State::Ready(r) => {
                     ui.label(RichText::new(format!("CamTux {version} is ready")).size(16.0).strong());
                     ui.label("Restart CamTux to use it. You're asked to save your project first if it has changes.");
+                    if matches!(r, Ready::Setup(_)) {
+                        ui.label(RichText::new("CamTux closes, installs the update and opens again by itself. That takes about half a minute.").weak());
+                    }
                     ui.horizontal(|ui| {
                         if ui.add(crate::theme::primary("⟳  Restart now")).clicked() {
                             act = Do::Restart;
