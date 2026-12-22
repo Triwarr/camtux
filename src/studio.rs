@@ -682,8 +682,8 @@ impl App {
     pub fn narration_tab(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Record your voice while the timeline plays. The recording lands on its own track, lined up with the video.").weak().small());
         ui.add_space(6.0);
-        if self.mics.is_empty() {
-            self.mics = crate::record::list_mics();
+        if self.mics.is_empty() && !self.devices_asked {
+            self.refresh_devices(ui.ctx());
         }
         let recording = self.narration.is_some();
         ui.add_enabled_ui(!recording, |ui| {

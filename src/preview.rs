@@ -1,9 +1,15 @@
-//! Background thread that renders preview frames so the UI never blocks on
+//! Background threads that render preview frames so the UI never blocks on
 //! video decoding.
+//!
+//! One thread answers at once, from preview copies of the videos where they
+//! exist (see [`crate::proxy`]). When the playhead then rests somewhere, a
+//! second one draws the same moment from the originals at full quality and
+//! replaces the picture; it never holds up the first.
 
 use crate::model::Project;
 use crate::render::Renderer;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,17 +28,50 @@ enum Req {
     Stop,
 }
 
+/// The playhead has to rest this long before the picture is drawn again from
+/// the originals.
+const REST: Duration = Duration::from_millis(180);
+/// Playback is drawn at most this wide (the graphics card scales it up).
+const PLAY_W: u32 = 1280;
+const PLAY_MIN_W: u32 = 480;
+
 pub struct PreviewWorker {
     tx: Sender<Req>,
     pub latest: Arc<Mutex<Option<Frame>>>,
 }
 
+/// Where both threads put their pictures.
+#[derive(Clone)]
+struct Out {
+    latest: Arc<Mutex<Option<Frame>>>,
+    serial: Arc<AtomicU64>,
+    /// Counts requests: a picture for an older one isn't shown any more.
+    current: Arc<AtomicU64>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Out {
+    fn publish(&self, pm: tiny_skia::Pixmap, t: f64, req: u64) {
+        if let Ok(mut l) = self.latest.lock() {
+            if self.current.load(Ordering::SeqCst) != req {
+                return;
+            }
+            let serial = self.serial.fetch_add(1, Ordering::SeqCst) + 1;
+            *l = Some(Frame { t, w: pm.width(), h: pm.height(), rgba: pm.take(), serial });
+        }
+        (self.repaint)();
+    }
+}
+
 impl PreviewWorker {
-    pub fn new(repaint: impl Fn() + Send + 'static) -> Self {
+    pub fn new(repaint: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, rx) = channel();
         let latest = Arc::new(Mutex::new(None));
-        let l = latest.clone();
-        std::thread::spawn(move || worker(rx, l, repaint));
+        let out = Out { latest: latest.clone(), serial: Default::default(), current: Default::default(), repaint: Arc::new(repaint) };
+        let (rtx, rrx) = channel();
+        let o2 = out.clone();
+        std::thread::spawn(move || refiner(rrx, o2));
+        std::thread::spawn(move || worker(rx, rtx, out));
         Self { tx, latest }
     }
     pub fn still(&self, project: Arc<Project>, t: f64, width: u32) {
@@ -52,29 +91,106 @@ fn safe_render(r: &mut Renderer, p: &Project, t: f64, w: u32) -> Option<tiny_ski
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.render(p, t, w))) {
         Ok(pm) => Some(pm),
         Err(_) => {
-            *r = Renderer::new(false);
+            *r = if r.preview { Renderer::for_preview(r.playing) } else { Renderer::new(false) };
             None
         }
     }
 }
 
-fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn()) {
-    let mut still_r = Renderer::new(false);
-    let mut play_r = Renderer::new(false);
-    let mut playing: Option<(Arc<Project>, f64, Instant, u32)> = None;
-    let mut serial = 0u64;
-    let publish = |pm: tiny_skia::Pixmap, t: f64, serial: u64| {
-        if let Ok(mut l) = latest.lock() {
-            *l = Some(Frame { t, w: pm.width(), h: pm.height(), rgba: pm.take(), serial });
+/// A moment to draw again from the originals.
+struct Refine {
+    project: Arc<Project>,
+    t: f64,
+    width: u32,
+    req: u64,
+}
+
+fn refiner(rx: Receiver<Refine>, out: Out) {
+    let mut r = Renderer::new(false);
+    loop {
+        // the newest request only; after a while without any, let go of the
+        // decoders
+        let mut job = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(j) => j,
+            Err(RecvTimeoutError::Timeout) => {
+                r = Renderer::new(false);
+                match rx.recv() {
+                    Ok(j) => j,
+                    Err(_) => return,
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        while let Ok(j) = rx.try_recv() {
+            job = j;
         }
-    };
+        if out.current.load(Ordering::SeqCst) != job.req {
+            continue;
+        }
+        if let Some(pm) = safe_render(&mut r, &job.project, job.t, job.width) {
+            out.publish(pm, job.t, job.req);
+        }
+    }
+}
+
+/// Picks the size playback is drawn at: smaller when frames take longer than
+/// there is time for.
+struct Pace {
+    width: u32,
+    /// Smoothed time per frame, and how many it is based on.
+    avg: f64,
+    n: u32,
+}
+
+impl Pace {
+    fn new(width: u32) -> Self {
+        Self { width, avg: 0.0, n: 0 }
+    }
+    /// A frame took `secs`; returns whether the size changed.
+    fn took(&mut self, secs: f64, budget: f64) -> bool {
+        self.n += 1;
+        if self.n <= 3 {
+            return false; // decoders starting up
+        }
+        self.avg = if self.n == 4 { secs } else { self.avg * 0.85 + secs * 0.15 };
+        if self.n > 15 && self.avg > budget * 0.95 && self.width > PLAY_MIN_W {
+            self.width = (self.width * 3 / 4).max(PLAY_MIN_W) & !1;
+            self.n = 3;
+            return true;
+        }
+        false
+    }
+}
+
+fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out) {
+    let mut still_r = Renderer::for_preview(false);
+    let mut play_r = Renderer::for_preview(true);
+    let mut playing: Option<(Arc<Project>, f64, Instant)> = None;
+    // (kept between playbacks: the machine doesn't get faster by pausing)
+    let mut pace = Pace::new(PLAY_W);
+    let mut limit = PLAY_W;
+    // what is on screen from preview copies, waiting to be drawn properly
+    let mut rest: Option<Refine> = None;
+    let mut req_no = 0u64;
     loop {
         // gather the most recent request
         let mut req = None;
         if playing.is_none() {
-            match rx.recv() {
-                Ok(r) => req = Some(r),
-                Err(_) => return,
+            match &rest {
+                Some(_) => match rx.recv_timeout(REST) {
+                    Ok(r) => req = Some(r),
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some(r) = rest.take() {
+                            let _ = refine.send(r);
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+                None => match rx.recv() {
+                    Ok(r) => req = Some(r),
+                    Err(_) => return,
+                },
             }
         }
         loop {
@@ -84,34 +200,50 @@ fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn
                 Err(TryRecvError::Disconnected) => return,
             }
         }
+        if req.is_some() {
+            rest = None;
+            req_no += 1;
+            // under the lock, so an older picture can't slip in after this
+            let _l = out.latest.lock();
+            out.current.store(req_no, Ordering::SeqCst);
+        }
         match req {
             Some(Req::Still { project, t, width }) => {
-                playing = None;
-                play_r = Renderer::new(false);
-                serial += 1;
-                if let Some(pm) = safe_render(&mut still_r, &project, t, width) {
-                    publish(pm, t, serial);
-                    repaint();
+                if playing.take().is_some() {
+                    play_r = Renderer::for_preview(true);
+                }
+                // with preview copies: quick now, exact when it rests
+                let quick = project.tracks.iter().filter(|tr| !tr.hidden).flat_map(|tr| tr.clips.iter()).filter(|c| c.active_at(t) && !c.hide_video).any(|c| {
+                    c.media_id().and_then(|id| project.media(id)).is_some_and(|m| m.kind == crate::model::MediaKind::Video && crate::proxy::ready(&m.path).is_some())
+                });
+                let w = if quick { width.min(PLAY_W) } else { width };
+                if let Some(pm) = safe_render(&mut still_r, &project, t, w) {
+                    out.publish(pm, t, req_no);
+                }
+                if quick {
+                    rest = Some(Refine { project, t, width, req: req_no });
                 }
             }
             Some(Req::Play { project, t0, clock, width }) => {
-                still_r = Renderer::new(false);
-                playing = Some((project, t0, clock, width));
+                still_r = Renderer::for_preview(false);
+                limit = width.min(PLAY_W);
+                pace.n = 0;
+                playing = Some((project, t0, clock));
             }
             Some(Req::Stop) => {
                 playing = None;
-                play_r = Renderer::new(false);
+                play_r = Renderer::for_preview(true);
             }
             None => {}
         }
-        if let Some((p, t0, clock, width)) = &playing {
+        if let Some((p, t0, clock)) = &playing {
             let frame_dur = 1.0 / p.fps.max(1) as f64;
             let t = t0 + clock.elapsed().as_secs_f64();
-            serial += 1;
-            if let Some(pm) = safe_render(&mut play_r, p, t, *width) {
-                publish(pm, t, serial);
-                repaint();
+            let a = Instant::now();
+            if let Some(pm) = safe_render(&mut play_r, p, t, pace.width.min(limit)) {
+                out.publish(pm, t, req_no);
             }
+            pace.took(a.elapsed().as_secs_f64(), frame_dur);
             // sleep until the next frame is due
             let next = ((t - t0) / frame_dur).floor() + 1.0;
             let due = Duration::from_secs_f64((next * frame_dur).max(0.0));
@@ -120,6 +252,31 @@ fn worker(rx: Receiver<Req>, latest: Arc<Mutex<Option<Frame>>>, repaint: impl Fn
                 std::thread::sleep((due - el).min(Duration::from_millis(100)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    #[test]
+    fn playback_gets_smaller_only_when_frames_are_late() {
+        let mut p = Pace::new(1280);
+        for _ in 0..500 {
+            p.took(0.010, 1.0 / 60.0);
+        }
+        assert_eq!(p.width, 1280);
+        // one slow start or hiccup doesn't count
+        p.n = 0;
+        p.took(0.7, 1.0 / 60.0);
+        for _ in 0..100 {
+            p.took(0.010, 1.0 / 60.0);
+        }
+        assert_eq!(p.width, 1280);
+        for _ in 0..1000 {
+            p.took(0.030, 1.0 / 60.0);
+        }
+        assert_eq!(p.width, PLAY_MIN_W);
     }
 }
 
@@ -169,8 +326,7 @@ mod perf {
     #[test]
     fn preview_speed() {
         let Some(clip) = std::env::var_os("CAMTUX_PERF_CLIP") else { return };
-        let mut p = Project::default();
-        p.fps = 60;
+        let mut p = Project { fps: 60, ..Default::default() };
         let id = p.new_id();
         let m = crate::media::probe(std::path::Path::new(&clip), id).unwrap();
         let dur = m.duration;
@@ -204,5 +360,10 @@ mod perf {
             eprintln!("PERF {name}: play through a zoom: first {:.0} ms, {fps:.0} pictures/s, longest gap {:.0} ms", f * 1000.0, worst * 1000.0);
         };
         run("originals");
+        crate::proxy::request(std::path::Path::new(&clip));
+        let t0 = Instant::now();
+        assert!(crate::proxy::wait_ready(std::path::Path::new(&clip), Duration::from_secs(300)).is_some());
+        eprintln!("PERF preview copy of {dur:.0} s made in {:.1} s", t0.elapsed().as_secs_f64());
+        run("preview copies");
     }
 }

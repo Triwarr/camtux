@@ -19,6 +19,29 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     c
 }
 
+/// Like [`command`], for long work in the background: it runs at a lower
+/// priority, so it never makes the editor stutter.
+pub fn background(program: impl AsRef<OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let mut c = Command::new(program);
+        c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        if !on_path("nice") {
+            return command(program);
+        }
+        let mut c = command("nice");
+        c.args(["-n", "10"]).arg(program);
+        c
+    }
+}
+
 /// Open a file or folder with the desktop's default app.
 pub fn open(path: &Path) {
     #[cfg(windows)]

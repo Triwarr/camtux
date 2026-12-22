@@ -29,6 +29,28 @@ pub struct VideoDecoder {
     cur: Pixmap,
     have: bool,
     eof: bool,
+    /// The media file this shows (not the preview copy it may read).
+    src: PathBuf,
+    /// How many seconds further on reading is still quicker than starting
+    /// again there.
+    ahead: f64,
+}
+
+/// Decoded size for a needed scale (≤ 1) when that scale keeps changing
+/// (an animation, a zoom): the next step up, so one decoder lasts for many
+/// frames instead of being restarted for every one.
+fn step_scale(ds: f32) -> f32 {
+    [0.0625, 0.09375, 0.125, 0.1875, 0.25, 0.375, 0.5, 0.75].into_iter().find(|s| *s >= ds).unwrap_or(1.0)
+}
+
+fn dec_size(m: &MediaItem, ds: f32) -> (u32, u32) {
+    ((((m.width as f32 * ds) as u32).max(2)) & !1, (((m.height as f32 * ds) as u32).max(2)) & !1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Decoders this thread has started.
+    static STARTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl VideoDecoder {
@@ -50,6 +72,8 @@ impl VideoDecoder {
             .args(["-f", "rawvideo", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(test)]
+        STARTED.with(|n| n.set(n.get() + 1));
         let mut child = cmd.spawn().ok()?;
         let stdout = child.stdout.take()?;
         Some(Self {
@@ -63,14 +87,22 @@ impl VideoDecoder {
             cur: Pixmap::new(w, h)?,
             have: false,
             eof: false,
+            src: path.to_path_buf(),
+            ahead: 3.0,
         })
+    }
+
+    /// Can reading on get to source time `t`?
+    fn reaches(&self, t: f64) -> bool {
+        let target = ((t - self.start) * self.fps + 1e-4).floor() as i64;
+        target >= self.next_idx - 1 && target <= self.next_idx + (self.fps * self.ahead) as i64
     }
 
     /// Frame for source time `t`, or None if the decoder can't reach it by
     /// reading forward (caller should restart it).
     pub fn frame_at(&mut self, t: f64) -> Option<&Pixmap> {
         let target = ((t - self.start) * self.fps + 1e-4).floor() as i64;
-        if target < self.next_idx - 1 || target > self.next_idx + (self.fps * 3.0) as i64 {
+        if !self.reaches(t) {
             return None;
         }
         while self.next_idx <= target && !self.eof {
@@ -604,6 +636,14 @@ pub struct Renderer {
     /// Reused full-frame layer for clips with masked or filtered transitions.
     scratch: Option<Pixmap>,
     pub text: TextEngine,
+    /// Show preview copies of videos where they exist (see [`crate::proxy`]),
+    /// carry decoders over cuts and start the next clip's early. Only for
+    /// the editor's preview: exports read the originals.
+    pub preview: bool,
+    /// Clips on screen in the frame being drawn: their decoders are taken.
+    active: Vec<Id>,
+    /// Consecutive frames are being asked for (playback).
+    pub playing: bool,
     /// Decoders pace themselves at real time (preview playback).
     pub realtime: bool,
 }
@@ -812,6 +852,11 @@ impl Renderer {
         Self { realtime, ..Default::default() }
     }
 
+    /// For the editor's preview: uses preview copies where they exist.
+    pub fn for_preview(playing: bool) -> Self {
+        Self { preview: true, playing, ..Default::default() }
+    }
+
     /// Use `pm` (premultiplied) as the picture for image media `id`.
     pub fn preload_image(&mut self, id: Id, pm: Pixmap) {
         self.images.insert(id, pm);
@@ -846,17 +891,83 @@ impl Renderer {
         self.images.get(&m.id)
     }
 
-    fn video_frame(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, dw: u32, dh: u32, fps: f64) -> Option<&Pixmap> {
-        let restart = match self.decoders.get_mut(&clip_id) {
-            None => true,
-            Some(d) => d.w != dw || d.h != dh || d.frame_at(src_t).is_none(),
+    fn video_frame(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, ds: f32, fps: f64) -> Option<&Pixmap> {
+        self.ready_decoder(clip_id, m, src_t, ds, fps)?.frame_at(src_t)
+    }
+
+    /// A decoder for the clip that can show source time `src_t` big enough:
+    /// the one it has, one a finished clip of the same file leaves behind,
+    /// or a new one.
+    fn ready_decoder(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, ds: f32, fps: f64) -> Option<&mut VideoDecoder> {
+        let proxy = if self.preview { crate::proxy::ready(&m.path) } else { None };
+        let (dw, dh) = dec_size(m, ds);
+        let self_preview = self.preview;
+        let fits = |d: &VideoDecoder| match &proxy {
+            // (a copy that has just become ready is picked up at the next jump)
+            Some(p) if d.w == p.w && d.h == p.h => true,
+            // without a copy a restart is slow: rather a little soft for a moment
+            _ if self_preview => d.w >= dw * 11 / 20 && d.w <= dw * 2 + 2,
+            _ => d.w >= dw && d.h >= dh && d.w <= dw * 8 / 5 + 2,
         };
-        if restart {
+        let had = self.decoders.get(&clip_id).map(|d| d.src == m.path && fits(d));
+        let usable = had == Some(true) && self.decoders.get(&clip_id).is_some_and(|d| d.reaches(src_t));
+        if !usable {
             self.decoders.remove(&clip_id);
-            let d = VideoDecoder::new(&m.path, src_t.max(0.0), dw, dh, fps, self.realtime)?;
+            // the clip before a cut has often just been here
+            let heir = if self.preview {
+                self.decoders.iter().find(|(id, d)| !self.active.contains(id) && d.src == m.path && fits(d) && d.reaches(src_t)).map(|(id, _)| *id)
+            } else {
+                None
+            };
+            let d = match heir {
+                Some(id) => self.decoders.remove(&id)?,
+                None => {
+                    let start = src_t.max(0.0);
+                    match &proxy {
+                        Some(p) => {
+                            let mut d = VideoDecoder::new(&p.path, start, p.w, p.h, fps, self.realtime)?;
+                            d.src = m.path.clone();
+                            d.ahead = 0.75;
+                            d
+                        }
+                        None => {
+                            // exact size first; if that keeps changing, a step up
+                            let (w, h) = if had == Some(false) { dec_size(m, step_scale(ds)) } else { (dw, dh) };
+                            VideoDecoder::new(&m.path, start, w, h, fps, self.realtime)?
+                        }
+                    }
+                }
+            };
             self.decoders.insert(clip_id, d);
         }
-        self.decoders.get_mut(&clip_id)?.frame_at(src_t)
+        self.decoders.get_mut(&clip_id)
+    }
+
+    /// Start decoding clips that are about to come up, so playback doesn't
+    /// stop at the cut to wait for them.
+    fn prewarm(&mut self, p: &Project, t: f64, k: f32, z: f32, used: &mut Vec<Id>) {
+        const AHEAD: f64 = 0.8;
+        let mut started = 0;
+        for track in p.tracks.iter().filter(|tr| !tr.hidden) {
+            for clip in track.clips.iter().filter(|c| !c.hide_video && c.start > t && c.start <= t + AHEAD) {
+                let Some(m) = clip.media_id().and_then(|id| p.media(id)).filter(|m| m.kind == MediaKind::Video) else { continue };
+                // a cut within one shot: the running decoder carries on
+                let carried = self.decoders.values().any(|d| d.src == m.path && !self.decoders.contains_key(&clip.id) && {
+                    let at = d.start + d.next_idx as f64 / d.fps;
+                    let then = clip.src_at(clip.start);
+                    then >= at - 0.05 && then <= at + (clip.start - t) * clip.speed + 0.3
+                });
+                if carried || started >= 2 {
+                    continue;
+                }
+                let ds = (clip.xform_at(clip.start).scale * k * z).min(1.0);
+                if !self.decoders.contains_key(&clip.id) {
+                    started += 1;
+                    let _ = self.ready_decoder(clip.id, m, clip.src_at(clip.start), ds, p.fps as f64);
+                }
+                used.push(clip.id);
+            }
+        }
     }
 
     /// Cursor effects for a screen recording with a cursor log: spotlight,
@@ -1015,13 +1126,11 @@ impl Renderer {
                     }
                     MediaKind::Video => {
                         let ds = (clip.xform_at(t).scale * k * z).min(1.0);
-                        let dw = (((m.width as f32 * ds) as u32).max(2)) & !1;
-                        let dh = (((m.height as f32 * ds) as u32).max(2)) & !1;
                         used.push(clip.id);
                         let xs = clip.xform_at(t).scale;
                         let cube = self.lut(&clip.look);
                         let mut mask_buf = self.mask_buf.take();
-                        if let Some(fr) = self.video_frame(clip.id, m, src_t, dw, dh, p.fps as f64) {
+                        if let Some(fr) = self.video_frame(clip.id, m, src_t, ds, p.fps as f64) {
                             draw_media(out, &mut mask_buf, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                         }
                         self.mask_buf = mask_buf;
@@ -1140,6 +1249,8 @@ impl Renderer {
         let bg = p.background;
         out.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
         let mut used: Vec<Id> = vec![];
+        self.active.clear();
+        self.active.extend(p.tracks.iter().filter(|tr| !tr.hidden).flat_map(|tr| tr.clips.iter()).filter(|c| c.active_at(t) && !c.hide_video).map(|c| c.id));
 
         // zoom-n-pan is a view transform applied to every layer, so sources
         // are sampled at the zoomed resolution instead of upscaling the frame
@@ -1178,6 +1289,9 @@ impl Renderer {
                     }
                 }
             }
+        }
+        if self.preview && self.playing {
+            self.prewarm(p, t, k, z, &mut used);
         }
         self.decoders.retain(|id, _| used.contains(id));
 
@@ -1494,6 +1608,85 @@ fn blur_line(src: &[u8], dst: &mut [u8], n: usize, step: usize, r: usize) {
 mod cursor_tests {
     use super::*;
     
+
+    /// Issue #3: a zoom changes the size a video is needed at with every
+    /// frame. That used to restart its decoder for every frame.
+    #[test]
+    fn zooms_and_cuts_keep_the_decoder() {
+        let dir = std::env::temp_dir().join(format!("camtux-dec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = dir.join("v.mp4");
+        // brightness tells the time: 16 + 40 per second
+        let ok = media::ffmpeg()
+            .args(["-y", "-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=4,geq=lum='16+T*40':cb=128:cr=128", "-pix_fmt", "yuv420p"])
+            .arg(&v)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return;
+        }
+        let mut p = Project { width: 640, height: 360, fps: 30, ..Default::default() };
+        let id = p.new_id();
+        p.media.push(MediaItem { id, path: v.clone(), kind: MediaKind::Video, duration: 4.0, width: 640, height: 360, has_audio: false, cursor_log: None, cursor_layer: false });
+        let c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 4.0);
+        let cid = c.id;
+        p.tracks[0].clips.push(c);
+        let whole = p.clone();
+        let zid = p.new_id();
+        p.zooms.push(ZoomKey { id: zid, time: 0.5, ramp: 2.0, scale: 2.5, cx: 320.0, cy: 180.0, auto: false });
+        let lum = |pm: &Pixmap| pm.pixel(pm.width() / 2, pm.height() / 2).unwrap().red() as f32;
+        let count = |p: &Project, r: &mut Renderer, w: u32| {
+            STARTED.with(|n| n.set(0));
+            let mut shown = vec![];
+            for i in 0..100 {
+                shown.push(lum(&r.render(p, i as f64 / 30.0, w)));
+            }
+            // it really shows each moment, in order
+            assert!(shown.windows(2).all(|w| w[1] >= w[0] - 1.0), "{shown:?}");
+            assert!(shown[99] > shown[0] + 100.0, "{shown:?}");
+            STARTED.with(|n| n.get())
+        };
+        let n = count(&p, &mut Renderer::for_preview(true), 256);
+        assert!(n <= 3, "{n} decoders for one zoom in the preview");
+        let n = count(&p, &mut Renderer::new(false), 256);
+        assert!(n <= 5, "{n} decoders for one zoom in an export");
+        // cutting a clip in two costs playback nothing: the decoder goes on
+        let mut p = whole;
+        p.split_clip(cid, 1.0);
+        p.split_clip(p.tracks[0].clips[1].id, 2.0);
+        assert_eq!(p.tracks[0].clips.len(), 3);
+        assert_eq!(count(&p, &mut Renderer::for_preview(true), 256), 1);
+        // a piece taken out: the next one was started before the cut
+        let (b, e) = (p.tracks[0].clips[1].start, p.tracks[0].clips[1].end());
+        p.cut_range(b, e, true);
+        STARTED.with(|n| n.set(0));
+        let mut r = Renderer::for_preview(true);
+        for i in 0..30 {
+            r.render(&p, i as f64 / 30.0, 256);
+        }
+        let before = STARTED.with(|n| n.get());
+        let after_cut = lum(&r.render(&p, 1.0, 256));
+        assert_eq!((before, STARTED.with(|n| n.get())), (2, 2), "the clip after the cut wasn't ready");
+        let exact = lum(&Renderer::new(false).render(&p, 1.0, 256));
+        assert!((after_cut - exact).abs() <= 3.0, "{after_cut} vs {exact}");
+        // two clips of one file on screen together each keep their own
+        let mut p2 = p.clone();
+        let mut c2 = p2.tracks[0].clips[0].clone();
+        c2.id = p2.new_id();
+        c2.src_in = 0.3;
+        c2.duration = 0.6;
+        c2.start = 0.1;
+        let ti = p2.add_track();
+        p2.tracks[ti].clips.push(c2);
+        STARTED.with(|n| n.set(0));
+        let mut r = Renderer::for_preview(false);
+        for i in 0..18 {
+            r.render(&p2, i as f64 / 30.0, 256);
+        }
+        assert_eq!(STARTED.with(|n| n.get()), 2);
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cursor_effects_draw() {

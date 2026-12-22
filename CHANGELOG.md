@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.10.0 — 2026-12-22
+
+**A much quicker editor** ([#3](https://github.com/Triwarr/camtux/issues/3)) and no more
+seeming freeze after a recording ([#2](https://github.com/Triwarr/camtux/issues/2)).
+- Preview copies: CamTux makes a small copy of each video in the background, with a key
+  frame every few frames, and the preview uses it for jumping and playback. When the
+  playhead rests, the picture is drawn again from the original at full quality. Exports
+  always use the originals. The copies live in the cache folder (at most 10 GB, unused
+  ones go after 30 days)
+- Playback through zooms and scale animations no longer restarts the video decoder for
+  every frame; playback goes over cuts without stopping
+- Playback draws smaller pictures when the computer can't keep up, instead of stuttering
+- Ctrl+wheel (and pinching) zooms the timeline: it did nothing
+- The window no longer redraws all the time while nothing changes
+- Starting and stopping sound, looking for microphones and cameras, and freeze frame no
+  longer hold up the window
+- After a recording: the window comes back at once and says what it's doing; the clip is on
+  the timeline before its waveform is ready; with ffmpeg 7.1+ (included on Windows) the
+  recording is finished in place instead of being copied
+- Recordings have a key frame every second, so other editors jump around in them quicker too
+
 ## 0.9.1 — 2026-12-21
 
 - Licence changed from MIT to the **GNU General Public License v3 or later**

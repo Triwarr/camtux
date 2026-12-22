@@ -98,7 +98,11 @@ impl App {
         if let Some(tex) = &self.preview_tex {
             painter.image(tex.id(), canvas, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if self.project.duration() <= 0.0 {
+        if let Some(msg) = self.finishing() {
+            painter.rect_filled(canvas, 0.0, Color32::from_black_alpha(170));
+            ui.put(Rect::from_center_size(canvas.center() - vec2(0.0, 26.0), vec2(36.0, 36.0)), egui::Spinner::new().size(34.0).color(ACCENT));
+            painter.text(canvas.center() + vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(18.0), Color32::from_gray(225));
+        } else if self.project.duration() <= 0.0 {
             painter.text(
                 canvas.center(),
                 egui::Align2::CENTER_CENTER,

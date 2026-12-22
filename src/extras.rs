@@ -30,18 +30,29 @@ pub type RangesResult = Result<Vec<(f64, f64)>, String>;
 /// Timed caption lines from a background job.
 pub type CaptionsResult = Result<Vec<(f64, f64, String)>, String>;
 
+/// A freeze frame waiting for its picture.
+pub struct Freeze {
+    clip: Id,
+    t: f64,
+    secs: f64,
+    /// The edit it was asked in (a later one makes it stale).
+    asked_in: u64,
+    rx: Receiver<Result<MediaItem, String>>,
+}
+
 #[derive(Default)]
 pub struct Jobs {
     pub captions: Option<(u64, Receiver<CaptionsResult>)>,
     pub duck: Option<(Id, u64, Receiver<RangesResult>)>,
     pub model_dl: Option<Receiver<Result<PathBuf, String>>>,
     pub png: Option<Receiver<Result<PathBuf, String>>>,
+    pub freeze: Option<Freeze>,
     pub emoji_dl: Option<Receiver<Result<PathBuf, String>>>,
 }
 
 impl Jobs {
     pub fn busy(&self) -> bool {
-        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some() || self.png.is_some() || self.emoji_dl.is_some()
+        self.captions.is_some() || self.duck.is_some() || self.model_dl.is_some() || self.png.is_some() || self.freeze.is_some() || self.emoji_dl.is_some()
     }
 }
 
@@ -422,6 +433,10 @@ impl App {
 
     /// Hold the current frame of the selected video clip for `secs` seconds.
     pub fn freeze_frame(&mut self, secs: f64) {
+        if self.jobs.freeze.is_some() {
+            return;
+        }
+        self.stop_playback();
         let t = self.playhead;
         let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned().filter(|c| c.active_at(t)) else {
             self.error = Some("Select a video clip under the playhead first.".into());
@@ -440,21 +455,31 @@ impl App {
             return;
         }
         let png = media::cache_dir().join(format!("freeze-{}-{}.png", c.id, (c.src_at(t) * 1000.0) as u64));
-        let ok = media::ffmpeg()
-            .args(["-y", "-ss", &format!("{:.4}", c.src_at(t))])
-            .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
-            .arg(&m.path)
-            .args(["-frames:v", "1"])
-            .arg(&png)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            self.error = Some("Could not grab the frame.".into());
-            return;
-        }
+        let (tx, rx) = channel();
+        let src_t = c.src_at(t);
+        guarded(tx, move || {
+            let ok = media::ffmpeg()
+                .args(["-y", "-ss", &format!("{src_t:.4}")])
+                .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
+                .arg(&m.path)
+                .args(["-frames:v", "1"])
+                .arg(&png)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                return Err("Could not grab the frame.".into());
+            }
+            media::probe(&png, 0).map_err(|e| e.to_string())
+        });
+        self.jobs.freeze = Some(Freeze { clip: c.id, t, secs, asked_in: self.edit_gen, rx });
+        self.status = "Freezing the frame…".into();
+    }
+
+    /// The freeze frame's picture is ready: put it on the timeline.
+    fn place_freeze(&mut self, id: Id, t: f64, secs: f64, mut img: MediaItem) {
+        let Some(c) = self.project.clip(id).cloned() else { return };
         let mid = self.project.new_id();
-        let Ok(img) = media::probe(&png, mid) else { return };
+        img.id = mid;
         self.project.media.push(img);
         // too close to an edge to split: freeze before or after the clip
         let at = if self.project.split_clip(c.id, t).is_some() {
@@ -593,6 +618,18 @@ impl App {
                     self.emoji_index = None;
                     self.status = "Emoji installed".into();
                 }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if let Some(f) = &self.jobs.freeze
+            && let Ok(r) = f.rx.try_recv()
+        {
+            let (id, t, secs, stale) = (f.clip, f.t, f.secs, f.asked_in != self.edit_gen);
+            self.jobs.freeze = None;
+            self.status.clear();
+            match r {
+                Ok(_) if stale => self.error = Some("The project changed while the frame was being read; freeze it again.".into()),
+                Ok(img) => self.place_freeze(id, t, secs, img),
                 Err(e) => self.error = Some(e),
             }
         }

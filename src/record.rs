@@ -230,6 +230,27 @@ fn ff() -> Command {
     c
 }
 
+/// Does this ffmpeg's MP4 writer have `flag`?
+fn mp4_has(flag: &str) -> bool {
+    crate::proc::command("ffmpeg")
+        .args(["-hide_banner", "-h", "muxer=mp4"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(flag))
+}
+
+/// Recordings survive a crash (they are written in fragments). ffmpeg 7.1+
+/// turns the file into a regular MP4 by itself when it ends, in no time;
+/// older versions need [`finalize_mp4`] to copy the whole file.
+fn mp4_flags() -> &'static str {
+    if hybrid_mp4() { "+hybrid_fragmented+frag_keyframe" } else { "+frag_keyframe+empty_moov+default_base_moof" }
+}
+
+fn hybrid_mp4() -> bool {
+    static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *H.get_or_init(|| mp4_has("hybrid_fragmented"))
+}
+
 pub type FirstSample = Arc<std::sync::Mutex<Option<Instant>>>;
 
 /// Estimate the wall-clock moment of a recorder's first sample: each
@@ -586,7 +607,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             let pipe = gchild.stdout.take().unwrap();
             let mut enc = ff();
             enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
                 .arg(&screen)
                 .stdin(Stdio::from(pipe));
             let echild = enc.spawn().context("could not start ffmpeg")?;
@@ -612,7 +633,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             c.args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
                 .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                 .args(["-i", &format!("{display}+{x},{y}")])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
                 .arg(&screen);
             procs.push(Proc::new("screen", c.spawn().context("could not start ffmpeg")?, Stop::Quit, Some(screen.clone())));
             let stop = Arc::new(AtomicBool::new(false));
@@ -646,7 +667,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         let p = dir.join("webcam.mp4");
         let mut c = ff();
         c.args(["-f", "v4l2", "-i", dev])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
             .arg(&p);
         if let Ok(ch) = c.spawn() {
             procs.push(Proc::new("webcam", ch, Stop::Quit, Some(p.clone())));
@@ -724,11 +745,18 @@ impl Recording {
             }
         }
         let deadline = Instant::now() + Duration::from_secs(8);
+        // files their recorder has finished properly
+        let mut finished: Vec<PathBuf> = vec![];
         for p in &mut self.procs {
             loop {
                 match p.child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                    Ok(Some(st)) => {
+                        if st.success() && hybrid_mp4() {
+                            finished.extend(p.file.clone());
+                        }
+                        break;
+                    }
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                     _ => {
                         let _ = p.child.kill();
                         let _ = p.child.wait();
@@ -749,7 +777,9 @@ impl Recording {
         let screen_start = self.procs.iter().find(|p| p.name == "screen").map(|p| p.start_time());
         self.procs.clear();
         for f in [&self.files.screen, &self.files.webcam].into_iter().flatten() {
-            finalize_mp4(f);
+            if !finished.contains(f) {
+                finalize_mp4(f);
+            }
         }
         self.files.offsets = offsets;
         if let Some((stop, h, t0, cpath)) = self.cursor.take() {

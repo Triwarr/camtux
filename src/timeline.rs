@@ -147,11 +147,13 @@ impl App {
 
         // ---- scroll / zoom
         if resp.hovered() {
-            let (delta, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.modifiers.shift));
-            if ctrl && delta.y != 0.0 {
+            // (egui turns Ctrl+wheel and pinching into a zoom factor; it
+            // never arrives as scrolling)
+            let (delta, zoom, shift) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.modifiers.shift));
+            if zoom != 1.0 {
                 if let Some(mp) = resp.hover_pos() {
                     let t = x2t(mp.x);
-                    let np = (self.pps * (delta.y * 0.003).exp()).clamp(2.0, 600.0);
+                    let np = (self.pps * zoom).clamp(2.0, 600.0);
                     self.pps = np;
                     self.scroll_x = (t * np as f64 - (mp.x - lane_x0) as f64).max(0.0) as f32;
                 }

@@ -16,6 +16,7 @@ mod motion;
 mod panels;
 mod preview;
 mod proc;
+mod proxy;
 mod record;
 mod render;
 mod studio;

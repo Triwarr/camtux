@@ -10,7 +10,7 @@
 //! * Cursor log: polled position and buttons, for cursor effects and click
 //!   sounds.
 
-use super::{FirstSample, Proc, RecordSettings, RecordedFiles, Recording, Stop, check_started, ff, keep_sample, watch_first_sample, write_cursor_log};
+use super::{FirstSample, mp4_flags, Proc, RecordSettings, RecordedFiles, Recording, Stop, check_started, ff, keep_sample, watch_first_sample, write_cursor_log};
 use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         c.args(["-f", "gdigrab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
             .args(["-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &format!("{w}x{h}")])
             .args(["-i", "desktop"])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
             .arg(&screen);
         procs.push(Proc::new("screen", c.spawn().context("could not start ffmpeg (is it next to camtux.exe or on the PATH?)")?, Stop::Quit, Some(screen.clone())));
         let stop = Arc::new(AtomicBool::new(false));
@@ -216,7 +216,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         c.args(["-f", "dshow", "-rtbufsize", "256M"])
             .arg("-i")
             .arg(format!("video={dev}"))
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
             .arg(&p);
         if let Ok(ch) = c.spawn() {
             procs.push(Proc::new("webcam", ch, Stop::Quit, Some(p.clone())));

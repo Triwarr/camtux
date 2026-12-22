@@ -1256,11 +1256,56 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
         .collect())
 }
 
+/// Starts and stops the preview's sound programs on a thread of its own:
+/// both can take a while (Windows especially), and the window mustn't wait.
+struct AudioThread {
+    tx: std::sync::mpsc::Sender<Option<AudioGraph>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AudioThread {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Option<AudioGraph>>();
+        let thread = std::thread::spawn(move || {
+            let mut sound = Sound::default();
+            while let Ok(mut want) = rx.recv() {
+                // only the newest wish counts (J J J …)
+                while let Ok(w) = rx.try_recv() {
+                    want = w;
+                }
+                sound.stop();
+                if let Some(g) = want {
+                    sound.start(&g);
+                }
+            }
+            sound.stop();
+        });
+        Self { tx, thread: Some(thread) }
+    }
+}
+
+impl Drop for AudioThread {
+    /// CamTux closes: silence first.
+    fn drop(&mut self) {
+        let (dead, _) = std::sync::mpsc::channel();
+        self.tx = dead;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The programs playing the mix.
+#[derive(Default)]
+struct Sound {
+    procs: Vec<Child>,
+    graph_file: Option<PathBuf>,
+}
+
 /// Plays the timeline mix from a given time through the sound server.
 #[derive(Default)]
 pub struct AudioPreview {
-    procs: Vec<Child>,
-    graph_file: Option<PathBuf>,
+    player: Option<AudioThread>,
     /// Click windows this playback is waiting for.
     pending_clicks: Vec<PendingClick>,
 }
@@ -1288,6 +1333,23 @@ impl AudioPreview {
         if graph.audible_clips == 0 {
             return;
         }
+        let _ = self.player.get_or_insert_with(AudioThread::new).tx.send(Some(graph));
+    }
+
+    pub fn stop(&mut self) {
+        // what a stopped playback waited for is nobody's business any more,
+        // and windows it queued but nobody started aren't built (a restart
+        // asks again for what it needs)
+        let keys: Vec<PathBuf> = self.pending_clicks.drain(..).map(|p| p.key).collect();
+        cancel_queued_clicks(&keys);
+        if let Some(p) = &self.player {
+            let _ = p.tx.send(None);
+        }
+    }
+}
+
+impl Sound {
+    fn start(&mut self, graph: &AudioGraph) {
         #[cfg(not(windows))]
         let players = [
             ("pacat", vec!["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=60", "--client-name=CamTux"]),
@@ -1323,12 +1385,7 @@ impl AudioPreview {
         }
     }
 
-    pub fn stop(&mut self) {
-        // what a stopped playback waited for is nobody's business any more,
-        // and windows it queued but nobody started aren't built (a restart
-        // asks again for what it needs)
-        let keys: Vec<PathBuf> = self.pending_clicks.drain(..).map(|p| p.key).collect();
-        cancel_queued_clicks(&keys);
+    fn stop(&mut self) {
         for mut c in self.procs.drain(..) {
             let _ = c.kill();
             let _ = c.wait();
@@ -1339,7 +1396,7 @@ impl AudioPreview {
     }
 }
 
-impl Drop for AudioPreview {
+impl Drop for Sound {
     fn drop(&mut self) {
         self.stop();
     }

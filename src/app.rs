@@ -104,6 +104,9 @@ pub enum Pending {
     Quit,
 }
 
+/// (name, label) of microphones, outputs and cameras.
+type Devices = [Vec<(String, String)>; 3];
+
 pub struct App {
     pub project: Project,
     pub history: History,
@@ -197,6 +200,17 @@ pub struct App {
     pub mics: Vec<(String, String)>,
     pub outputs: Vec<(String, String)>,
     pub webcams: Vec<(String, String)>,
+    /// Devices are looked up in the background (cameras take a second or
+    /// so on Windows).
+    dev_rx: Option<Receiver<Devices>>,
+    pub devices_asked: bool,
+    want_devices: bool,
+    /// Result of looking for ffmpeg and ffprobe at startup.
+    tools_rx: Option<Receiver<bool>>,
+    /// The recording was stopped: bring the window back.
+    restore_window: bool,
+    /// The window title as last set.
+    title: String,
 
     pub export_dialog: Option<ExportDialog>,
     pub export_job: Option<ExportJob>,
@@ -349,6 +363,12 @@ impl App {
             mics: vec![],
             outputs: vec![],
             webcams: vec![],
+            dev_rx: None,
+            devices_asked: false,
+            want_devices: false,
+            tools_rx: None,
+            restore_window: false,
+            title: String::new(),
             export_dialog: None,
             export_job: None,
             project_dialog: false,
@@ -376,9 +396,13 @@ impl App {
             scope_hist: None,
             scope_serial: 0,
         };
-        if !media::tool_available("ffmpeg") || !media::tool_available("ffprobe") {
-            app.error = Some("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\nOn CachyOS/Arch: sudo pacman -S ffmpeg".into());
-        }
+        let (tx, rx) = channel();
+        let ctx3 = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(media::tool_available("ffmpeg") && media::tool_available("ffprobe"));
+            ctx3.request_repaint();
+        });
+        app.tools_rx = Some(rx);
         if let Some(p) = open {
             if media::MEDIA_EXTS.iter().any(|e| p.extension().map(|x| x.eq_ignore_ascii_case(e)).unwrap_or(false)) {
                 app.import_paths(vec![p], true);
@@ -425,6 +449,9 @@ impl App {
     }
 
     pub fn spawn_assets(&mut self, m: MediaItem) {
+        if m.kind == MediaKind::Video {
+            crate::proxy::request(&m.path);
+        }
         let tx = self.import_tx.clone();
         let generation = self.generation;
         self.importing += 1;
@@ -674,18 +701,9 @@ impl App {
                         }
                     }
                     let m = media::probe(&path, id).map_err(|e| e.to_string());
-                    let (thumb, peaks) = match &m {
-                        Ok(m) => (
-                            if m.has_video() {
-                                media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
-                            } else {
-                                None
-                            },
-                            if m.has_audio { media::peaks(&m.path).ok() } else { None },
-                        ),
-                        Err(_) => (None, None),
-                    };
-                    ImportResult { media: m, path, thumb, peaks, place, generation, fresh: true }
+                    // on the timeline right away; its thumbnail and waveform
+                    // follow (see `poll_imports`)
+                    ImportResult { media: m, path, thumb: None, peaks: None, place, generation, fresh: true }
                 },
                 // a reader that crashed still answers, so the import count
                 // and the recording guard settle (and the user hears of it)
@@ -730,6 +748,9 @@ impl App {
                                 None => note,
                             });
                         }
+                    }
+                    if r.fresh {
+                        self.spawn_assets(m.clone());
                     }
                     if let Some(pl) = r.place {
                         self.add_media_clip(m.id, pl);
@@ -1118,10 +1139,49 @@ impl App {
     // ------------------------------------------------------------ recording
 
     pub fn open_record_dialog(&mut self) {
-        self.mics = record::list_mics();
-        self.outputs = record::list_outputs();
-        self.webcams = record::list_webcams();
+        self.want_devices = true;
         self.rec_dialog = true;
+    }
+
+    /// Look for microphones, outputs and cameras in the background.
+    pub fn refresh_devices(&mut self, ctx: &egui::Context) {
+        self.devices_asked = true;
+        self.want_devices = false;
+        if self.dev_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send([record::list_mics(), record::list_outputs(), record::list_webcams()]);
+            ctx.request_repaint();
+        });
+        self.dev_rx = Some(rx);
+    }
+
+    /// Answers of the background lookups (devices, ffmpeg).
+    fn poll_lookups(&mut self, ctx: &egui::Context) {
+        if self.want_devices {
+            self.refresh_devices(ctx);
+        }
+        if let Some(rx) = &self.dev_rx {
+            match rx.try_recv() {
+                Ok([mics, outputs, webcams]) => {
+                    (self.mics, self.outputs, self.webcams) = (mics, outputs, webcams);
+                    self.dev_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.dev_rx = None,
+                Err(_) => {}
+            }
+        }
+        if let Some(rx) = &self.tools_rx
+            && let Ok(ok) = rx.try_recv()
+        {
+            self.tools_rx = None;
+            if !ok {
+                self.error = Some("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\nOn CachyOS/Arch: sudo pacman -S ffmpeg".into());
+            }
+        }
     }
 
     pub fn begin_recording(&mut self) {
@@ -1158,6 +1218,8 @@ impl App {
                 let _ = tx.send(r.stop());
             });
             self.stop_rx = Some(rx);
+            // back at once: it shows that the recording is being finished
+            self.restore_window = !self.close_after_stop;
         } else if let RecState::Countdown(_) = self.rec_state {
             self.rec_state = RecState::Idle;
         }
@@ -1183,6 +1245,10 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if std::mem::take(&mut self.restore_window) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         if let RecState::Countdown(until) = self.rec_state {
             if Instant::now() >= until {
@@ -1218,12 +1284,30 @@ impl App {
             && let Ok(files) = rx.try_recv() {
                 self.stop_rx = None;
                 self.rec_state = RecState::Idle;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.import_recording(files);
             }
-        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting | RecState::Stopping) {
+        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if matches!(self.rec_state, RecState::Stopping) || self.importing > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        // a recording has the processor to itself
+        crate::proxy::hold(!matches!(self.rec_state, RecState::Idle));
+        if crate::proxy::status().0 > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// What the canvas says while a recording that has just ended is on its
+    /// way to the timeline.
+    pub fn finishing(&self) -> Option<&'static str> {
+        if matches!(self.rec_state, RecState::Stopping) {
+            Some("Finishing the recording…")
+        } else if !self.rec_imports.is_empty() {
+            Some("Adding the recording to the timeline…")
+        } else {
+            None
         }
     }
 
@@ -1615,6 +1699,11 @@ impl App {
                 if self.importing > 0 {
                     ui.spinner();
                     ui.label(RichText::new(format!("Importing {}…", self.importing)).weak());
+                }
+                let (n, frac) = crate::proxy::status();
+                if n > 0 && self.importing == 0 {
+                    ui.label(RichText::new(format!("Preview copies {:.0}%{}", frac * 100.0, if n > 1 { format!("  (+{})", n - 1) } else { String::new() })).weak())
+                        .on_hover_text("Small copies of your videos that make jumping and playback quick in the editor. You can keep editing meanwhile; exports always use the originals.");
                 }
             });
         });
@@ -2012,7 +2101,7 @@ impl App {
             let cur = s
                 .webcam
                 .as_ref()
-                .and_then(|m| self.webcams.iter().find(|x| &x.0 == m).map(|x| x.1.clone()))
+                .and_then(|m| self.webcams.iter().find(|x| &x.0 == m).map(|x| x.1.clone()).or(Some(m.clone())))
                 .unwrap_or_else(|| "Off".into());
             egui::ComboBox::from_id_salt("cam").width(260.0).selected_text(cur).show_ui(ui, |ui| {
                 ui.selectable_value(&mut s.webcam, None, "Off");
@@ -2149,6 +2238,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+        self.poll_lookups(&ctx);
         self.poll_imports(&ctx);
         self.poll_recording(&ctx);
         self.poll_silences();
@@ -2162,6 +2252,10 @@ impl eframe::App for App {
         }
     }
 
+    fn on_exit(&mut self) {
+        crate::proxy::shutdown();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let title = format!(
@@ -2169,7 +2263,12 @@ impl eframe::App for App {
             if self.dirty() { "● " } else { "" },
             self.path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into())
         );
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        // only when it changes: every window command asks for another frame,
+        // so sending it each time redraws the window without end
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
 
         // files dropped from the desktop: X11 through egui, Wayland through
         // our own data-device listener
@@ -2355,6 +2454,74 @@ mod app_tests {
         assert!(a.audio.pending_clicks().is_empty());
         a.stop_playback();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One frame of the whole window at `time`, with `events`.
+    fn frame(a: &mut App, ctx: &egui::Context, time: f64, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> egui::FullOutput {
+        if !events.is_empty() {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        }
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))), time: Some(time), events, ..Default::default() };
+        let mut f = eframe::Frame::_new_kittest();
+        ctx.run_ui(input, |ui| {
+            let c = ui.ctx().clone();
+            a.logic(&c, &mut f);
+            a.ui(ui, &mut f);
+        })
+    }
+
+    /// Issue #3: Ctrl+wheel zooms the timeline (and only that), at the
+    /// pointer; the plain wheel scrolls it.
+    #[test]
+    fn ctrl_wheel_zooms_the_timeline() {
+        let _g = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut a, ctx) = app();
+        let at = egui::pos2(900.0, 780.0);
+        let none = egui::Modifiers::NONE;
+        for i in 0..3 {
+            frame(&mut a, &ctx, i as f64 / 60.0, vec![egui::Event::PointerMoved(at)], none);
+        }
+        let wheel = |y: f32, m: egui::Modifiers| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: m };
+        let (pps, scroll) = (a.pps, a.scroll_x);
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        let mut t = 0.1;
+        for i in 0..40 {
+            frame(&mut a, &ctx, t, if i < 3 { vec![wheel(1.0, ctrl)] } else { vec![] }, ctrl);
+            t += 1.0 / 60.0;
+        }
+        assert!(a.pps > pps * 1.3, "Ctrl+wheel: {pps} -> {}", a.pps);
+        assert!(a.scroll_x > scroll, "zooms at the pointer");
+        let zoomed = a.pps;
+        for i in 0..40 {
+            frame(&mut a, &ctx, t, if i < 3 { vec![wheel(-1.0, ctrl)] } else { vec![] }, ctrl);
+            t += 1.0 / 60.0;
+        }
+        assert!((a.pps / pps - 1.0).abs() < 0.02, "and back: {zoomed} -> {}", a.pps);
+        let (pps, scroll) = (a.pps, a.scroll_x);
+        for i in 0..40 {
+            frame(&mut a, &ctx, t, if i < 3 { vec![wheel(-1.0, none)] } else { vec![] }, none);
+            t += 1.0 / 60.0;
+        }
+        assert_eq!(a.pps, pps);
+        assert!(a.scroll_x > scroll + 20.0, "the wheel scrolls: {scroll} -> {}", a.scroll_x);
+    }
+
+    /// A window nobody touches doesn't keep redrawing itself.
+    #[test]
+    fn an_idle_window_rests() {
+        let _g = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut a, ctx) = app();
+        let mut waits = vec![];
+        let t0 = Instant::now();
+        // until the startup lookups are done and the panels have settled
+        for i in 0..400 {
+            let o = frame(&mut a, &ctx, i as f64 / 60.0, vec![], egui::Modifiers::NONE);
+            waits.push(o.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or_default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let busy = waits[300..].iter().filter(|w| w.as_millis() < 100).count();
+        // (preview copies other tests are making show their progress here)
+        assert!(busy < 10, "{busy} of the last 100 frames asked for another one at once ({:?})", t0.elapsed());
     }
 
     /// M3 from re-review #12: a recording started while a question is open
