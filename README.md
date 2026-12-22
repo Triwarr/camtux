@@ -245,7 +245,7 @@ GitHub Actions runs clippy and the full suite on every push.
 
 ## License
 
-Copyright (C) 2026 Triwarr.
+Copyright (C) 2026 Triwar Design.
 
 CamTux is free software: you can redistribute it and/or modify it under the terms of the
 [GNU General Public License](LICENSE) as published by the Free Software Foundation, either
