@@ -8,7 +8,7 @@ fn main() {
         res.set_icon("assets/icons/camtux.ico");
         res.set("ProductName", "CamTux");
         res.set("FileDescription", "CamTux - screen recorder and video editor");
-        res.set("LegalCopyright", "Copyright (C) 2026 Triwarr. GNU GPL v3 or later");
+        res.set("LegalCopyright", "Copyright (C) 2026 Triwar Design. GNU GPL v3 or later");
         if let Err(e) = res.compile() {
             panic!("could not embed the Windows icon: {e}");
         }
