@@ -1,8 +1,6 @@
 name: Editor speed (Windows)
 
 on:
-  push:
-    branches: [windows-port]
   workflow_dispatch:
 
 permissions:

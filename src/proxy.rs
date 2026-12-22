@@ -148,14 +148,17 @@ pub fn shutdown() {
     QUIT.store(true, Ordering::SeqCst);
     shared().1.notify_all();
     if let Ok(mut c) = current().lock()
-        && let Some(ch) = c.as_mut()
+        && let Some((ch, part)) = c.as_mut()
     {
         let _ = ch.kill();
+        let _ = ch.wait();
+        let _ = std::fs::remove_file(part);
     }
 }
 
-fn current() -> &'static Mutex<Option<Child>> {
-    static C: Mutex<Option<Child>> = Mutex::new(None);
+/// The running build and the file it writes.
+fn current() -> &'static Mutex<Option<(Child, PathBuf)>> {
+    static C: Mutex<Option<(Child, PathBuf)>> = Mutex::new(None);
     &C
 }
 
@@ -258,7 +261,7 @@ fn build(src: &Path, st: &Stamp) -> Option<Proxy> {
     let mut child = c.spawn().ok()?;
     let progress = child.stdout.take()?;
     if let Ok(mut c) = current().lock() {
-        *c = Some(child);
+        *c = Some((child, part.clone()));
     }
     if QUIT.load(Ordering::SeqCst) {
         shutdown();
@@ -273,7 +276,7 @@ fn build(src: &Path, st: &Stamp) -> Option<Proxy> {
         }
     }
     let child = current().lock().ok().and_then(|mut c| c.take());
-    let ok = child.is_some_and(|mut c| c.wait().is_ok_and(|s| s.success()));
+    let ok = child.is_some_and(|(mut c, _)| c.wait().is_ok_and(|s| s.success()));
     if ok && std::fs::rename(&part, &out).is_ok() {
         return Some(Proxy { path: out, w: i.w, h: i.h });
     }

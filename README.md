@@ -125,6 +125,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF, at 100/75/50/25 % size
 - Audio: MP3, M4A, OGG, FLAC, WAV
 - Whole timeline or the selected range; optional loudness normalisation (−14 / −16 / −23 LUFS)
+- Quick editing of large videos: small preview copies are made in the background, and the exact
+  picture is shown when the playhead rests
 - Current frame as PNG; preview and export share one compositor, so what you see is what you get
 
 ## Install (CachyOS / Arch)
@@ -198,7 +200,8 @@ double-click a point to remove it.
 | `library.rs` | Built-in and saved library assets |
 | `studio.rs` | Library, Behaviors, Animations, Cursor and Narration panels |
 | `transitions.rs` | Transition engine: motion, reveal masks, layer effects, colour dips, preview tiles |
-| `preview.rs` | Background thread rendering preview frames for scrubbing and playback |
+| `preview.rs` | Background threads rendering preview frames: quick ones for scrubbing and playback, exact ones when the playhead rests |
+| `proxy.rs` | Preview copies of videos: built in the background, cached, cleaned up |
 | `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), click sounds, all exports, silence detection, audio preview |
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
@@ -219,7 +222,9 @@ Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos fo
   or Windows. The editable cursor layer needs X11.
 - On Windows the cursor is drawn into the video; effects and click sounds use the cursor log.
 - Auto captions need Whisper installed (see Install); everything runs locally.
-- Preview is rendered at reduced size for speed; export is always full resolution.
+- Preview copies of videos (for quick jumping and playback) take some disk space: at most 10 GB
+  in the cache folder. Until a new video's copy is ready, jumping in it is slower. Export always
+  uses the originals at full resolution.
 
 ## Tests
 
