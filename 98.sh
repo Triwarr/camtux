@@ -67,7 +67,8 @@ for n,l in ((n,l) for n,l in snd.items() if l):
 P
 }
 listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
-fresh; screenok; rm -rf ~/Library/Application\ Support/camtux/autosave; cp ~/demo-orig.camtux ~/demo/demo.camtux
-open ~/demo/demo.camtux; sleep 6; ~/scroll 36 250 -20 20; sleep 1.5; cliclick c:36,346 w:1000 c:151,292; shot bh1 3; cliclick c:452,323; shot bh2 1; (say "hello hello hello" &); shot bh3 4; hot; shot bh4 3; tcc
-ffmpeg -hide_banner -i "$(ls -t ~/Movies/CamTux/narration/*.wav | head -1)" -af volumedetect -f null - 2>&1 | grep -E "Duration|max_vol"
-echo "second take, already refused"; cliclick c:151,292; sleep 3; shot bh5 0; hot; shot bh6 3
+cliclick c:549,447 w:500
+echo "A: in the program, output = Null Audio Device (has inputs), everything allowed"
+SwitchAudioSource -t output -s "Null Audio Device" >/dev/null; begin '{"countdown":0,"minimize":true,"mic":null}'; hot; sleep 3; afplay ~/beep.wav; sleep 1; afplay ~/beep.wav; sleep 1; hot; shot bm1 5; f=$(latest)system-audio.wav; ffprobe -v error -show_entries stream=sample_rate,duration -of csv=p=0 $f; ffmpeg -hide_banner -i $f -af volumedetect -f null - 2>&1 | grep max_vol
+SwitchAudioSource -t output -s "BlackHole 2ch" >/dev/null
+echo "B: fresh user again, countdown 3, no mic"; fresh; rm -f ~/Library/Application\ Support/camtux/screen-permission; rm -rf ~/Library/Application\ Support/camtux/autosave; conf '{"countdown":3}'; open -a CamTux; sleep 4; hot; for i in 1 2 3 4 5 6 7 8 9 10; do shot bn$i 0.2; done; shot bn11 2; osascript -e 'tell application "System Events" to keystroke "h" using command down'; shot bn12 1.5
