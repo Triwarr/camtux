@@ -1,0 +1,20 @@
+63866     1 63866 Wed Dec 23 10:40:45 2026        01:00   0.0 S    /Applications/CamTux.app/Contents/MacOS/camtux
+75243     1 73997 Wed Dec 23 09:51:17 2026        50:28 239.6 R    ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-2026-12-23_09-50-58/screen.mp4 -an -sn -vf tpad=stop=-1:stop_mo
+== 75243
+ffmpeg  75243 runner    0r   CHR                3,2      0t0         314 /dev/null
+ffmpeg  75243 runner    1   PIPE 0xca32d4e3b8687d31    16384             
+ffmpeg  75243 runner    2w   CHR                3,2    0t350         314 /dev/null
+ffmpeg  75243 runner    8   PIPE 0xca32d4e3b8687d31    16384             
+total 32
+drwxrwx---   4 runner  _analyticsusers    128 Dec 15 04:57 .
+drwxr-xr-x@ 13 runner  staff              416 Dec 23 09:00 ..
+-rw-------@  1 runner  _analyticsusers  14796 Dec 15 04:50 localspeechrecognition-2026-12-15-045058.ips
+drwxrwx---   2 runner  _analyticsusers     64 Dec 15 04:57 Retired
+total 24
+drwxr-xr-x  5 runner  staff    160 Dec 23 10:40 .
+drwxr-xr-x  4 runner  staff    128 Dec 23 09:50 ..
+-rw-r--r--  1 runner  staff      0 Dec 23 10:40 autosave-63866-1798022447919795000.lock
+-rw-r--r--  1 runner  staff  10071 Dec 23 09:55 autosave-73997-1798019434061613000.camtux
+-rw-r--r--  1 runner  staff      0 Dec 23 09:50 autosave-73997-1798019434061613000.lock
+10:41  up  1:43, 1 user, load averages: 5.49 10.13 11.63
+exit 0
