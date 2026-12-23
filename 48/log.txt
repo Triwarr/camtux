@@ -1,5 +1,0 @@
-output audio device set to "Apple Virtual Sound Device"
-36843   ??  S      0:00.74 /Applications/CamTux.app/Contents/MacOS/camtux
-37220   ??  S      0:00.04 /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio system default /Users/runner/Movies/CamTux/recording-2026-12-23_10-56-58/system-audio.wav
---left
-exit 0
