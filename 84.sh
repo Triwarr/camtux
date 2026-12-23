@@ -25,4 +25,5 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-cliclick c:80,15 w:900; shot ab0 0;  cliclick c:120,48; shot ab1 6; T 5 osascript -e 'tell application "System Events" to get name of every window of process "camtux"'; pgrep -x camtux; shot ab2 25; pgrep -x camtux
+cliclick c:887,577; sleep 1; me upd 6; key l; mee upd; key k; shot ui0 0.5
+cliclick c:571,95; shot ui1 1; cliclick c:640,278 w:1200 c:796,577; shot ui2 1.5; cliclick c:830,555; shot ui3 3; shot ui4 6; procs; T 6 osascript -e 'tell application "System Events" to get frontmost of process "camtux"'; ls -la /Applications | grep -i camtux; stat -f %Sm /Applications/CamTux.app/Contents/MacOS/camtux; ls -d $TMPDIR/camtux* 2>/dev/null
