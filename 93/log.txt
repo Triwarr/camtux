@@ -1,6 +1,0 @@
-sys|kTCCServiceScreenCapture|2|4
-usr|kTCCServiceMicrophone|0|2
-  Duration: 00:00:05.47, bitrate: 1536 kb/s
-[Parsed_volumedetect_0 @ 0x60000363c300] max_volume: -91.0 dB
-second take, already refused
-exit 0

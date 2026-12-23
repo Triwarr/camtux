@@ -1,0 +1,13 @@
+      14
+BlackHole 2ch
+1: idle, red close button
+--left
+2: AppleEvent quit (= Dock menu Quit) during a recording
+14928   ??  S      0:00.39 /Applications/CamTux.app/Contents/MacOS/camtux
+15327   ??  S      0:00.04 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protocol_whitelist file,pi
+--left
+== recording-2026-12-23_11-31-53: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 4.666667 1024,768,30/1,140
+   microphone.wav 5.013333 
+   system-audio.wav 5.013333 
+exit 0
