@@ -196,4 +196,6 @@ Slow, stuck or strange, and all shortcuts.
 
 Is something missing or unclear? [Tell us](https://github.com/Triwarr/camtux/issues/new), or in CamTux: **Help › Report a problem or idea…**
 
-This guide is for CamTux 0.12. What changed in each version is in the [changelog](../../CHANGELOG.md).
+This guide is also in CamTux itself: **Help › User guide**. For a small **?** in every panel, tick **Help › Enable tutorial**.
+
+It is for CamTux 0.13. What changed in each version is in the [changelog](../../CHANGELOG.md).

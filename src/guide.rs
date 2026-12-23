@@ -185,7 +185,9 @@ impl Guide {
             let body = md.split_once("\n# ").map_or(md.as_str(), |b| b.1);
             let body = body.split_once('\n').map_or("", |b| b.1);
             let body = body.split("\n## How do I").next().unwrap_or(body);
-            let blocks = parse(body);
+            let mut blocks = parse(body);
+            // (what is only for getting around on the web page)
+            blocks.retain(|b| !matches!(b, Block::Item(_, _, s) if matches!(s.first(), Some(Span::Link(_, to)) if to.starts_with('#'))) && !(*name == HOME && matches!(b, Block::Title(..))));
             let mut w = String::new();
             words(&blocks, &mut w);
             pages.push(Page { name, title, blocks, words: w.to_lowercase() });
@@ -497,6 +499,7 @@ fn mark(ui: &mut egui::Ui) -> bool {
     let b = egui::Button::new(RichText::new("?").size(12.0).strong().color(BG0)).fill(ACCENT).corner_radius(10).min_size(vec2(20.0, 20.0));
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(3.0, 0.0);
+        ui.spacing_mut().interact_size.y = 20.0;
         ui.add(b).on_hover_text("How this works").clicked()
     })
     .inner

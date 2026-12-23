@@ -29,5 +29,8 @@
 
 Right-click almost anything to see what you can do with it.
 
+> [!TIP]
+> Tick **Help › Enable tutorial** for a small **?** in every panel. It opens the page of this guide about that panel.
+
 ---
 ← [Your first video in 5 minutes](../1-start/first-video.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Record your screen](../2-record/screen.md) →

@@ -2706,6 +2706,10 @@ impl App {
             self.guide = None;
             return;
         }
+        // (while reading, keys don't edit the project behind the guide)
+        if self.guide.is_some() && self.changelog.is_none() {
+            return;
+        }
         // (the changelog is on top of the others)
         if self.changelog.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.changelog = None;
@@ -3363,7 +3367,7 @@ impl App {
             egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
                 let room = (ctx.content_rect().height() - 110.0).max(200.0);
                 egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| self.help_mark(ui, "2-record/screen"));
+                    self.help_mark(ui, "2-record/screen");
                     self.record_dialog_ui(ui)
                 });
             });
@@ -3394,7 +3398,7 @@ impl App {
             egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).show(ctx, |ui| {
                 // (the same size for every kind: the buttons stay put)
                 ui.set_min_size(egui::vec2(420.0, 270.0));
-                ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| self.help_mark(ui, "7-export-save/export"));
+                self.help_mark(ui, "7-export-save/export");
                 let (pw, ph) = (self.project.width as f32, self.project.height as f32);
                 let d = self.export_dialog.as_mut().unwrap();
                 ui.label(RichText::new("Video").weak().small());

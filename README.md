@@ -22,7 +22,7 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 ![The CamTux editor: tool rail and panels on the left, preview in the centre, properties on the right, timeline along the bottom](docs/screenshot.png)
 
 > **New to CamTux?** The [**user guide**](docs/guide/README.md) answers the most common questions, and shows
-> step by step, with pictures, how to do things.
+> step by step, with pictures, how to do things. It is in CamTux as well: *Help › User guide*.
 
 ## Highlights
 
@@ -260,6 +260,7 @@ double-click a point to remove it.
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
 | `help.rs` | Help menu, shortcuts window, About |
 | `links.rs`, `log.rs` | Opening web pages, problem reports; the log with timings and the kind of computer |
+| `guide.rs` | The user guide inside CamTux (from `docs/guide`), and the "?" marks |
 | `pack.rs` | A project with all its media in one file: packing, unpacking |
 | `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
 

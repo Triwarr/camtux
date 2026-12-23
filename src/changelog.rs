@@ -302,7 +302,7 @@ mod tests {
                 Block::Item(0, vec![p("see "), Span::Link("#4".into(), "https://x.y/4".into()), p(" and "), p("a file")]),
             ]
         );
-        assert_eq!(spans("a [ b ** c ` d"), [p("a [ b ** c ` d")]);
+        assert_eq!(spans("a [ b ** c ` d", false), [p("a [ b ** c ` d")]);
     }
 
     /// The update's changelog has every version since this one; without it,
