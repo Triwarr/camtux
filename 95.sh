@@ -67,4 +67,11 @@ for n,l in ((n,l) for n,l in snd.items() if l):
 P
 }
 listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
-cliclick c:36,346; shot bf1 1.5; 
+fresh; screenok; rm -rf ~/Library/Application\ Support/camtux/autosave
+python3 - <<'P'
+import json,os
+f=os.path.expanduser('~/Library/Application Support/camtux/settings.json'); d=json.load(open(f)); d['narration_plays']=False; json.dump(d,open(f,'w'))
+P
+open ~/demo/demo.camtux; sleep 6; ~/scroll 36 250 -20 20; sleep 1.5; cliclick c:36,346 w:1000 c:151,292; sleep 4; cliclick c:571,323; sleep 2.5; shot bj1 0; afplay ~/beep.wav; shot bj2 0; sleep 0.5; hot; sleep 3
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2; cp ~/demo/demo.camtux $OUT/narr.json; f=$(ls -t ~/Movies/CamTux/narration/*.wav | head -1); echo beep at $(aon $f); ffprobe -v error -show_entries format=duration -of csv=p=0 $f
+pkill -x camtux; cp ~/demo-orig.camtux ~/demo/demo.camtux
