@@ -1,4 +1,0 @@
-== x86_64: lame
-== x86_64: zimg
-== x86_64: dav1d
-exit 0
