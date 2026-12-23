@@ -34,8 +34,4 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cliclick c:365,78; sleep 1; pgrep -f "Capture screen" >/dev/null && echo "still recording after 2nd click on red button"
-cliclick c:511,38; sleep 1; cliclick c:365,78; sleep 2; pgrep -f "Capture screen" >/dev/null && echo "still recording after 3rd click"
-hot; shot ah1 5; pgrep -f "Capture screen" >/dev/null || echo "stopped by shortcut"
-cliclick c:343,78 w:1500 c:400,622; sleep 9; cliclick c:933,738; shot ah2 3; cliclick c:365,78; sleep 3;  pgrep -f "Capture screen" >/dev/null && echo "thumbnail route: still recording after red button"; shot ah3 0
-quitc; shot ah4 5; left
+cliclick c:470,588 w:500 c:433,589 w:500; shot am1 0.3; date; cliclick c:400,711; shot am2 1; shot am3 3; uptime; left | cut -c1-120
