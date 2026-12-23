@@ -1,0 +1,13 @@
+demo.camtux
+logo.png
+music.mp3
+screen.mp4
+voice.wav
+
+real	0m0.261s
+user	0m0.016s
+sys	0m0.017s
+240, 36, 1440, 928
+Apple, CamTux
+About This Mac, System Information, missing value, System Settings…, 1 update, App Store, missing value, Recent Items, missing value, Force Quit…, Force Quit CamTux, missing value, Sleep, Restart…, Restart, Shut Down…, Shut Down, missing value, Lock Screen, Log Out runner…, Log Out runner, missing value, About camtux, missing value, Services, Hide camtux, Hide Others, Show All, missing value, Quit camtux, Quit and Keep Windows
+exit 0
