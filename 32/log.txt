@@ -1,0 +1,26 @@
+kTCCServiceMicrophone|com.triwarr.camtux|2|4
+kTCCServiceCamera|com.triwarr.camtux|2|4
+kTCCServicePostEvent|com.triwarr.camtux|2|4
+kTCCServiceScreenCapture|com.triwarr.camtux|0|4
+kTCCServiceScreenCapture|com.triwarr.camtux|2|4
+kTCCServiceAccessibility|com.triwarr.camtux|2|4
+kTCCServicePostEvent|com.triwarr.camtux|2|4
+kTCCServiceSystemPolicyAllFiles|com.triwarr.camtux|2|4
+kTCCServiceMicrophone|com.triwarr.camtux|0|2
+0.11.0
+2026-12-23 10:47:30.606658+0000 0x45756    Default     0x50c86              147    0    tccd: [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=161, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.fr
+2026-12-23 10:47:30.609020+0000 0x45756    Default     0x50c86              147    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=161.534, subject=com.triwarr.camtux,
+2026-12-23 10:47:34.200440+0000 0x45756    Default     0x5049f              147    0    tccd: [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=15057.5, attribution={requesting={TCCDProcess: identifier=com.triwarr.camtux, pid=15057, auid=501, euid=501, binary_
+2026-12-23 10:47:34.203303+0000 0x45756    Default     0x5049f              147    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=15057.5, subject=com.triwarr.camtux,
+2026-12-23 10:47:34.216878+0000 0x45adf    Default     0x50ee1              147    0    tccd: [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=161.545, attribution={accessing={TCCDProcess: identifier=com.triwarr.camtux, pid=15057, auid=501, euid=501, binary_p
+2026-12-23 10:47:34.216888+0000 0x45adf    Default     0x50ee1              147    0    tccd: [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=161, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.fr
+2026-12-23 10:47:34.218389+0000 0x45adf    Default     0x50ee1              147    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=161.545, subject=com.triwarr.camtux,
+2026-12-23 10:47:34.219563+0000 0x45adf    Default     0x50ee1              147    0    tccd: [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.triwarr.camtux, type: 0: 0x51691a100 at /Applications/CamTux.app
+2026-12-23 10:47:34.244481+0000 0x45756    Default     0x5049f              147    0    tccd: [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.triwarr.camtux, type: 0: 0x516918900 at /Applications/CamTux.app
+2026-12-23 10:47:34.252103+0000 0x45756    Default     0x5049f              147    0    tccd: [com.apple.TCC:access] Notifying for access  kTCCServiceScreenCapture for target PID[15057], responsiblePID[15057], responsiblePath: /Applications/CamTux.app to UID: 
+2026-12-23 10:47:34.459565+0000 0x45adc    Default     0x50f4e              147    0    tccd: [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.triwarr.camtux, type: 0: 0x516918000 at /Applications/CamTux.app
+2026-12-23 10:47:34.512375+0000 0x45756    Default     0x50f4e              147    0    tccd: [com.apple.TCC:events] Publishing <TCCDEvent: type=Modify, service=kTCCServiceScreenCapture, identifier_type=Bundle ID, identifier=com.triwarr.camtux> to 0 subscriber
+2026-12-23 10:47:35.115418+0000 0x45adc    Default     0x50ee9              147    0    tccd: [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=161.553, attribution={accessing={TCCDProcess: identifier=com.triwarr.camtux, pid=15057, auid=501, euid=501, binary_p
+2026-12-23 10:47:35.115440+0000 0x45adc    Default     0x50ee9              147    0    tccd: [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=161, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.fr
+2026-12-23 10:47:35.117544+0000 0x45adc    Default     0x50ee9              147    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=161.553, subject=com.triwarr.camtux,
+exit 0
