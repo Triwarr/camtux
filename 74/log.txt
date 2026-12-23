@@ -1,0 +1,8 @@
+cmd+m: true, 240, 36, 1440, 928, false, false
+open: true, 240, 36, 1440, 928, false, false
+cmd+h: false, 240, 36, 1440, 928, false, false
+open: true, 240, 36, 1440, 928, false, false
+cmd+w: true, 240, 36, 1440, 928, false, false
+ctrl-cmd-f: true, 240, 36, 1440, 928, false, false
+63866
+exit 0
