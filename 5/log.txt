@@ -1,4 +1,0 @@
-cargo 0
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 2m 36s
-installed
-exit 0

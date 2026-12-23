@@ -1,0 +1,5 @@
+8f996eb WIP: quit at once when there's nothing to ask
+cargo 0
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 2m 03s
+installed
+exit 0
