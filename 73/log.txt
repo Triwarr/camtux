@@ -1,0 +1,9 @@
+16 17
+== recording-2026-12-23_11-14-51: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 1.133333 1024,768,30/1,34
+   microphone.wav 1.536000 
+   system-audio.wav 1.546667 
+76361   ??  S      0:01.08 /Applications/CamTux.app/Contents/MacOS/camtux
+76718   ??  S      0:00.06 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protoc
+--left
+{"layer":false,"samples":[[-0.6427818,900.0,600.0,0,0]],"images":[]}exit 0
