@@ -25,7 +25,4 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-cliclick c:618,349; shot n3 1; cliclick c:618,804; shot n4 1; cliclick c:618,278; sleep 0.5; cliclick c:969,321; shot n5 9; T 5 osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'
-T 5 osascript -e 'tell application "Safari" to quit'; open -a CamTux; sleep 1; code 53; sleep 0.5
-cliclick c:571,95 w:700 c:622,355; shot n6 1.5; code 53; sleep 0.5
-cliclick c:80,15 w:700 c:120,48; shot n7 2; key w "command down"; sleep 0.5; shot n8 0
+code 53; sleep 0.5; cliclick c:960,900; key l; sleep 1; key k; key s; sleep 0.6; cliclick c:571,95 w:800 c:640,278 w:1200 c:784,590; shot uh1 0.3; for i in $(seq 1 40); do sleep 1; ls -la /Applications | grep -i camtux; mount | grep -i camtux; [ $i = 3 ] && shot uh2 0; [ $i = 12 ] && shot uh3 0; [ $i -ge 14 ] && break; done; uptime; ls -lad /Applications/*amTux* /Applications/.*amtux* 2>/dev/null; date
