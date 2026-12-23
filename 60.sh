@@ -33,5 +33,8 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-open -e "$REPO/README.md"; sleep 2; open -a CamTux; sleep 1
-cliclick c:343,78 w:1500 c:560,275 w:600; shot y1 0; cliclick c:480,342 w:600; shot y2 0
+quitc; shot ad0 2; left; pkill -x camtux; sleep 1
+open -a CamTux; sleep 4; discard; echo "A: yellow button, back by the Dock"
+cliclick c:34,38; sleep 3; shot ad1 0; cliclick c:762,738; sleep 2; cliclick c:72,78; shot ad2 1.5; cliclick kp:esc
+echo "B: area button"
+cliclick c:343,78 w:1500; shot ad3 0; cliclick c:552,309; shot ad4 6; cliclick c:762,738; sleep 3; cliclick m:560,400; shot ad5 1.5; cliclick c:72,78; shot ad6 1
