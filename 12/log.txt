@@ -1,4 +1,0 @@
-Successfully reset AudioCapture approval status for com.triwarr.camtux
-  Duration: 00:00:07.70, bitrate: 1536 kb/s
-[Parsed_volumedetect_0 @ 0x600001450000] max_volume: -8.9 dB
-exit 0
