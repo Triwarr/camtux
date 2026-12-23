@@ -1,2 +1,0 @@
-packaging/macos/desk-server.sh: line 32: 46386 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$(cat "in/$n.limit" 2>/dev/null || echo 120)" bash "$RUNNER_TEMP/in/$n.sh"
-27:35: execution error: Dock got an error: AppleEvent timed out. (-1712)
