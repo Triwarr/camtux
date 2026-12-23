@@ -1,3 +1,0 @@
-narration
-recording-2026-12-23_12-03-46
-exit 0
