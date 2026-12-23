@@ -1,3 +1,0 @@
-b37fc61 WIP: Mac package in its own workflow
-ls: /Users/runner/work/_temp/bld.done: No such file or directory
-exit 1
