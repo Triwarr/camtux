@@ -1,0 +1,291 @@
+10:40  up 58 mins, 1 user, load averages: 0.70 2.21 3.62
+ProductName:		macOS
+ProductVersion:		15.8.3
+BuildVersion:		24H241
+runner
+/Users/runner
+total 0
+drwxrwxr-x  36 root    admin  1152 Dec 23 10:33 .
+drwxr-xr-x  22 root    wheel   704 Nov  5 07:31 ..
+-rw-r--r--   1 root    wheel     0 Nov  5 07:31 .localized
+drwxr-xr-x   3 runner  staff    96 Dec 23 10:33 CamTux.app
+drwxr-xr-x@  3 runner  admin    96 Dec  2 20:35 Firefox.app
+drwxr-xr-x   3 runner  wheel    96 Dec  2 00:26 Google Chrome for Testing.app
+drwxr-xr-x@  3 runner  admin    96 Dec  2 04:31 Google Chrome.app
+drwxr-xr-x@  3 runner  admin    96 Dec  9 20:05 Microsoft Edge.app
+drwxr-xr-x   3 root    wheel    96 Dec 15 03:51 PowerShell.app
+drwxr-xr-x@ 10 root    wheel   320 Dec 15 05:09 Python 3.11
+drwxr-xr-x@ 10 root    wheel   320 Dec 15 05:10 Python 3.12
+drwxr-xr-x@ 10 root    wheel   320 Dec 15 05:10 Python 3.13
+drwxr-xr-x@ 10 root    wheel   320 Dec 15 05:10 Python 3.14
+drwxr-xr-x@ 10 root    wheel   320 Dec 15 05:10 Python 3.15
+lrwxr-xr-x@  1 root    wheel    54 Nov  5 07:31 Safari.app -> ../System/Cryptexes/App/System/Applications/Safari.app
+drwxr-xr-x   3 root    wheel    96 Nov  5 07:31 Utilities
+lrwxr-xr-x   1 runner  admin    26 Dec 15 05:01 Xcode_16.0.0.app -> /Applications/Xcode_16.app
+lrwxr-xr-x   1 runner  admin    26 Dec 15 05:01 Xcode_16.0.app -> /Applications/Xcode_16.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode_16.1.0.app -> /Applications/Xcode_16.1.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:03 Xcode_16.1.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode_16.2.0.app -> /Applications/Xcode_16.2.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:03 Xcode_16.2.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode_16.3.0.app -> /Applications/Xcode_16.3.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:03 Xcode_16.3.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode_16.4.0.app -> /Applications/Xcode_16.4.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:03 Xcode_16.4.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:03 Xcode_16.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:08 Xcode_26.0.1.app
+lrwxr-xr-x   1 runner  admin    30 Dec 15 05:01 Xcode_26.0.app -> /Applications/Xcode_26.0.1.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:08 Xcode_26.1.1.app
+lrwxr-xr-x   1 runner  admin    30 Dec 15 05:01 Xcode_26.1.app -> /Applications/Xcode_26.1.1.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode_26.2.0.app -> /Applications/Xcode_26.2.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:08 Xcode_26.2.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode_26.3.0.app -> /Applications/Xcode_26.3.app
+drwxr-xr-x   3 runner  staff    96 Dec 15 04:08 Xcode_26.3.app
+lrwxr-xr-x   1 runner  admin    28 Dec 15 05:01 Xcode.app -> /Applications/Xcode_16.4.app
+/Users/runner/demo:
+total 3512
+drwxr-xr-x   7 runner  staff      224 Dec 23 10:20 .
+drwxr-x---+ 41 runner  staff     1312 Dec 23 10:20 ..
+-rw-r--r--@  1 runner  staff    14940 Dec 23 10:20 demo.camtux
+-rw-r--r--   1 runner  staff   147435 Dec 23 10:20 logo.png
+-rw-r--r--   1 runner  staff   112449 Dec 23 10:20 music.mp3
+-rw-r--r--   1 runner  staff   361780 Dec 23 10:20 screen.mp4
+-rw-r--r--   1 runner  staff  1152078 Dec 23 10:20 voice.wav
+
+/Users/runner/Movies:
+total 0
+drwx------   5 runner  staff   160 Dec 23 10:25 .
+drwxr-x---+ 41 runner  staff  1312 Dec 23 10:20 ..
+-rw-r--r--   1 runner  staff     0 Dec 14 04:08 .localized
+drwxr-xr-x   4 runner  staff   128 Dec 23 10:26 CamTux
+drwxr-xr-x   4 runner  staff   128 Dec 15 03:59 TV
+
+/Users/runner/Movies/CamTux:
+total 0
+drwxr-xr-x  4 runner  staff  128 Dec 23 10:26 .
+drwx------  5 runner  staff  160 Dec 23 10:25 ..
+drwxr-xr-x  6 runner  staff  192 Dec 23 10:25 recording-2026-12-23_10-25-45
+drwxr-xr-x  6 runner  staff  192 Dec 23 10:26 recording-2026-12-23_10-26-11
+
+/Users/runner/work/camtux/camtux/dist:
+total 133720
+drwxr-xr-x   3 runner  staff        96 Dec 23 10:33 .
+drwxr-xr-x  28 runner  staff       896 Dec 23 10:30 ..
+-rw-r--r--@  1 runner  staff  68460953 Dec 23 10:33 CamTux-0.11.0-macos.dmg
+Apple Virtual Sound Device
+BlackHole 2ch
+Null Audio Device
+Apple Virtual Sound Device
+BlackHole 2ch
+Null Audio Device
+BlackHole 2ch
+BlackHole 2ch
+/Users/runner/Library/Application Support/com.apple.TCC/TCC.db
+kTCCServiceLiverpool|com.apple.voicebankingd|0|4
+kTCCServiceLiverpool|com.apple.securityd|2|4
+kTCCServiceLiverpool|com.apple.syncdefaultsd|2|4
+kTCCServiceLiverpool|com.apple.ScreenTimeAgent|2|4
+kTCCServiceLiverpool|com.apple.transparencyd|2|4
+kTCCServiceLiverpool|com.apple.imagent|2|4
+kTCCServiceLiverpool|com.apple.passd|2|4
+kTCCServiceLiverpool|com.apple.assistant.assistantd|2|4
+kTCCServiceUbiquity|com.apple.weather.widget|2|4
+kTCCServiceUbiquity|com.apple.stocks.widget|2|4
+kTCCServiceLiverpool|com.apple.triald|2|4
+kTCCServiceLiverpool|com.apple.routined|2|4
+kTCCServiceLiverpool|com.apple.protectedcloudstorage.protectedcloudkeysyncing|2|4
+kTCCServiceUbiquity|com.apple.Spotlight|2|4
+kTCCServiceUbiquity|com.apple.finder|2|4
+kTCCServiceLiverpool|com.apple.StatusKitAgent|2|4
+kTCCServiceLiverpool|com.apple.cloudphotod|2|4
+kTCCServiceLiverpool|com.apple.cloudpaird|2|4
+kTCCServiceLiverpool|com.apple.amsengagementd|2|4
+kTCCServiceLiverpool|com.apple.CloudTelemetryService.xpc|2|4
+kTCCServiceLiverpool|com.apple.identityservicesd|2|4
+kTCCServiceLiverpool|com.apple.Maps|2|4
+kTCCServiceLiverpool|com.apple.avatarsd|2|4
+kTCCServiceLiverpool|com.apple.Passbook|2|4
+kTCCServiceLiverpool|com.apple.findmy.findmylocateagent|2|4
+kTCCServiceLiverpool|com.apple.knowledge-agent|2|4
+kTCCServiceLiverpool|com.apple.donotdisturbd|2|4
+kTCCServiceLiverpool|com.apple.icloud.searchpartyuseragent|2|4
+kTCCServiceLiverpool|com.apple.siriknowledged|2|4
+kTCCServiceLiverpool|com.apple.shortcuts|2|4
+kTCCServiceLiverpool|com.apple.appleaccountd|2|4
+kTCCServiceLiverpool|com.apple.stickersd|2|4
+kTCCServiceLiverpool|com.apple.willowd|2|4
+kTCCServiceLiverpool|com.apple.UsageTrackingAgent|2|4
+kTCCServiceLiverpool|com.apple.suggestd|2|4
+kTCCServiceLiverpool|com.apple.sociallayerd|2|4
+kTCCServiceLiverpool|com.apple.Safari|2|4
+kTCCServiceLiverpool|com.apple.accessibility.heard|2|4
+kTCCServiceLiverpool|com.apple.biomesyncd|2|4
+kTCCServiceLiverpool|com.apple.textinput.KeyboardServices|2|4
+kTCCServiceUbiquity|com.apple.identityservicesd|2|4
+kTCCServiceUbiquity|com.apple.imagent|2|4
+kTCCServiceUbiquity|com.apple.weather|2|5
+kTCCServiceLiverpool|com.apple.homeenergyd|2|4
+kTCCServiceAccessibility|com.apple.Terminal|2|0
+kTCCServiceAppleEvents|/Library/Application Support/Veertu/Anka/addons/ankarund|2|3
+kTCCServiceAppleEvents|/Library/Application Support/Veertu/Anka/addons/ankarund|2|3
+kTCCServiceAppleEvents|/Library/Application Support/Veertu/Anka/addons/ankarund|2|3
+kTCCServiceAppleEvents|/bin/bash|2|0
+kTCCServiceAppleEvents|/bin/bash|2|0
+kTCCServiceAppleEvents|/usr/bin/osascript|2|0
+kTCCServiceAppleEvents|/usr/bin/osascript|2|0
+kTCCServiceAppleEvents|/opt/hca/hosted-compute-agent|2|3
+kTCCServiceAppleEvents|/opt/hca/hosted-compute-agent|2|3
+kTCCServiceAppleEvents|/opt/hca/start_hca.sh|2|0
+kTCCServiceAppleEvents|/usr/libexec/sshd-keygen-wrapper|2|0
+kTCCServiceAppleEvents|/usr/libexec/sshd-keygen-wrapper|2|3
+kTCCServiceAppleEvents|/usr/libexec/sshd-keygen-wrapper|2|3
+kTCCServiceAppleEvents|/usr/local/opt/runner/provisioner/provisioner|2|3
+kTCCServiceAppleEvents|/usr/local/opt/runner/provisioner/provisioner|2|3
+kTCCServiceAppleEvents|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServiceAppleEvents|com.apple.Terminal|2|0
+kTCCServiceBluetoothAlways|/opt/hca/hosted-compute-agent|2|3
+kTCCServiceBluetoothAlways|/usr/local/opt/runner/provisioner/provisioner|2|3
+kTCCServiceMicrophone|/opt/hca/start_hca.sh|2|0
+kTCCServiceMicrophone|/usr/local/opt/runner/provisioner/provisioner|2|4
+kTCCServiceMicrophone|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServiceMicrophone|com.apple.CoreSimulator.SimulatorTrampoline|2|0
+kTCCServiceScreenCapture|/usr/local/opt/runner/provisioner/provisioner|2|4
+kTCCServiceScreenCapture|com.apple.Terminal|2|4
+kTCCServiceSystemPolicyAllFiles|/opt/hca/start_hca.sh|2|0
+kTCCServiceSystemPolicyAllFiles|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServiceUbiquity|/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/Versions/A/Support/photolibraryd|2|5
+kTCCServiceUbiquity|com.apple.CloudDocs.MobileDocumentsFileProvider|2|0
+kTCCServiceUbiquity|com.apple.PassKitCore|2|5
+kTCCServiceUbiquity|com.apple.TextEdit|2|0
+kTCCServiceUbiquity|com.apple.mail|2|0
+kTCCServiceLiverpool|com.apple.mlhost.CloudWorker|2|4
+kTCCServiceScreenCapture|com.triwarr.camtux|2|4
+kTCCServiceScreenCapture|/bin/bash|2|4
+kTCCServiceScreenCapture|/bin/sh|2|4
+kTCCServiceScreenCapture|/usr/bin/osascript|2|4
+kTCCServiceScreenCapture|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceScreenCapture|/usr/local/bin/cliclick|2|4
+kTCCServiceScreenCapture|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceMicrophone|/bin/bash|2|4
+kTCCServiceMicrophone|/bin/sh|2|4
+kTCCServiceMicrophone|/usr/bin/osascript|2|4
+kTCCServiceMicrophone|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceMicrophone|/usr/local/bin/cliclick|2|4
+kTCCServiceCamera|com.triwarr.camtux|2|4
+kTCCServiceCamera|/bin/bash|2|4
+kTCCServiceCamera|/bin/sh|2|4
+kTCCServiceCamera|/usr/bin/osascript|2|4
+kTCCServiceCamera|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceCamera|/usr/local/bin/cliclick|2|4
+kTCCServiceCamera|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceAudioCapture|/bin/bash|2|4
+kTCCServiceAudioCapture|/bin/sh|2|4
+kTCCServiceAudioCapture|/usr/bin/osascript|2|4
+kTCCServiceAudioCapture|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceAudioCapture|/usr/local/bin/cliclick|2|4
+kTCCServiceAudioCapture|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceAccessibility|com.triwarr.camtux|2|4
+kTCCServiceAccessibility|/bin/bash|2|4
+kTCCServiceAccessibility|/bin/sh|2|4
+kTCCServiceAccessibility|/usr/bin/osascript|2|4
+kTCCServiceAccessibility|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceAccessibility|/usr/local/bin/cliclick|2|4
+kTCCServiceAccessibility|/opt/hca/hosted-compute-agent|2|4
+kTCCServicePostEvent|com.triwarr.camtux|2|4
+kTCCServicePostEvent|/bin/bash|2|4
+kTCCServicePostEvent|/bin/sh|2|4
+kTCCServicePostEvent|/usr/bin/osascript|2|4
+kTCCServicePostEvent|/opt/homebrew/bin/cliclick|2|4
+kTCCServicePostEvent|/usr/local/bin/cliclick|2|4
+kTCCServicePostEvent|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceSystemPolicyAllFiles|com.triwarr.camtux|2|4
+kTCCServiceSystemPolicyAllFiles|/bin/bash|2|4
+kTCCServiceSystemPolicyAllFiles|/bin/sh|2|4
+kTCCServiceSystemPolicyAllFiles|/usr/bin/osascript|2|4
+kTCCServiceSystemPolicyAllFiles|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceSystemPolicyAllFiles|/usr/local/bin/cliclick|2|4
+kTCCServiceSystemPolicyAllFiles|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceMicrophone|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceMicrophone|com.triwarr.camtux|2|2
+/Library/Application Support/com.apple.TCC/TCC.db
+kTCCServiceSystemPolicyAllFiles|/Library/Application Support/Veertu/Anka/addons/ankarund|0|5
+kTCCServiceDeveloperTool|com.apple.Terminal|0|4
+kTCCServiceAccessibility|/opt/hca/start_hca.sh|2|0
+kTCCServiceAccessibility|/usr/libexec/sshd-keygen-wrapper|2|4
+kTCCServiceAccessibility|/usr/local/opt/runner/provisioner/provisioner|2|4
+kTCCServiceAccessibility|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServiceAccessibility|com.apple.Terminal|2|0
+kTCCServiceAccessibility|com.apple.dt.Xcode-Helper|2|0
+kTCCServiceAppleEvents|/bin/bash|2|0
+kTCCServiceAppleEvents|/opt/hca/hosted-compute-agent|2|3
+kTCCServiceAppleEvents|/usr/local/opt/runner/provisioner/provisioner|2|3
+kTCCServiceAppleEvents|com.apple.Terminal|2|0
+kTCCServiceAppleEvents|/usr/bin/osascript|2|0
+kTCCServiceAppleEvents|/usr/bin/osascript|2|0
+kTCCServiceAppleEvents|/bin/bash|2|0
+kTCCServiceAppleEvents|/opt/hca/hosted-compute-agent|2|0
+kTCCServiceBluetoothAlways|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceBluetoothAlways|/usr/local/opt/runner/provisioner/provisioner|2|4
+kTCCServiceMicrophone|/opt/hca/start_hca.sh|2|0
+kTCCServiceMicrophone|/usr/local/opt/runner/provisioner/provisioner|2|4
+kTCCServiceMicrophone|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServicePostEvent|/Library/Application Support/Veertu/Anka/addons/ankarund|2|4
+kTCCServicePostEvent|/opt/hca/start_hca.sh|2|0
+kTCCServicePostEvent|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServiceScreenCapture|/usr/local/opt/runner/provisioner/provisioner|2|4
+kTCCServiceSystemPolicyAllFiles|/opt/hca/start_hca.sh|2|0
+kTCCServiceSystemPolicyAllFiles|/usr/libexec/sshd-keygen-wrapper|0|4
+kTCCServiceSystemPolicyAllFiles|/usr/local/opt/runner/runprovisioner.sh|2|0
+kTCCServiceSystemPolicyAllFiles|com.apple.Terminal|2|4
+kTCCServiceSystemPolicyAllFiles|com.microsoft.wdav|2|4
+kTCCServiceSystemPolicyAllFiles|com.microsoft.wdav.epsext|2|4
+kTCCServiceSystemPolicyNetworkVolumes|/bin/bash|2|0
+kTCCServiceSystemPolicyNetworkVolumes|com.apple.Terminal|2|4
+kTCCServiceScreenCapture|/bin/bash|2|4
+kTCCServiceScreenCapture|/bin/sh|2|4
+kTCCServiceScreenCapture|/usr/bin/osascript|2|4
+kTCCServiceScreenCapture|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceScreenCapture|/usr/local/bin/cliclick|2|4
+kTCCServiceMicrophone|com.triwarr.camtux|2|4
+kTCCServiceMicrophone|/bin/bash|2|4
+kTCCServiceMicrophone|/bin/sh|2|4
+kTCCServiceMicrophone|/usr/bin/osascript|2|4
+kTCCServiceMicrophone|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceMicrophone|/usr/local/bin/cliclick|2|4
+kTCCServiceMicrophone|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceCamera|com.triwarr.camtux|2|4
+kTCCServiceCamera|/bin/bash|2|4
+kTCCServiceCamera|/bin/sh|2|4
+kTCCServiceCamera|/usr/bin/osascript|2|4
+kTCCServiceCamera|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceCamera|/usr/local/bin/cliclick|2|4
+kTCCServiceCamera|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceAudioCapture|/bin/bash|2|4
+kTCCServiceAudioCapture|/bin/sh|2|4
+kTCCServiceAudioCapture|/usr/bin/osascript|2|4
+kTCCServiceAudioCapture|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceAudioCapture|/usr/local/bin/cliclick|2|4
+kTCCServiceAudioCapture|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceAccessibility|com.triwarr.camtux|2|4
+kTCCServiceAccessibility|/bin/bash|2|4
+kTCCServiceAccessibility|/bin/sh|2|4
+kTCCServiceAccessibility|/usr/bin/osascript|2|4
+kTCCServiceAccessibility|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceAccessibility|/usr/local/bin/cliclick|2|4
+kTCCServiceAccessibility|/opt/hca/hosted-compute-agent|2|4
+kTCCServicePostEvent|com.triwarr.camtux|2|4
+kTCCServicePostEvent|/bin/bash|2|4
+kTCCServicePostEvent|/bin/sh|2|4
+kTCCServicePostEvent|/usr/bin/osascript|2|4
+kTCCServicePostEvent|/opt/homebrew/bin/cliclick|2|4
+kTCCServicePostEvent|/usr/local/bin/cliclick|2|4
+kTCCServiceSystemPolicyAllFiles|com.triwarr.camtux|2|4
+kTCCServiceSystemPolicyAllFiles|/bin/bash|2|4
+kTCCServiceSystemPolicyAllFiles|/bin/sh|2|4
+kTCCServiceSystemPolicyAllFiles|/usr/bin/osascript|2|4
+kTCCServiceSystemPolicyAllFiles|/opt/homebrew/bin/cliclick|2|4
+kTCCServiceSystemPolicyAllFiles|/usr/local/bin/cliclick|2|4
+kTCCServiceSystemPolicyAllFiles|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceScreenCapture|/opt/hca/hosted-compute-agent|2|4
+kTCCServicePostEvent|/opt/hca/hosted-compute-agent|2|4
+kTCCServiceScreenCapture|com.triwarr.camtux|2|4
+exit 0
