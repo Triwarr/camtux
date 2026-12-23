@@ -5,7 +5,7 @@
 
 Serves the packages in DIST_DIR as release 999.0.0 (with "bad", their
 checksums are wrong)."""
-import hashlib, http.server, json, os, re, sys
+import hashlib, http.server, json, os, re, socketserver, sys
 
 dist, port, bad = sys.argv[1], int(sys.argv[2]), "bad" in sys.argv[3:]
 files = {re.sub(r"\d+\.\d+\.\d+", "999.0.0", n): os.path.join(dist, n) for n in os.listdir(dist)}
@@ -29,4 +29,7 @@ class H(http.server.BaseHTTPRequestHandler):
         pass
 
 
-http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+# (not http.server's own server: it looks up this computer's name first, which
+# takes a Mac half a minute)
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("127.0.0.1", port), H).serve_forever()

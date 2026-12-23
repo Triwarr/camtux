@@ -47,7 +47,7 @@ sleep 4; if pgrep -lx 'ffmpeg|ffprobe' || pgrep -lf camtux-keeper; then die "Cam
 python3 packaging/test-feed.py "$DIST" 8765 & F1=$!
 python3 packaging/test-feed.py "$DIST" 8766 bad & F2=$!
 trap 'kill $F1 $F2 2>/dev/null || true' EXIT
-sleep 2
+for p in 8765 8766; do curl -s --retry 60 --retry-delay 1 --retry-connrefused -o /dev/null "http://127.0.0.1:$p/latest" || die "the test feed doesn't answer"; done
 export CAMTUX_REC_TEST=1
 T=$APP/Contents/Resources/LICENSE.txt
 rm "$T"
