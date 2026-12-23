@@ -44,15 +44,20 @@ fn load_ui_font(ctx: &egui::Context) {
     }
     #[cfg(target_os = "macos")]
     {
-        // the system's own font, and its symbols
+        // the system's own font, in the shape made for small text
         if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
-            defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            let tweak = egui::FontTweak { coords: egui::epaint::text::VariationCoords::new([(b"opsz", 17.0), (b"wght", 460.0)]), ..Default::default() };
+            defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes).tweak(tweak)));
             defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
         }
-        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
-            defs.font_data.insert("symbols".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-            for fam in [FontFamily::Proportional, FontFamily::Monospace] {
-                defs.families.entry(fam).or_default().push("symbols".into());
+        // symbols the interface uses (✦ ➚ ⌖ ♫ ◉ …); without these macOS
+        // answers with its font of placeholder boxes
+        for (name, file) in [("dingbats", "ZapfDingbats.ttf"), ("symbols", "Apple Symbols.ttf")] {
+            if let Ok(bytes) = std::fs::read(std::path::Path::new("/System/Library/Fonts").join(file)) {
+                defs.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+                for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+                    defs.families.entry(fam).or_default().push(name.into());
+                }
             }
         }
     }

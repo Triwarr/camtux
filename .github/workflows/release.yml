@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Linux and Windows packages. A pushed tag (v1.2.3) also publishes
+# Builds the Linux, Windows and Mac packages. A pushed tag (v1.2.3) also publishes
 # them as a GitHub release.
 on:
   push:
@@ -262,9 +262,49 @@ jobs:
           name: windows
           path: dist/*
 
+  mac-ffmpeg:
+    uses: ./.github/workflows/mac-ffmpeg.yml
+
+  mac:
+    needs: mac-ffmpeg
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-ffmpeg
+          path: ff
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.2'
+        run: |
+          set -euo pipefail
+          for t in aarch64 x86_64; do cargo build --release --locked --target $t-apple-darwin; done
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/camtux -output camtux-universal
+          strip camtux-universal
+          chmod +x ff/ffmpeg ff/ffprobe
+      - name: Package
+        run: packaging/macos/bundle.sh camtux-universal ff dist
+      - name: Check the package
+        run: packaging/macos/check.sh dist shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: shots/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/*
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [linux, windows]
+    needs: [linux, windows, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -272,7 +312,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '{linux,windows}'
+          pattern: '{linux,windows,mac}'
           path: dist
           merge-multiple: true
       - name: Publish
@@ -296,8 +336,11 @@ jobs:
             echo "|---|---|---|"
             echo "| **Linux** (x86-64) | \`camtux-$V-linux-x86_64.tar.gz\`: unpack, run \`./install.sh\` | \`CamTux-$V-x86_64.AppImage\`: \`chmod +x\` and run |"
             echo "| **Windows** 10/11 (x64) | \`CamTux-$V-windows-x64-setup.exe\` | \`CamTux-$V-windows-x64-portable.zip\`: unzip, run \`camtux.exe\` |"
+            echo "| **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | \`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications | |"
             echo
-            echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds)."
+            echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds), the Mac app too (GPL, built from source)."
+            echo
+            echo "**Mac:** CamTux isn't registered with Apple, so macOS says it can't check it: click *Done*, then *Open Anyway* in System Settings > Privacy & Security."
             echo
             echo "## What's new"
             awk -v v="$V" '$0 ~ "^## "v" " {f=1; next} f && /^## / {exit} f' CHANGELOG.md

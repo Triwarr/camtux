@@ -10,6 +10,8 @@ ab_glyph = "0.2.33"
 anyhow = "1.0.105"
 dirs = "7.0.0"
 eframe = "0.38.1"
+# (the icons: the same single-colour ones on every system)
+egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] }
 epaint_default_fonts = "0.38.1"
 harfrust = "0.15"
 raw-window-handle = "0.6"

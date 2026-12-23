@@ -629,6 +629,7 @@ dependencies = [
  "cpal",
  "dirs",
  "eframe",
+ "egui",
  "emojis",
  "epaint_default_fonts",
  "harfrust",

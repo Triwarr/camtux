@@ -1,0 +1,67 @@
+name: Mac ffmpeg
+
+# The ffmpeg inside CamTux.app, built from source (once: it is kept until the
+# script changes). The Mac and Release workflows use it.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: src.tar.gz
+          key: mac-ffmpeg-src-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y autoconf automake libtool
+          packaging/macos/ffmpeg.sh sources src
+          tar czf src.tar.gz --exclude .git src
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ffmpeg-sources
+          path: src.tar.gz
+
+  ffmpeg:
+    needs: sources
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ff
+          key: mac-ffmpeg-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+      - uses: actions/download-artifact@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          name: mac-ffmpeg-sources
+      - name: Tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          which nasm cmake ninja meson pkg-config python3 || true
+          python3 -m venv tools
+          tools/bin/pip -q install meson ninja cmake pkgconf
+          which pkg-config || ln -s pkgconf tools/bin/pkg-config
+          echo "$PWD/tools/bin" >> $GITHUB_PATH
+          if ! which nasm; then
+            curl -fsSL --retry 3 -o nasm.tgz https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.gz
+            tar xzf nasm.tgz && cd nasm-2.16.03 && ./configure --prefix="$PWD/../tools" >/dev/null && make -s -j4 >/dev/null 2>&1 && cp nasm ../tools/bin/
+          fi
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          which nasm cmake ninja meson pkg-config
+          tar xzf src.tar.gz
+          packaging/macos/ffmpeg.sh build src ff
+      - run: ff/ffmpeg -hide_banner -version && lipo -archs ff/ffmpeg && du -sh ff
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ffmpeg
+          path: ff
