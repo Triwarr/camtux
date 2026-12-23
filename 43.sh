@@ -10,8 +10,12 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 # me name secs [x y w h] : start measuring; mee name: wait
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
-# middle, twice; J K L
-cliclick c:960,350; code 53
-cliclick c:780,692; shot mid0 1; me mid 9 700 300 64 36; code 49; mee mid; code 49; shot mid1 0.5
-# resize small
-T 8 osascript -e 'tell application "System Events" to tell process "camtux" to set size of window 1 to {960,600}'; shot small 2
+qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
+open -a CamTux ~/clips/hdr.mp4; sleep 7; shot hdr 0; T 8 sips -s format jpeg ~/clips/hdr.mp4 >/dev/null 2>&1; qlmanage -t -s 640 -o $OUT ~/clips/hdr.mp4 >/dev/null 2>&1; qn
+open -a CamTux ~/clips/sync.mp4; sleep 6
+# jkl
+cliclick c:960,900; key l; sleep 4; shot j1 0; key j; sleep 1; shot j2 0; key k; shot j3 1; key j; shot j4 1; code 124; shot j5 1; code 119; shot j6 1; code 115; shot j7 1
+# jump while playing
+me jump 14 700 300 64 36; code 49; sleep 4; cliclick c:900,692; sleep 4; cliclick c:540,692; mee jump; shot j8 0; code 49
+# output change while playing
+code 115; sleep 1; me outp 22 700 300 64 36; code 49; sleep 5; SwitchAudioSource -s "Null Audio Device"; sleep 5; shot j9 0; SwitchAudioSource -s "BlackHole 2ch"; mee outp; code 49; shot j10
