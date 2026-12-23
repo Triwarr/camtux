@@ -33,4 +33,6 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-shot ab1 0; cliclick m:560,560; shot ab2 1.5; cliclick c:560,215; shot ab3 2
+area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
+cat ~/Library/Application\ Support/camtux/settings.json; echo
+cliclick c:400,622; sleep 9; shot ag2 0; cliclick c:762,738; shot ag3 2; shot ag4 2; left; cliclick c:357,78; shot ag5 5; left; info
