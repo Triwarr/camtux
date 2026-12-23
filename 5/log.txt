@@ -1,0 +1,5 @@
+b37fc61 WIP: Mac package in its own workflow
+cargo 0
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 17m 01s
+/Users/runner/work/_temp/bld.done
+exit 0
