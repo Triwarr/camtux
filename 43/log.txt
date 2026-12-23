@@ -1,5 +1,0 @@
-26012   ??  S      0:01.68 /Applications/CamTux.app/Contents/MacOS/camtux
-27665   ??  S      0:00.03 /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio system default /Users/runner/Movies/CamTux/recording-2026-12-23_10-52-18/system-audio.wav
---left
-27672   ??  S<     0:00.07 afplay /Users/runner/beep.wav
-exit 0
