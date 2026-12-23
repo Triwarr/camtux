@@ -46,7 +46,7 @@ fn load_ui_font(ctx: &egui::Context) {
     {
         // the system's own font, in the shape made for small text
         if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
-            let tweak = egui::FontTweak { coords: egui::epaint::text::VariationCoords::new([(b"opsz", 17.0), (b"wght", 460.0)]), ..Default::default() };
+            let tweak = egui::FontTweak { coords: egui::epaint::text::VariationCoords::new([(b"opsz", 20.0), (b"wght", 460.0)]), ..Default::default() };
             defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes).tweak(tweak)));
             defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
         }
