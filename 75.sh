@@ -25,8 +25,11 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-W(){ for i in 1 2 3 4 5 6 7 8; do sleep 0.5; [ -z "$(procs)" ] && { echo "$1: all gone after $i/2 s"; return; }; done; echo "$1: LEFT"; procs; }
-cliclick c:960,900; key l; sleep 2; key s; key k; sleep 0.5
-cliclick rc:1470,1035 w:1000 c:1440,979; shot dq1 2; cliclick c:936,555; sleep 1.5
-cliclick c:279,54; shot dq2 2.5; T 8 osascript -e 'tell application "CamTux" to quit'; shot dq3 3
-open ~/demo/demo.camtux; shot dq4 3; code 53; sleep 0.5; shot dq5 0
+cliclick c:904,568; shot play 8; T 5 osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'; T 8 osascript -e 'tell application "QuickTime Player" to get name of every window'; T 5 osascript -e 'tell application "QuickTime Player" to quit'; pgrep -x "QuickTime Player" && pkill -x "QuickTime Player"
+# AVFoundation playability of exports
+cat > ~/tools/av.swift <<'X'
+import AVFoundation
+for p in CommandLine.arguments.dropFirst() { let a = AVURLAsset(url: URL(fileURLWithPath: p)); let s = DispatchSemaphore(value: 0)
+ Task { let ok = (try? await a.load(.isPlayable)) ?? false; let d = (try? await a.load(.duration).seconds) ?? -1; print(p.split(separator: "/").last!, "playable", ok, d); s.signal() }; s.wait() }
+X
+cd ~/tools; T 90 swiftc av.swift -o av 2>&1 | grep error; T 30 ./av ~/ex/*.*
