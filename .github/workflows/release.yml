@@ -285,12 +285,12 @@ jobs:
     if: needs.mac-ready.outputs.run == ''
     uses: ./.github/workflows/mac-package.yml
 
+  # Linux and Windows don't wait for a Mac: when its package isn't there yet,
+  # `mac-follows` adds it to the release later.
   publish:
     if: >-
       (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-      && !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
-      && (needs.mac-ready.outputs.run != '' || needs.mac.result == 'success')
-    needs: [linux, windows, mac-ready, mac]
+    needs: [linux, windows, mac-ready]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -299,7 +299,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '{linux,windows,mac}'
+          pattern: '{linux,windows}'
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4
@@ -323,7 +323,8 @@ jobs:
           fi
           V=${TAG#v}
           ls -la dist
-          test -f "dist/CamTux-$V-macos.dmg"
+          MAC="\`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications"
+          [ -f "dist/CamTux-$V-macos.dmg" ] || MAC="on its way: it is added here as soon as it is ready"
           (cd dist && sha256sum * > SHA256SUMS.txt)
           {
             echo "## Downloads"
@@ -332,7 +333,7 @@ jobs:
             echo "|---|---|---|"
             echo "| **Linux** (x86-64) | \`camtux-$V-linux-x86_64.tar.gz\`: unpack, run \`./install.sh\` | \`CamTux-$V-x86_64.AppImage\`: \`chmod +x\` and run |"
             echo "| **Windows** 10/11 (x64) | \`CamTux-$V-windows-x64-setup.exe\` | \`CamTux-$V-windows-x64-portable.zip\`: unzip, run \`camtux.exe\` |"
-            echo "| **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | \`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications | |"
+            echo "| **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | $MAC | |"
             echo
             echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds), the Mac app too (GPL, built from source)."
             echo
@@ -342,3 +343,32 @@ jobs:
             awk -v v="$V" '$0 ~ "^## "v" " {f=1; next} f && /^## / {exit} f' CHANGELOG.md
           } > notes.md
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "CamTux $V" --notes-file notes.md
+
+  mac-follows:
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.mac.result == 'success' }}
+    needs: [publish, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: dist
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          V=${TAG#v}
+          test -f "dist/CamTux-$V-macos.dmg"
+          gh release download "$TAG" -p SHA256SUMS.txt -D .
+          (cd dist && sha256sum "CamTux-$V-macos.dmg") >> SHA256SUMS.txt
+          # the package first: its checksum is of no use without it
+          gh release upload "$TAG" "dist/CamTux-$V-macos.dmg"
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release view "$TAG" --json body -q .body > notes.md
+          sed -i "s/on its way: it is added here as soon as it is ready/\`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications/" notes.md
+          gh release edit "$TAG" --notes-file notes.md
