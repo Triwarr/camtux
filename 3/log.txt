@@ -1,0 +1,5 @@
+/Users/runner/work/_temp/bld.done
+Identifier=com.triwarr.camtux
+Signature=adhoc
+TeamIdentifier=not set
+exit 0
