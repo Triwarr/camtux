@@ -1,0 +1,7 @@
+-rw-r--r--@ 1 runner  staff  15476 Dec 23 10:59 d.heic
+    compatible_brands: mif1MiPrmiafMiHBheic
+  Duration: N/A, start: 0.000000, bitrate: N/A
+  Stream #0:0[0x1]: Video: hevc (Main) (hvc1 / 0x31637668), yuvj420p(pc, smpte170m/unknown/unknown), 500x300, 1 fps, 1 tbr, 1 tbn (default)
+    Side data:
+      Content light level metadata: MaxCLL=203, MaxFALL=64
+exit 0
