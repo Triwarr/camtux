@@ -42,8 +42,9 @@ P
 }
 begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
 brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
-WS='{"region":{"Screen":0},"fps":30,"countdown":0,"minimize":true,"mic":"default","system_audio":true,"record_screen":true}'
-begin "$WS"; N0=$(ls ~/Movies/CamTux | wc -l)
-echo "A: stop after 0.8 s"; hot; sleep 0.8; hot; shot ap1 5; brief 1
-echo "B: at once again, twice in a row"; hot; sleep 4; hot; sleep 0.3; hot; sleep 6; shot ap2 0;  hot; sleep 4; hot; shot ap3 5; echo $N0 $(ls ~/Movies/CamTux | wc -l); brief 3
-echo "C: double press"; hot; hot; shot ap4 5; left | cut -c1-90; echo $(ls ~/Movies/CamTux | wc -l); brief 1
+key() { osascript -e "tell application \"System Events\" to key code $1"; }
+pkill -x Preview; open -a "QuickTime Player" ~/clap.mp4; sleep 3; cliclick c:150,250; key 49
+begin '{"countdown":0,"minimize":true}'
+hot; sleep 12; P=$(pgrep -x camtux | head -1); kill -9 $(ps ax -o pid,command | grep "MacOS/camtux$" | grep -v grep | awk '{print $1}'); for i in 1 2 4 6; do sleep 1; echo "after $i"; left | cut -c1-110; done
+brief 1; cat $(latest)unfinished; echo; cat $(latest)times.json; echo
+open -a CamTux; shot au1 5; shot au2 3
