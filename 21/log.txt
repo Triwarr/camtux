@@ -1,6 +1,0 @@
-autosave
-library
-recent.json
-settings.json
- 4528   ??  T      0:00.01 /private/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/AppTranslocation/908122F4-E5C9-401E-95B9-B7D608B04C02/d/CamTux.app/Contents/MacOS/camtux
-exit 0
