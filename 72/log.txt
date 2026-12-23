@@ -1,0 +1,5 @@
+Finder
+ASN:0x0-0x10010:
+"LSDisplayName"="Finder"
+Finder, camtux
+exit 0
