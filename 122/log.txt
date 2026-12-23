@@ -1,0 +1,7 @@
+[notice] A new release of pip is available: 26.3 -> 26.3.1
+[notice] To update, run: /private/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/tmp.2Jt7rP92Ic.venv/bin/python3.15 -m pip install --upgrade pip
+created: /Users/runner/work/camtux/camtux/dist/CamTux-0.11.0-macos.dmg
+-rw-r--r--@ 1 runner  staff  68081341 Dec 23 12:10 dist/CamTux-0.11.0-macos.dmg
+"disk5" ejected.
+
+exit 0
