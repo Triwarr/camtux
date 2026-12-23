@@ -1,0 +1,21 @@
+kTCCServiceAudioCapture|/usr/local/bin/cliclick|2
+kTCCServiceAudioCapture|/opt/hca/hosted-compute-agent|2
++ true
+sys|kTCCServiceScreenCapture|2|4
+sys|kTCCServiceMicrophone|2|4
+sys|kTCCServiceCamera|2|4
+sys|kTCCServiceAudioCapture|2|4
+sys|kTCCServiceAccessibility|2|4
+sys|kTCCServicePostEvent|2|4
+sys|kTCCServiceSystemPolicyAllFiles|2|4
+usr|kTCCServiceScreenCapture|2|4
+usr|kTCCServiceMicrophone|2|4
+usr|kTCCServiceCamera|2|4
+usr|kTCCServiceAudioCapture|2|4
+usr|kTCCServiceAccessibility|2|4
+usr|kTCCServicePostEvent|2|4
+usr|kTCCServiceSystemPolicyAllFiles|2|4
+BlackHole 2ch
+BlackHole 2ch
+packaging/macos/desk-server.sh: line 32: 42062 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$(cat "in/$n.limit" 2>/dev/null || echo 120)" bash "$RUNNER_TEMP/in/$n.sh"
+exit 142
