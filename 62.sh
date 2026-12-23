@@ -24,6 +24,9 @@ h=240; w=len(b)//3//h; r=[y for y in range(h) if (lambda p:p[1]>150 and p[0]<110
 print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
+wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
 code 53; sleep 0.5
-for f in "774 480 mp3" "831 480 m4a" "889 480 ogg" "949 480 flac" "1008 480 wav" "896 427 gif" "836 427 webm" "774 427 mp4"; do set -- $f; ex $1 $2 $HOME/ex/s.$3; sleep 0.4; y=$(gb); a=$(date +%s); cliclick c:836,$y; sleep 1.5; wt x 200; sleep 0.7; echo "$3 y=$y $(($(date +%s)-a)) s"; shot fin_$3 0; code 53; sleep 0.6; done
-ls -la ~/ex; cp ~/ex/s.* $OUT/; shot after 0
+Q(){ key e "command down"; sleep 0.8; cliclick c:774,427; sleep 0.3; }
+Q; cliclick c:811,582 dd:950,526 w:200 dm:883,526 w:200 du:883,526; echo ~/ex/a.mp4 >/tmp/panel.txt; md5 -q ~/ex/a.mp4; cliclick c:836,687; sleep 5; ls -la ~/ex/.*part* ; shot ca 0; cliclick c:811,583; shot ca1 1; sleep 3; ls -la ~/ex | grep -i part; md5 -q ~/ex/a.mp4; procs
+code 53; sleep 0.5
+Q; echo ~/Desktop/desk.mp4 >/tmp/panel.txt; cliclick c:836,687; sleep 4; key q "command down"; shot cq 1.5; code 53; shot cq2 1; T 6 osascript -e 'tell application "CamTux" to quit'; shot cq3 1.5
