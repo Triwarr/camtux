@@ -1,0 +1,8 @@
+== x86_64: lame
+== x86_64: zimg
+== x86_64: dav1d
+== x86_64: ffmpeg
+total 0
+drwxr-xr-x   2 runner  staff   64 Dec 23 09:16 .
+drwxr-xr-x  24 runner  staff  768 Dec 23 09:27 ..
+exit 0
