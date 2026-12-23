@@ -16,4 +16,5 @@ info() { local d=${1:-$(latest)}; echo "== $d"; ls -la "$d"; for f in "$d"/*.mp4
 hot() { osascript -e 'tell application "System Events" to key code 19 using {command down, shift down}'; }
 quitc() { osascript -e 'tell application "CamTux" to activate' -e 'delay 0.5' -e 'tell application "System Events" to keystroke "q" using command down'; }
 discard() { cliclick c:470,438 w:800 c:500,450 w:500; }
-fresh; open -a CamTux; sleep 4; shot n0 0; discard; cliclick c:343,78 w:1500; shot n1 0.5; cliclick c:400,594; shot n2 4.5; cliclick c:571,323; shot n3 2; tcc; shot n4 2
+beep() { ( afplay ~/beep.wav >/dev/null 2>&1 & ); }
+fresh; screenok; open -a CamTux; sleep 4; discard; cliclick c:343,78 w:1500 c:438,220 w:400 c:560,359 w:500 c:530,427 w:500; shot t0 0.5; cliclick c:400,594; shot t1 2; cliclick c:452,323; shot t2 4.5; shot t3 2; beep; sleep 1; shot t4 1; tcc; left
