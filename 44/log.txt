@@ -1,0 +1,5 @@
+[1m[92m   Compiling[0m camtux v0.11.0 (/Users/runner/work/camtux/camtux)
+target/release/deps/camtux-cfa9a662da67286b.read_fonts-82d135f1aaa78664.read_fonts.a0aa78160488308e-cgu.06.rcgu.o.rcgu.o
+ 9:53  up 55 mins, 1 user, load averages: 11.48 10.53 9.66
+/Users/runner/work/_temp/in/44.sh: line 5: target/release/deps/camtux-cfa9a662da67286b.read_fonts-82d135f1aaa78664.read_fonts.a0aa78160488308e-cgu.06.rcgu.o.rcgu.o: Permission denied
+exit 0

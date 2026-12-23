@@ -1,2 +1,0 @@
-Finder, camtux
-exit 0
