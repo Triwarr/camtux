@@ -1,2 +1,0 @@
-after quit
-exit 0
