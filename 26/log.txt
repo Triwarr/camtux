@@ -1,2 +1,0 @@
-11710   ??  T      0:00.01 /Applications/CamTux.app/Contents/MacOS/camtux
-exit 0
