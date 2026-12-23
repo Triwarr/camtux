@@ -1,3 +1,3 @@
 export PATH="$REPO/ff:/usr/local/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
 shot() { sleep ${2:-0.4}; screencapture -x "$OUT/$1.png" && sips -s format jpeg -s formatOptions 70 "$OUT/$1.png" --out "$OUT/$1.jpg" >/dev/null && rm "$OUT/$1.png"; }
-cd $REPO; uptime; ps aux | sort -k3 -nr | head -8 | cut -c1-150; sysctl hw.ncpu hw.memsize
+cd $REPO; tail -1 build.log | cut -c1-300; ls -la target/release/camtux; uptime;  grep -c Compiling build.log
