@@ -9,7 +9,7 @@
 use crate::model::Project;
 use crate::player::Gate;
 use crate::render::{GiveUp, Renderer};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -56,6 +56,10 @@ impl Asked {
         let (me, switch, from) = (self.clone(), self.switch.load(Ordering::SeqCst), Instant::now());
         Arc::new(move || me.switch.load(Ordering::SeqCst) != switch || (me.any.load(Ordering::SeqCst) != asked && from.elapsed() > LONG))
     }
+    /// Has nothing been started or stopped since?
+    fn is_newest_switch(&self, asked: u64) -> bool {
+        self.any.load(Ordering::SeqCst) == asked
+    }
     /// Called off by anything newer.
     fn give_up(&self, asked: u64) -> GiveUp {
         let me = self.clone();
@@ -72,6 +76,7 @@ impl Asked {
 pub struct PreviewWorker {
     tx: Sender<Req>,
     asked: Asked,
+    late: Arc<AtomicU32>,
     pub latest: Arc<Mutex<Option<Frame>>>,
 }
 
@@ -107,8 +112,15 @@ impl PreviewWorker {
         let asked = Asked::default();
         let (o2, a1, a2) = (out.clone(), asked.clone(), asked.clone());
         std::thread::spawn(move || refiner(rrx, o2, a1));
-        std::thread::spawn(move || worker(rx, rtx, out, a2));
-        Self { tx, asked, latest }
+        let late: Arc<AtomicU32> = Default::default();
+        let l = late.clone();
+        std::thread::spawn(move || worker(rx, rtx, out, a2, l));
+        Self { tx, asked, late, latest }
+    }
+    /// For how many seconds playback has been waiting for a video that
+    /// hasn't begun to come.
+    pub fn late(&self) -> f64 {
+        self.late.load(Ordering::SeqCst) as f64 / 1000.0
     }
     pub fn still(&self, project: Arc<Project>, t: f64, width: u32) {
         let _ = self.tx.send(Req::Still { project, t, width, asked: self.asked.next(false) });
@@ -116,6 +128,7 @@ impl PreviewWorker {
     /// Play from `t0`, from the gate's start on (the first picture is one of
     /// the things it waits for).
     pub fn play(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
+        self.late.store(0, Ordering::SeqCst);
         let _ = self.tx.send(Req::Play { project, t0, gate, width, asked: self.asked.next(true) });
     }
     pub fn update(&self, project: Arc<Project>) {
@@ -226,7 +239,7 @@ impl Pace {
     }
 }
 
-fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
+fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, late: Arc<AtomicU32>) {
     let mut still_r = Renderer::for_preview(false);
     let mut play_r = Renderer::for_preview(true);
     let mut playing: Option<(Arc<Project>, f64, Arc<Gate>)> = None;
@@ -309,7 +322,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
             Some(Req::Play { project, t0, gate, width, asked: no }) => {
                 play_no = no;
                 still_r.rest();
-                play_r.rest();
+                play_r.rest_for(Some((&project, t0)));
                 primed = false;
                 limit = width.min(PLAY_W);
                 pace.n = 0;
@@ -328,8 +341,14 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
                     // the first picture, however long it takes; the decoders
                     // then read ahead until the start
                     play_r.deadline = None;
-                    play_r.can_give_up(Some(asked.give_up(play_no)));
+                    let (off, g) = (asked.give_up(play_no), gate.clone());
+                    play_r.can_give_up(Some(Arc::new(move || off() || g.start().is_some())));
                     let pm = safe_render(&mut play_r, p, *t0, pace.width.min(limit));
+                    if play_r.gave_up() && gate.start().is_some() {
+                        // it starts without
+                        primed = true;
+                        continue;
+                    }
                     if play_r.gave_up() {
                         // stopped, or started somewhere else: see to that
                         playing = None;
@@ -361,6 +380,9 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
             let t = if *t0 < last { (t0 + el).min(last) } else { t0 + el };
             if let Some(pm) = safe_render(&mut play_r, p, t, pace.width.min(limit)) {
                 out.publish(pm, t, req_no);
+            }
+            if asked.is_newest_switch(play_no) {
+                late.store((play_r.late() * 1000.0) as u32, Ordering::SeqCst);
             }
             // (waiting for a late video doesn't get shorter in a smaller size)
             let took = a.elapsed().saturating_sub(play_r.take_waited()).as_secs_f64();

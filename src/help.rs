@@ -151,13 +151,17 @@ impl App {
             self.show_shortcuts = true;
             ui.close();
         }
-        if ui.button("📖  User guide").on_hover_text(REPO).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{REPO}#readme")));
+        if ui.button("📖  User guide").on_hover_text("Questions and answers, and how to do things step by step. Opens in your browser.").clicked() {
+            crate::links::open(crate::links::GUIDE);
             ui.close();
         }
-        if ui.button("💬  Report a problem or idea…").on_hover_text("Opens the issues page on GitHub").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{REPO}/issues/new")));
+        if ui.button("💬  Report a problem or idea…").on_hover_text("Opens a new issue on GitHub in your browser, with your version of CamTux and what kind of computer you have filled in. Nothing is sent before you press the button there.").clicked() {
+            crate::links::report(false);
             ui.close();
+        }
+        if ui.button("📋  Save log for a report…").on_hover_text("How long things took, and what kind of computer this is. No file names, nothing from your projects. Attach it to a report when CamTux is slow or hangs.").clicked() {
+            ui.close();
+            self.save_log();
         }
         ui.separator();
         if ui.button("✨  What's new…").on_hover_text("The changelog").clicked() {
@@ -172,7 +176,60 @@ impl App {
         }
     }
 
+    /// A copy of the log, and the folder it is in, ready to be dragged to a
+    /// report.
+    pub fn save_log(&mut self) {
+        let d = self.dialog().set_title("Save log for a report").add_filter("Text", &["txt"]).set_file_name(format!("camtux-log-{}.txt", crate::system::stamp()));
+        let Some(p) = d.save_file().and_then(|p| self.with_ending(p, "txt")) else { return };
+        match std::fs::write(&p, crate::log::text()) {
+            Ok(()) => {
+                self.status = format!("Saved {}: drag it into your report on GitHub", p.display());
+                crate::proc::show(&p);
+            }
+            Err(e) => self.error = Some(format!("The log could not be saved: {e}")),
+        }
+    }
+
+    /// CamTux was cut off last time: offer to report that. Only an offer.
+    fn cut_off_window(&mut self, ctx: &egui::Context) {
+        if !self.cut_off || self.recover.is_some() || self.unpack_ask.is_some() || self.pack_job.is_some() || self.error.is_some() || !self.leftovers.is_empty() {
+            return;
+        }
+        let mut done = false;
+        egui::Window::new("CamTux didn't close properly last time").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.label("Do you want to report it on GitHub, so that it can be fixed?");
+            ui.add_space(4.0);
+            ui.label(RichText::new("The report opens in your browser with the end of CamTux's log and what kind of computer you have: how long things took, no file names, nothing from your projects. You can read and change it there, and nothing is sent before you press the button on that page. (It takes a GitHub account.)").color(MUTED).size(12.5));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(crate::theme::primary("Report it…")).clicked() {
+                    crate::links::report(true);
+                    done = true;
+                }
+                if ui.button("Save the log…").clicked() {
+                    self.save_log();
+                    done = true;
+                }
+                if ui.button("Not now").clicked() {
+                    done = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(RichText::new("Don't ask again").color(MUTED)).clicked() {
+                        self.never_report = true;
+                        self.remember_settings();
+                        done = true;
+                    }
+                });
+            });
+        });
+        if done {
+            self.cut_off = false;
+        }
+    }
+
     pub fn help_windows(&mut self, ctx: &egui::Context) {
+        self.cut_off_window(ctx);
         if self.show_shortcuts {
             let mut open = true;
             let room = ctx.content_rect().height() - 120.0;
@@ -224,7 +281,7 @@ impl App {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Free software under the GNU GPL, version 3 or later.\nCopyright © 2026 Triwarr. Uses FFmpeg for video and sound.").size(11.5).color(MUTED));
+                    ui.label(RichText::new("Free software under the GNU GPL, version 3 or later.\nCopyright © 2026 Triwar Design. Uses FFmpeg for video and sound.").size(11.5).color(MUTED));
                     ui.add_space(4.0);
                 });
             });

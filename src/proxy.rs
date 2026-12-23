@@ -186,7 +186,11 @@ fn worker() {
         };
         PROGRESS.store(0, Ordering::Relaxed);
         let st = stamp(&src);
+        let from = std::time::Instant::now();
         let built = st.and_then(|st| std::panic::catch_unwind(|| build(&src, &st)).ok().flatten());
+        if from.elapsed().as_secs() > 0 {
+            crate::log::note(format!("preview copy {} after {:.0} s", if built.is_some() { "made" } else { "not made" }, from.elapsed().as_secs_f64()));
+        }
         let mut g = lock();
         if built.is_none() && HOLD.load(Ordering::SeqCst) && !QUIT.load(Ordering::SeqCst) {
             g.queue.insert(0, src);

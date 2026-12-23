@@ -142,7 +142,7 @@ struct Batch {
 
 /// A project's file that isn't where it was: the same name, or the same
 /// folders, next to the project.
-fn near(dir: &Path, old: &Path) -> Option<PathBuf> {
+pub fn near(dir: &Path, old: &Path) -> Option<PathBuf> {
     // (a project from the other system has the other kind of slashes)
     let text = old.to_string_lossy().replace('\\', "/");
     let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty() && !p.ends_with(':') && *p != "..").collect();
@@ -166,6 +166,8 @@ pub struct Settings {
     pub narration_mic: Option<String>,
     pub narration_plays: bool,
     pub export: Option<ExportDialog>,
+    /// Don't offer to report that CamTux was cut off.
+    pub never_report: bool,
 }
 
 impl Settings {
@@ -263,6 +265,18 @@ pub struct App {
     /// ready (`gate`) that instant lies far ahead: the playhead stands still.
     pub playing: Option<(Instant, f64)>,
     gate: Option<(Arc<Gate>, Instant)>,
+    /// What playing the sound needs to know about its files is being looked
+    /// up; the sound is prepared after that.
+    sound_facts: Option<Receiver<()>>,
+    frame_began: Instant,
+    /// CamTux was cut off last time; and: that is never to be asked about.
+    pub cut_off: bool,
+    pub never_report: bool,
+    /// Saving a copy with all media (true), or unpacking one.
+    pub pack_job: Option<(bool, Arc<crate::pack::Job>)>,
+    pub unpack_ask: Option<crate::pack::Ask>,
+    /// When playback last stopped to wait for something that was late.
+    held: Option<Instant>,
     /// What the running playback shows, and what it sounds like.
     play_base: Option<(Arc<Project>, Arc<Project>)>,
     /// The timeline scrolls along with playback (until the user scrolls).
@@ -572,6 +586,13 @@ impl App {
             playhead: 0.0,
             playing: None,
             gate: None,
+            sound_facts: None,
+            frame_began: Instant::now(),
+            cut_off: crate::log::CUT_OFF.load(std::sync::atomic::Ordering::SeqCst) && !Settings::load().never_report,
+            never_report: Settings::load().never_report,
+            pack_job: None,
+            unpack_ask: None,
+            held: None,
             play_base: None,
             follow: true,
             tl_map: None,
@@ -743,6 +764,11 @@ impl App {
             ctx3.request_repaint();
         });
         app.tools_rx = Some(rx);
+        media::never_wait_here();
+        if let Some(r) = &cc.wgpu_render_state {
+            let i = r.adapter.get_info();
+            crate::log::graphics(format!("{} ({:?}, {:?}, driver {} {})", i.name, i.device_type, i.backend, i.driver, i.driver_info));
+        }
         app.open_files(open);
         // (from its disk image, or the hidden copy macOS makes of a download,
         // it can't keep its permissions nor update itself)
@@ -760,10 +786,10 @@ impl App {
         let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| media::importable().iter().any(|e| is(p, e)));
         let (subs, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| is(p, "srt") || is(p, "vtt"));
         // (anything else isn't for CamTux, whatever the desktop thinks)
-        if let Some(why) = other.iter().find(|p| !is(p, PROJECT_EXT)).and_then(|p| Some(format!("{}: {}", p.file_name().unwrap_or_default().to_string_lossy(), media::why_not(p)?))) {
+        if let Some(why) = other.iter().find(|p| !is(p, PROJECT_EXT) && !is(p, "zip")).and_then(|p| Some(format!("{}: {}", p.file_name().unwrap_or_default().to_string_lossy(), media::why_not(p)?))) {
             self.add_error(why);
         }
-        if let Some(p) = other.iter().find(|p| is(p, PROJECT_EXT)) {
+        if let Some(p) = other.iter().find(|p| is(p, PROJECT_EXT) || is(p, "zip")) {
             // same unsaved-changes prompt as File › Open
             if self.dirty() {
                 self.pending = Some(Pending::OpenPath(p.clone()));
@@ -846,6 +872,9 @@ impl App {
                     } else {
                         None
                     };
+                    if m.has_audio {
+                        media::mono(&m.path);
+                    }
                     let peaks = if m.has_audio { media::peaks(&m.path).ok() } else { None };
                     let path = m.path.clone();
                     ImportResult { media: Ok(m), path, thumb, peaks, place: None, generation, fresh: false, nth: None }
@@ -875,6 +904,10 @@ impl App {
     }
 
     fn open_path_inner(&mut self, p: &Path) {
+        if crate::pack::is_packed(p) {
+            self.open_packed(p);
+            return;
+        }
         match Project::load_with_notes(p) {
             Ok((mut proj, notes)) => {
                 // moved along with the project (another folder, another
@@ -895,6 +928,7 @@ impl App {
                     .collect();
                 self.reset_with(proj, Some(p.to_path_buf()));
                 self.remember_recent(p);
+                crate::log::note(format!("project opened: {:.0} s, {} files, {} tracks, {} clips", self.project.duration(), self.project.media.len(), self.project.tracks.len(), self.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>()));
                 let mut msg = notes.join("\n");
                 if !missing.is_empty() {
                     if !msg.is_empty() {
@@ -955,11 +989,11 @@ impl App {
 
     /// A question or message is open.
     pub fn asking(&self) -> bool {
-        self.pending.is_some() || self.recover.is_some() || self.error.is_some() || self.quit_export || self.remove_sure.is_some() || !self.leftovers.is_empty()
+        self.cut_off || self.pack_job.is_some() || self.unpack_ask.is_some() || self.pending.is_some() || self.recover.is_some() || self.error.is_some() || self.quit_export || self.remove_sure.is_some() || !self.leftovers.is_empty()
     }
 
     pub fn remember_settings(&self) {
-        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone() }.save();
+        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), never_report: self.never_report }.save();
     }
 
     /// An export is being made right now.
@@ -979,6 +1013,7 @@ impl App {
         name.push(format!(".{ext}"));
         let path = path.with_file_name(name);
         if path.exists() {
+            crate::log::DIALOG.store(true, std::sync::atomic::Ordering::Relaxed);
             let q = rfd::MessageDialog::new()
                 .set_title("CamTux")
                 .set_description(format!("{} already exists.\n\nReplace it?", path.display()))
@@ -1023,7 +1058,7 @@ impl App {
             Pending::New => self.reset_with(Project::default(), None),
             Pending::OpenPath(p) => self.open_path(&p),
             Pending::Open => {
-                if let Some(p) = self.dialog().add_filter("CamTux project", &[PROJECT_EXT]).pick_file() {
+                if let Some(p) = self.dialog().add_filter("CamTux project", &[PROJECT_EXT, "zip"]).pick_file() {
                     self.open_path(&p);
                 }
             }
@@ -1051,6 +1086,7 @@ impl App {
     }
 
     pub fn plain_dialog(&self) -> rfd::FileDialog {
+        crate::log::DIALOG.store(true, std::sync::atomic::Ordering::Relaxed);
         let d = rfd::FileDialog::new();
         match &self.window {
             Some(w) => d.set_parent(w),
@@ -1071,7 +1107,7 @@ impl App {
     /// Files dropped on the window: a project opens; media goes to the Media
     /// bin, and onto the end of the timeline when dropped on the timeline.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, at: Option<egui::Pos2>) {
-        let (proj, media): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.extension().map(|e| e == PROJECT_EXT).unwrap_or(false));
+        let (proj, media): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(PROJECT_EXT) || e.eq_ignore_ascii_case("zip")));
         if let Some(p) = proj.first() {
             // same unsaved-changes prompt as File › Open
             if self.dirty() {
@@ -1598,8 +1634,24 @@ impl App {
     /// Start playing at the playhead, with or without the timeline's sound.
     pub fn play_from_here(&mut self, sound: bool) {
         let gate = Gate::new(if sound { 2 } else { 1 });
+        self.sound_facts = None;
         if sound {
-            self.audio.start(&self.project, self.playhead, &gate);
+            let ask = export::AudioPreview::unknown(&self.project, self.playhead);
+            if ask.is_empty() {
+                self.audio.start(&self.project, self.playhead, &gate);
+            } else {
+                // (never here: the window would stand still meanwhile)
+                self.audio.stop();
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let jobs: Vec<_> = ask.into_iter().map(|p| std::thread::spawn(move || media::mono(&p))).collect();
+                    for j in jobs {
+                        let _ = j.join();
+                    }
+                    let _ = tx.send(());
+                });
+                self.sound_facts = Some(rx);
+            }
         }
         let p = Arc::new(self.project.clone());
         self.preview.play(p.clone(), self.playhead, gate.clone(), self.preview_width);
@@ -1764,6 +1816,7 @@ impl App {
     pub fn stop_playback(&mut self) {
         self.play_until = None;
         self.gate = None;
+        self.sound_facts = None;
         if self.playing.take().is_some() {
             // (on the picture that is seen, not somewhere in the middle of it)
             let (fps, end) = (self.project.fps.max(1) as f64, self.project.duration());
@@ -1796,12 +1849,22 @@ impl App {
     /// minimised or hidden and `ui` doesn't.
     fn advance_playhead(&mut self) {
         if let Some((gate, asked)) = &self.gate {
-            // something is stuck: better late than never
-            if gate.start().is_none() && asked.elapsed().as_secs() >= 6 {
+            if self.sound_facts.as_ref().is_some_and(|rx| rx.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
+                self.sound_facts = None;
+                self.audio.start(&self.project, self.playhead, gate);
+            }
+            // Something is stuck: better late than never. (Not too soon:
+            // what isn't ready now would be late all along. While narrating
+            // the voice is recorded already.)
+            let most = if self.narration.is_some() { 6 } else { 45 };
+            if gate.start().is_none() && asked.elapsed().as_secs() >= most {
                 gate.force();
             }
             if let Some(start) = gate.start() {
+                let clips = self.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+                crate::log::note(format!("playback: ready after {:.2} s (at {:.0} s of {:.0}, {} tracks, {clips} clips, {} fps)", asked.elapsed().as_secs_f64(), self.playhead, self.project.duration(), self.project.tracks.len(), self.project.fps));
                 self.gate = None;
+                self.held = Some(Instant::now());
                 if let Some(p) = &mut self.playing {
                     p.0 = start;
                 }
@@ -1809,6 +1872,19 @@ impl App {
                     n.began = start;
                 }
             }
+        }
+        // A video that takes long to open, or sound that isn't there: the
+        // clock waits for it, so that everything stays together. (Not all the
+        // time, on a computer that can't keep up at all.)
+        if self.playing.is_some()
+            && self.gate.is_none()
+            && self.narration.is_none()
+            && self.held.is_none_or(|h| h.elapsed().as_secs_f64() > 4.0)
+            && (self.preview.late() > 0.35 || self.audio.hungry())
+        {
+            crate::log::note(format!("playback waits: {}", if self.preview.late() > 0.35 { "a video isn't there yet" } else { "the sound ran dry" }));
+            self.restart_playback();
+            return;
         }
         if let Some((clock, t0)) = self.playing {
             self.playhead = t0 + clock.elapsed().as_secs_f64();
@@ -1818,6 +1894,11 @@ impl App {
                 self.stop_playback();
             }
         }
+    }
+
+    /// Playback was asked for a moment ago and isn't ready yet.
+    pub fn getting_ready(&self) -> bool {
+        self.gate.as_ref().is_some_and(|(_, asked)| asked.elapsed().as_millis() > 400)
     }
 
     fn update_preview(&mut self, ctx: &egui::Context) {
@@ -2060,6 +2141,7 @@ impl App {
     }
 
     fn launch_recorder(&mut self) {
+        crate::log::note(format!("recording starts: {} fps", self.rec_settings.fps));
         let (tx, rx) = channel();
         let s = self.rec_settings.clone();
         std::thread::spawn(move || {
@@ -2390,6 +2472,7 @@ impl App {
     /// Read a recording's files, all of them, before any is put on the
     /// timeline.
     fn import_recording(&mut self, f: RecordedFiles) {
+        crate::log::note(format!("recording stopped: {} files, {} remarks", f.takes.len(), f.troubles.len()));
         self.rec_report.extend(f.troubles.iter().cloned());
         if f.takes.is_empty() {
             self.error = Some(format!("The recording produced no usable files ({}).\n{}", f.dir.display(), std::mem::take(&mut self.rec_report).join("\n")));
@@ -2569,6 +2652,9 @@ impl App {
         if self.error.take().is_some() {
         } else if self.pending.take().is_some() {
             self.updater.restart = false;
+        } else if std::mem::take(&mut self.cut_off) {
+        } else if self.unpack_ask.take().is_some() || self.pack_job.is_some() {
+            self.stop_packing();
         } else if self.remove_sure.take().is_some() {
         } else if std::mem::take(&mut self.quit_export) {
             // (it goes on exporting)
@@ -2853,6 +2939,10 @@ impl App {
                 if ui.add(egui::Button::new("Save as…").shortcut_text(crate::system::keys("Ctrl+Shift+S"))).clicked() {
                     self.save(true);
                 }
+                if ui.add_enabled(!busy, egui::Button::new("Save a copy with all media…")).on_hover_text("One file with the project and every video, sound and picture in it: as a backup, or to take to another computer").clicked() {
+                    ui.close();
+                    self.pack_dialog();
+                }
                 ui.separator();
                 if ui.add(egui::Button::new("Import media…").shortcut_text(crate::system::keys("Ctrl+I"))).clicked() {
                     self.import_dialog();
@@ -3117,6 +3207,7 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.scopes_window(ctx);
         self.help_windows(ctx);
+        self.pack_windows(ctx);
         self.update_window(ctx);
         self.changelog_window(ctx);
         if let Some(file) = self.recover.clone() {
@@ -3750,6 +3841,7 @@ impl eframe::App for App {
     /// working during a minimised recording.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let ctx = ctx.clone();
+        self.frame_began = Instant::now();
         if self.playing.is_some() {
             // (`ui` doesn't run while the window is minimised or hidden)
             self.advance_playhead();
@@ -3841,6 +3933,10 @@ impl eframe::App for App {
                     "changelog" => self.open_changelog(),
                     "update" => self.updater.open(&ctx),
                     "about" => self.show_about = true,
+                    "guide" => crate::links::open(crate::links::GUIDE),
+                    "report" => crate::links::report(false),
+                    "log" => self.save_log(),
+                    "pack" => self.pack_dialog(),
                     _ => {}
                 }
             }
@@ -3909,6 +4005,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         crate::proxy::shutdown();
+        self.end_packing();
+        crate::log::end();
         self.updater.stop();
         if let Some(r) = self.updater.handover() {
             self.preview.stop();
@@ -4062,6 +4160,25 @@ impl eframe::App for App {
         self.picked = (self.selected, self.selected_zoom);
         self.track_undo(&ctx);
         self.update_preview(&ctx);
+        if !crate::log::DIALOG.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            crate::log::slow("one picture of the window (it stood still)", self.frame_began.elapsed(), 0.4);
+        }
+        // web pages are opened our own way (see `links`)
+        let mut pages = vec![];
+        ctx.output_mut(|o| {
+            o.commands.retain(|c| match c {
+                egui::OutputCommand::OpenUrl(u) => {
+                    pages.push(u.url.clone());
+                    false
+                }
+                _ => true,
+            })
+        });
+        pages.iter().for_each(|u| crate::links::open(u));
+        if let Some(u) = crate::links::failed() {
+            ctx.copy_text(u.clone());
+            self.add_error(format!("No web browser could be opened for this page:\n\n{u}\n\nThe address is copied: paste it in your browser."));
+        }
     }
 }
 
@@ -4452,6 +4569,62 @@ mod user_tests {
         // one step back brings back A's length, and nothing else
         u.key(Key::Z, CTRL);
         assert!((u.clip(a).duration - 5.0).abs() < 1e-6);
+    }
+
+    /// Issues #3 and #4: on a computer where every helper program takes a
+    /// second and more to start (busy, or a virus scanner looks at each), the
+    /// window never stands still, and what plays stays in step over the cuts.
+    #[test]
+    fn slow_helpers_dont_break_playback() {
+        let dir = std::env::temp_dir().join(format!("camtux-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // (`media::test_delay` holds up everything about this file)
+        let v = dir.join("takes-long-1200.mp4");
+        assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=30,geq=lum='16+floor(T)*7':cb=128:cr=128", "-f", "lavfi", "-i", "sine=d=30", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+        let mut u = User::new();
+        let mut m = media::probe(&v, 900).unwrap();
+        m.id = u.a.project.new_id();
+        media::forget_facts(&v);
+        let id = m.id;
+        u.a.project.media.push(m);
+        // every clip begins somewhere else in the file: second 4, 9, 14…
+        for i in 0..5 {
+            let mut c = u.a.project.make_clip(ClipContent::Media { media_id: id }, i as f64 * 2.0, 2.0);
+            c.src_in = 4.0 + i as f64 * 5.0;
+            u.a.project.tracks[0].clips.push(c);
+        }
+        let from = Instant::now();
+        u.key(Key::Space, NONE);
+        let (mut longest, mut last, mut wrong, mut seen, mut serial) = (0.0f64, Instant::now(), vec![], 0, 0);
+        let mut said = false;
+        while u.a.playing.is_some() && from.elapsed().as_secs() < 60 {
+            u.wait(1);
+            said |= u.sees("Getting ready to play");
+            longest = longest.max(last.elapsed().as_secs_f64());
+            last = Instant::now();
+            if u.a.gate.is_none()
+                && u.a.playing.is_some()
+                && let Some(f) = u.a.preview.latest.lock().unwrap().as_ref()
+                && f.serial > serial
+            {
+                serial = f.serial;
+                seen += 1;
+                // which second of the file is it, and which should it be?
+                let i = ((f.h / 2 * f.w + f.w / 2) * 4) as usize;
+                let is = (f.rgba[i] as f64 * 219.0 / 255.0 / 7.0).round();
+                let should = |t: f64| (4.0 + (t / 2.0).floor() * 5.0 + t % 2.0).floor();
+                if ![-0.15, 0.0, 0.1].iter().any(|d| (is - should((f.t + d).clamp(0.0, 9.99))).abs() < 0.6) {
+                    wrong.push((f.t, is));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        eprintln!("SLOW: {:.1} s for 10 s, {seen} pictures, {} wrong, the window stood still for {longest:.2} s at most", from.elapsed().as_secs_f64(), wrong.len());
+        assert!(u.a.playing.is_none() && u.a.playhead > 9.9, "never came to the end: {}", u.a.playhead);
+        assert!(said, "nothing said that it takes a moment");
+        assert!(longest < 0.8, "the window stood still for {longest} s");
+        assert!(seen > 60 && wrong.len() * 8 < seen, "{} of {seen} pictures were of another moment: {wrong:?}", wrong.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Typing, then moving something: two steps to undo, and the keyboard is

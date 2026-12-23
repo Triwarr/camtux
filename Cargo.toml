@@ -1,6 +1,6 @@
 [package]
 name = "camtux"
-version = "0.11.0"
+version = "0.12.0"
 license = "GPL-3.0-or-later"
 description = "Screen recorder and video/audio editor for Linux, Windows and macOS"
 edition = "2024"
@@ -23,6 +23,7 @@ serde_json = "1.0.157"
 sha2 = "0.11"
 tiny-skia = "0.12.0"
 unicode-bidi = "0.3.18"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -43,7 +44,7 @@ ttf-parser = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 cpal = { version = "0.18", features = ["realtime"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Power", "Win32_System_JobObjects", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_JobObjects", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_System_Console"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

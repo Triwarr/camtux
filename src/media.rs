@@ -171,7 +171,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
             "-v",
             "error",
             "-show_entries",
-            &format!("format=duration:stream=codec_type,duration,{SIZE_ENTRIES}:stream_disposition=attached_pic"),
+            &format!("format=duration:stream=codec_type,duration,channels,color_transfer,{SIZE_ENTRIES}:stream_disposition=attached_pic"),
             "-of",
             "json",
         ])
@@ -187,6 +187,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
     let mut has_video = false;
     let mut has_audio = false;
     let (mut w, mut h) = (0u32, 0u32);
+    let (mut one, mut hdr) = (None, None);
     let mut dur = v["format"]["duration"]
         .as_str()
         .and_then(|s| s.parse::<f64>().ok())
@@ -201,16 +202,29 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
                     }
                     if !has_video {
                         (w, h) = shown_size(s);
+                        hdr = Some(is_hdr(s["color_transfer"].as_str().unwrap_or("")));
                     }
                     has_video = true;
                 }
-                Some("audio") => has_audio = true,
+                Some("audio") => {
+                    if !has_audio {
+                        one = s["channels"].as_i64().map(|n| n == 1);
+                    }
+                    has_audio = true;
+                }
                 _ => {}
             }
             if dur <= 0.0 {
                 dur = s["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0);
             }
         }
+    }
+    // (what playback asks about it later is known now)
+    if let Some(one) = one {
+        MONO.note(path, one);
+    }
+    if let Some(hdr) = hdr {
+        HDR.note(path, hdr);
     }
     let is_image = IMAGE_EXTS.contains(&ext.as_str()) && !(ext == "gif" && dur > 0.2);
     let kind = if is_image {
@@ -246,50 +260,98 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
 /// often goes on a little longer than the picture).
 pub const HOLD_LAST: &str = "tpad=stop=-1:stop_mode=clone";
 
+type FactKey = (PathBuf, u64);
+
+/// Something about files that ffprobe has to be asked for, remembered.
+struct Fact(std::sync::Mutex<std::collections::BTreeMap<FactKey, bool>>);
+
+static MONO: Fact = Fact::new();
+static HDR: Fact = Fact::new();
+
+impl Fact {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(std::collections::BTreeMap::new()))
+    }
+    fn key(path: &Path) -> FactKey {
+        (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+    }
+    fn note(&self, path: &Path, yes: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(Self::key(path), yes);
+    }
+    fn known(&self, path: &Path) -> Option<bool> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&Self::key(path)).copied()
+    }
+    /// The answer; `ask` finds it out (which can take long: a helper program
+    /// has to start) unless this is the interface's own thread.
+    fn get(&self, path: &Path, ask: impl FnOnce() -> bool) -> bool {
+        self.known(path).unwrap_or_else(|| {
+            if ON_SCREEN.get() {
+                return false;
+            }
+            #[cfg(test)]
+            test_delay(&path.to_string_lossy());
+            let yes = ask();
+            self.note(path, yes);
+            yes
+        })
+    }
+}
+
+/// Tests: pretend a helper program takes long to start for this file
+/// ("takes-long-1200.mp4": 1.2 seconds).
+#[cfg(test)]
+pub fn test_delay(path: &str) {
+    if let Some(ms) = path.split_once("takes-long-").and_then(|(_, r)| r.split_once('.')).and_then(|(n, _)| n.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+#[cfg(test)]
+pub fn forget_facts(path: &Path) {
+    for f in [&MONO, &HDR] {
+        f.0.lock().unwrap().remove(&Fact::key(path));
+    }
+}
+
+thread_local! {
+    static ON_SCREEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// This thread draws the window: it never waits for a helper program.
+pub fn never_wait_here() {
+    ON_SCREEN.set(true);
+}
+
+/// Is everything known that playing this file's sound needs?
+pub fn sound_known(path: &Path) -> bool {
+    MONO.known(path).is_some()
+}
+
 /// Filter for the sound of a file with one channel: heard at full strength on
 /// both sides. (ffmpeg's own way makes it 3 dB quieter.) Empty for
 /// everything else. Ends in a comma.
 pub fn mono(path: &Path) -> &'static str {
-    type Known = std::sync::Mutex<std::collections::HashMap<(PathBuf, u64), bool>>;
-    static KNOWN: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
-    let key = (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
-    let known = KNOWN.get_or_init(Default::default);
-    let was = known.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
-    let one = was.unwrap_or_else(|| {
+    let one = MONO.get(path, || {
         let mut c = ffprobe();
-        c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", "-protocol_whitelist", PROTOCOLS]).arg(path);
-        let one = output_within(c, READ_LIMIT).is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',') == "1");
-        known.lock().unwrap_or_else(|e| e.into_inner()).insert(key, one);
-        one
+        c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0"]).arg(path);
+        output_within(c, READ_LIMIT).is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',') == "1")
     });
     if one { "pan=stereo|c0=c0|c1=c0," } else { "" }
+}
+
+fn is_hdr(transfer: &str) -> bool {
+    transfer.contains("smpte2084") || transfer.contains("arib-std-b67")
 }
 
 /// Filters that bring an HDR video (most newer phones record that) back to
 /// ordinary colours; without them it looks grey and washed out. Empty for
 /// everything else. Ends in a comma.
 pub fn sdr(path: &Path) -> &'static str {
-    type Known = std::sync::Mutex<std::collections::HashMap<(PathBuf, u64), bool>>;
-    static KNOWN: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
     static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let key = (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
-    let known = KNOWN.get_or_init(Default::default);
-    let known = |new: Option<bool>| {
-        let mut k = known.lock().unwrap_or_else(|e| e.into_inner());
-        match new {
-            Some(hdr) => k.insert(key.clone(), hdr),
-            None => k.get(&key).copied(),
-        }
-    };
-    let hdr = known(None).unwrap_or_else(|| {
+    let hdr = HDR.get(path, || {
         let mut c = ffprobe();
         c.args(["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0"]).arg(path);
-        let hdr = output_within(c, READ_LIMIT).is_ok_and(|o| {
-            let t = String::from_utf8_lossy(&o.stdout);
-            t.contains("smpte2084") || t.contains("arib-std-b67")
-        });
-        known(Some(hdr));
-        hdr
+        output_within(c, READ_LIMIT).is_ok_and(|o| is_hdr(&String::from_utf8_lossy(&o.stdout)))
     });
     // (an ffmpeg built without zimg can't do it)
     if hdr && *CAN.get_or_init(|| ffmpeg().arg("-filters").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(" zscale "))) {

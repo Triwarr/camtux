@@ -44,6 +44,8 @@ pub struct VideoDecoder {
     born: Instant,
     /// The frame that was wanted last.
     asked: Option<i64>,
+    /// Since when a picture of it is wanted.
+    wanted: Option<Instant>,
     /// So many frames it may be ahead, having left some out.
     jumped: i64,
     /// Milliseconds until its first frame was there (0 = not yet).
@@ -52,7 +54,10 @@ pub struct VideoDecoder {
 
 /// How long a decoder may take to its first frame before another one is
 /// tried. (A 4K file far from its key frame takes seconds.)
-const STARTUP_LIMIT: f64 = 15.0;
+const STARTUP_LIMIT: f64 = 40.0;
+/// Decoders are started at most this far ahead of the playhead, in seconds,
+/// however long they take to start.
+const MOST_LEAD: f64 = 20.0;
 
 /// Wait for a stopped ffmpeg on another thread: a big one takes tens of
 /// milliseconds to go, a frame or two of the playback.
@@ -115,13 +120,17 @@ enum Frames {
 /// Frames a preview decoder keeps ready.
 const READ_AHEAD: usize = 8;
 
-fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>) -> Frames {
+fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>, #[cfg_attr(not(test), allow(unused_variables))] path: &Path) -> Frames {
     let (tx, rx) = sync_channel::<(i64, Vec<u8>)>(frames);
     let skip_to = Arc::new(AtomicI64::new(0));
     let skip = skip_to.clone();
     let (back_tx, back) = channel::<Vec<u8>>();
     let born = Instant::now();
+    #[cfg(test)]
+    let path = path.to_string_lossy().to_string();
     std::thread::spawn(move || {
+        #[cfg(test)]
+        media::test_delay(&path);
         let mut spare: Option<Vec<u8>> = None;
         for n in 0i64.. {
             let mut buf = spare.take().or_else(|| back.try_recv().ok()).filter(|b| b.len() == size).unwrap_or_else(|| vec![0; size]);
@@ -191,7 +200,7 @@ impl VideoDecoder {
         let first_after = Arc::new(AtomicU32::new(0));
         Some(Self {
             child: Some(child),
-            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone()) } else { Frames::Pipe(stdout) },
+            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone(), path) } else { Frames::Pipe(stdout) },
             w,
             h,
             fps,
@@ -206,6 +215,7 @@ impl VideoDecoder {
             born: Instant::now(),
             first_after,
             asked: None,
+            wanted: None,
             jumped: 0,
         })
     }
@@ -235,7 +245,7 @@ impl VideoDecoder {
     /// has made sure this decoder gets there). With a deadline, the newest
     /// frame there is by then, even if it is an older one. The time spent
     /// waiting is added to `waited`.
-    fn frame_at(&mut self, t: f64, patience: &Patience, waited: &mut std::time::Duration) -> Option<&Pixmap> {
+    fn frame_at(&mut self, t: f64, patience: &Patience, waited: &mut std::time::Duration) {
         let target = self.index(t);
         while self.next_idx <= target && !self.eof {
             match &mut self.frames {
@@ -294,7 +304,6 @@ impl VideoDecoder {
             skip.store(to, Ordering::Relaxed);
             self.asked = Some(target);
         }
-        if self.have { Some(&self.cur) } else { None }
     }
 }
 
@@ -708,6 +717,9 @@ pub struct Renderer {
     gave_up: bool,
     /// Time spent waiting for videos.
     waited: std::time::Duration,
+    /// How long the picture being drawn has been waiting for a video that
+    /// hasn't begun to come, in seconds.
+    late: f64,
     /// How long a file took to its first frame, by size.
     startup: HashMap<(PathBuf, u32, u32), f64>,
     /// Pictures being loaded meanwhile.
@@ -1068,7 +1080,11 @@ impl Renderer {
         self.ready_decoder(clip_id, m, src_t, &want, false)?;
         let patience = Patience { deadline: self.deadline, give_up: self.give_up.clone() };
         let d = self.decoders.get_mut(&clip_id)?;
-        let fr = d.frame_at(src_t, &patience, &mut self.waited);
+        d.frame_at(src_t, &patience, &mut self.waited);
+        if d.next_idx == 0 && !d.eof && d.first_after.load(Ordering::Relaxed) == 0 {
+            self.late = self.late.max(d.wanted.get_or_insert_with(Instant::now).elapsed().as_secs_f64());
+        }
+        let fr = d.have.then_some(&d.cur);
         if self.give_up.as_ref().is_some_and(|g| g()) {
             self.gave_up = true;
         }
@@ -1109,6 +1125,7 @@ impl Renderer {
             let ms = d.first_after.load(Ordering::Relaxed);
             if ms > 1 {
                 self.startup.insert((d.src.clone(), d.w, d.h), ms as f64 / 1000.0);
+                crate::log::slow("opening a video", std::time::Duration::from_millis(ms as u64), 1.0);
                 d.first_after.store(1, Ordering::Relaxed);
             }
         }
@@ -1144,14 +1161,15 @@ impl Renderer {
                 // while the clock runs, a decoder that starts here is late
                 // before its first frame: start it where the playhead will be
                 let lead = if running && !early {
-                    let takes = self.startup.get(&(m.path.clone(), w, h)).copied().unwrap_or(0.2);
-                    (takes * 1.25).clamp(0.25, 6.0) * want.speed
+                    (self.takes(m) * 1.25).clamp(0.25, MOST_LEAD) * want.speed
                 } else {
                     0.0
                 };
                 let mut d = VideoDecoder::new(path, src_t.max(0.0) + lead, w, h, want.fps, self.realtime, self.read_ahead())?;
                 d.src = m.path.clone();
-                d.ahead = if want.proxy.is_some() { 0.75 } else { 3.0 } * want.speed.max(1.0);
+                // (reading on is quicker than starting again: a lot, where
+                // starting takes long)
+                d.ahead = if want.proxy.is_some() { 0.75f64 } else { 3.0 }.max(self.takes(m) * 1.5) * want.speed.max(1.0);
                 d.lead = if early { 1e-3 } else { lead };
                 d
             }
@@ -1178,6 +1196,11 @@ impl Renderer {
         Some(())
     }
 
+    /// How long this file takes to its first frame, in seconds.
+    fn takes(&self, m: &MediaItem) -> f64 {
+        self.startup.iter().filter(|(k, _)| k.0 == m.path).map(|(_, s)| *s).reduce(f64::max).unwrap_or(0.2)
+    }
+
     fn read_ahead(&self) -> usize {
         match (self.preview, &self.give_up) {
             (true, _) => READ_AHEAD,
@@ -1195,9 +1218,24 @@ impl Renderer {
         self.gave_up = false;
     }
 
+    /// How long the last picture has been waiting for a video that hasn't
+    /// begun to come, in seconds (0: nothing is late).
+    pub fn late(&self) -> f64 {
+        self.late
+    }
+
     /// Let go of the decoders; pictures and fonts stay loaded.
     pub fn rest(&mut self) {
-        self.decoders.clear();
+        self.rest_for(None);
+    }
+
+    /// The same, before playing from `t` on: those that are ready for a clip
+    /// that comes later stay.
+    pub fn rest_for(&mut self, next: Option<(&Project, f64)>) {
+        self.late = 0.0;
+        self.decoders.retain(|id, d| {
+            next.is_some_and(|(p, t)| d.next_idx == 0 && !d.eof && p.clip(*id).is_some_and(|c| c.start > t && (d.start - c.src_at(c.start).max(0.0) - d.lead).abs() < 0.01 && d.lead < 0.01))
+        });
         self.image_bad.clear();
         self.deadline = None;
     }
@@ -1216,9 +1254,11 @@ impl Renderer {
     /// stop at the cut to wait for them.
     fn prewarm(&mut self, p: &Project, t: f64, k: f32, z: f32, used: &mut Vec<Id>) {
         const AHEAD: f64 = 1.5;
+        let slowest = self.startup.values().copied().fold(0.0, f64::max);
+        let ahead = (slowest * 1.6 + 0.5).clamp(AHEAD, MOST_LEAD);
         let mut started = 0;
         for track in p.tracks.iter().filter(|tr| !tr.hidden) {
-            for clip in track.clips.iter().filter(|c| !c.hide_video && c.start > t && c.start <= t + AHEAD) {
+            for clip in track.clips.iter().filter(|c| !c.hide_video && c.start > t && c.start <= t + ahead) {
                 let Some(m) = clip.media_id().and_then(|id| p.media(id)) else { continue };
                 if m.kind == MediaKind::Image {
                     self.image(m);
@@ -1246,7 +1286,7 @@ impl Renderer {
                             then >= at - 0.05 && then <= at + (clip.start - t) * clip.speed + 0.3
                         }
                     });
-                if !mine && (carried || started >= 2) {
+                if !mine && (carried || started >= 2 || (clip.start > t + AHEAD && self.decoders.len() >= 8)) {
                     continue;
                 }
                 if !mine {
@@ -1626,6 +1666,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, p: &Project, t: f64, out_w: u32) -> Pixmap {
+        self.late = 0.0;
         let out_w = out_w.clamp(2, 8192);
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
         let k = out_w as f32 / p.width as f32;

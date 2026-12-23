@@ -1717,10 +1717,14 @@ impl Project {
         if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
             anyhow::bail!("not a CamTux project file");
         }
-        let s = std::fs::read_to_string(path)?;
+        Self::parse(&std::fs::read_to_string(path)?)
+    }
+
+    /// The same from the text of a project file.
+    pub fn parse(s: &str) -> anyhow::Result<(Project, Vec<String>)> {
         // (the version first: a newer project may hold things this version
         // can't even read)
-        let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("The file is damaged, or it isn't a CamTux project ({e})."))?;
+        let v: serde_json::Value = serde_json::from_str(s).map_err(|e| anyhow::anyhow!("The file is damaged, or it isn't a CamTux project ({e})."))?;
         let format = v["version"].as_u64().unwrap_or(1);
         let app = v["app"].as_str().unwrap_or("").to_string();
         if format > FORMAT as u64 {

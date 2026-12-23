@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.12.0 — 2026-12-24
+
+**Playback on a computer that is slow, busy or hot** ([#3](https://github.com/Triwarr/camtux/issues/3),
+[#4](https://github.com/Triwarr/camtux/issues/4)). Pressing the space bar could do nothing for 20 seconds
+or more, and what played then was completely out of step.
+
+**A whole project in one file** ([#5](https://github.com/Triwarr/camtux/issues/5)): *File › Save a copy
+with all media*.
+
+**A user guide**, with questions and answers first and then how to do things, step by step, with pictures:
+*Help › User guide*.
+
+Playback
+- Pressing play never makes the window stand still. When it takes a moment, CamTux says so
+- Playback starts when picture and sound are both ready, however long that takes. Before, it started
+  after 6 seconds without them, and never caught up
+- When a video on the way takes long to open, everything waits for it together: picture, sound, text
+  and boxes stay in step
+- The next clips are opened earlier on a computer where opening them takes longer
+
+Projects
+- *Save a copy with all media* makes one `.camtux` file with the project and every video, sound and
+  picture in it: as a backup, or to take to another computer. Opening it unpacks it into a folder of
+  its own. It is a zip file inside, so 7-Zip and the like can look into it
+- An ordinary project file stays small: it only holds what you did, not the media
+- A zip file with a project and its media in it can be opened, too
+
+Help and reports
+- *User guide* and *Report a problem or idea* did nothing on some Linux desktops. CamTux now tries
+  every way to open your browser, and if there is none it gives you the address
+- *Save log for a report*: how long things took and what kind of computer it is. No file names and
+  nothing from your projects, and it is only sent if you send it
+- When CamTux didn't close properly, it offers to report that the next time. "Don't ask again" is there, too
+
 ## 0.11.0 — 2026-12-23
 
 **Picture, text and sound in step** ([#4](https://github.com/Triwarr/camtux/issues/4)). The whole

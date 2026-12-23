@@ -12,6 +12,8 @@ mod export;
 mod extras;
 mod help;
 mod library;
+mod links;
+mod log;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
@@ -19,6 +21,7 @@ mod mac_menu;
 mod media;
 mod model;
 mod motion;
+mod pack;
 mod panels;
 mod preview;
 mod player;
@@ -82,6 +85,7 @@ fn keep_crash_notes() {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(f) {
             let _ = writeln!(f, "{} CamTux {}: {i}\n{}", system::stamp(), env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
         }
+        log::note(format!("something broke at {}", i.location().map(|l| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap_or(""), l.line())).unwrap_or_default()));
         before(i);
     }));
 }
@@ -171,6 +175,7 @@ fn main() -> eframe::Result {
         }
     }
     keep_crash_notes();
+    log::begin();
     // Windows: Direct3D first. It is what every graphics driver there is
     // tested with.
     if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
@@ -206,6 +211,7 @@ fn main() -> eframe::Result {
     mac::before_window();
     let file = open.clone();
     let r = eframe::run_native("CamTux", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open)))));
+    log::end();
     if let Err(e) = &r {
         // no Direct3D (an old computer, a remote desktop): once more, with
         // whatever else there is

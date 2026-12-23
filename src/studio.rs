@@ -649,6 +649,7 @@ impl App {
             ui.label(RichText::new("The cursor is part of this video. Record with \"Editable cursor\" on to resize, hide or smooth it.").weak().small());
             ui.horizontal(|ui| {
                 ui.label("Effect smoothing");
+                ui.spacing_mut().slider_width = 72.0;
                 ui.add(crate::theme::slider(&mut fx.smoothing, 0.0..=1.0).suffix(" s"));
             });
         }

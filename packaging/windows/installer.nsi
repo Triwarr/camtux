@@ -43,7 +43,7 @@ VIAddVersionKey "ProductName" "CamTux"
 VIAddVersionKey "FileDescription" "CamTux installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Triwarr. GNU GPL v3 or later"
+VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Triwar Design. GNU GPL v3 or later"
 
 Var Updating
 

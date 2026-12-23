@@ -1035,7 +1035,10 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
     let job = ExportJob::new(out.clone());
     let j = job.clone();
     std::thread::spawn(move || {
+        let from = std::time::Instant::now();
+        crate::log::note(format!("export starts: {} of {:.0} s, {}×{} at {} fps", kind.ext(), range.map_or(p.duration(), |r| r.1 - r.0), (p.width as f32 * scale) as u32, (p.height as f32 * scale) as u32, p.fps));
         let r = export_to(&p, &out, kind, range, scale, loudness, &j);
+        crate::log::note(format!("export {} after {:.0} s", if r.is_ok() { "done" } else if j.cancelled() { "cancelled" } else { "failed" }, from.elapsed().as_secs_f64()));
         // (cancelled when it was just finished: it is finished)
         let r = if r.is_err() && j.cancelled() { Err(CANCELLED.into()) } else { r };
         if let Ok(mut g) = j.result.lock() {
@@ -1622,6 +1625,26 @@ impl AudioPreview {
     /// The sound card changed: playback has to start again (asked once).
     pub fn lost(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.lost())
+    }
+
+    /// The sound has run dry: decoding didn't keep up (asked once).
+    pub fn hungry(&self) -> bool {
+        self.sounding && self.player.as_ref().is_some_and(|p| p.hungry())
+    }
+
+    /// The files whose sound playing from `from` on needs, and about which
+    /// ffprobe has to be asked first (which can take a while).
+    pub fn unknown(p: &Project, from: f64) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = vec![];
+        for c in p.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips).filter(|c| c.end() > from && !c.mute_audio && c.volume > 0.0) {
+            if let Some(m) = c.media_id().and_then(|id| p.media(id)).filter(|m| m.has_audio && !v.contains(&m.path))
+                && media::is_safe_media_path(&m.path)
+                && !media::sound_known(&m.path)
+            {
+                v.push(m.path.clone());
+            }
+        }
+        v
     }
 
     /// Get the sound from `from` on ready; it plays from the gate's start.

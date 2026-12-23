@@ -116,7 +116,7 @@ impl Ring {
 type Shared = Arc<(Mutex<Ring>, Condvar)>;
 
 /// Seconds of sound decoded ahead.
-const BUFFER: f64 = 4.0;
+const BUFFER: f64 = 10.0;
 /// Seconds that must be there before playback starts.
 const PRIME: f64 = 0.3;
 
@@ -223,6 +223,10 @@ impl Drop for Feed {
 fn feed_part(p: &Part, mut at: i64, end: i64, rate: u32, me: &Turn) -> bool {
     let (ring, child) = (&me.ring, &*me.child);
     if p.graph.audible_clips > 0 {
+        #[cfg(test)]
+        if let Some(f) = p.graph.inputs.iter().map(|i| i.to_string_lossy()).find(|i| i.contains("takes-long-")) {
+            media::test_delay(&f);
+        }
         let (gargs, gfile) = graph_args(&p.graph.filter);
         let mut c = media::ffmpeg();
         c.args(&p.graph.inputs)
@@ -312,6 +316,8 @@ pub struct Player {
     tx: Sender<Wish>,
     /// The sound can't go on by itself: playback has to start again.
     lost: Arc<AtomicBool>,
+    /// Decoding hasn't kept up: there is nothing to play right now.
+    hungry: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -323,9 +329,10 @@ impl Player {
     fn with(open: impl FnMut(&mut Option<Sink>) + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let lost: Arc<AtomicBool> = Default::default();
-        let l = lost.clone();
-        let thread = std::thread::spawn(move || run(rx, open, &l));
-        Self { tx, lost, thread: Some(thread) }
+        let hungry: Arc<AtomicBool> = Default::default();
+        let (l, h) = (lost.clone(), hungry.clone());
+        let thread = std::thread::spawn(move || run(rx, open, &l, &h));
+        Self { tx, lost, hungry, thread: Some(thread) }
     }
 
     /// Get ready to play `parts`; they are heard from the gate's start on.
@@ -347,6 +354,11 @@ impl Player {
     /// (Asked once.)
     pub fn lost(&self) -> bool {
         self.lost.swap(false, Ordering::SeqCst)
+    }
+
+    /// Is the sound missing because decoding hasn't kept up? (Asked once.)
+    pub fn hungry(&self) -> bool {
+        self.hungry.swap(false, Ordering::SeqCst)
     }
 
     /// False when its thread has ended (something in a sound driver broke).
@@ -584,7 +596,7 @@ fn ffplay() -> Option<Sink> {
     program("ffplay", &["-hide_banner", "-loglevel", "quiet", "-nodisp", "-autoexit", "-fflags", "nobuffer", "-f", "s16le", "-ar", "48000", "-ch_layout", "stereo", "-i", "-"], 150)
 }
 
-fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &AtomicBool) {
+fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &AtomicBool, hungry: &AtomicBool) {
     let mut sink: Option<Sink> = None;
     let mut feed: Option<(Feed, Arc<Gate>, bool)> = None;
     loop {
@@ -627,6 +639,7 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
                 }
                 feed = None;
                 lost.store(false, Ordering::SeqCst);
+                hungry.store(false, Ordering::SeqCst);
                 if let Wish::Play(job) = want {
                     open(&mut sink);
                     match &mut sink {
@@ -650,10 +663,13 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
                 // the headphones were unplugged, or another output was
                 // chosen: go on there, in step with the picture
                 (Some((f, gate, true)), Some(s)) => {
-                    let done = {
+                    let (done, empty) = {
                         let g = lock(&f.ring.0);
-                        g.done && g.buf.is_empty()
+                        (g.done && g.buf.is_empty(), !g.done && g.buf.is_empty())
                     };
+                    if empty && gate.start().is_some_and(|s| s.elapsed().as_secs_f64() > 0.5) {
+                        hungry.store(true, Ordering::SeqCst);
+                    }
                     if !s.works(done) {
                         let rate = s.rate();
                         s.stop();
