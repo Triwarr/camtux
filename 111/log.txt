@@ -1,0 +1,4 @@
+Successfully reset Microphone approval status for com.triwarr.camtux
+camtux-2026-12-23-105837.ips
+camtux-2026-12-23-105923.ips
+exit 0
