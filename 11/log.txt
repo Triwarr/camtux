@@ -1,5 +1,0 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 10m 14s
--rwxr-xr-x  1 runner  staff  24752476 Dec 23 09:14 target/release/camtux
- 9:14  up 16 mins, 1 user, load averages: 9.02 11.15 10.06
-238
-exit 0

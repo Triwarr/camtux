@@ -1,0 +1,73 @@
++ tar xzf src.tar.gz
++ /Users/runner/work/camtux/camtux/packaging/macos/ffmpeg.sh build src /Users/runner/work/camtux/camtux/ff
+== arm64: x264
+
+  9718696 Nov  5 07:31 ヒラギノ丸ゴ ProN W4.ttc
+ 19409608 Nov  5 07:31 ヒラギノ明朝 ProN.ttc
+  3573828 Nov  5 07:31 ヒラギノ角ゴシック W0.ttc
+  7277904 Nov  5 07:31 ヒラギノ角ゴシック W1.ttc
+  7261144 Nov  5 07:31 ヒラギノ角ゴシック W2.ttc
+  7863660 Nov  5 07:31 ヒラギノ角ゴシック W3.ttc
+  7249820 Nov  5 07:31 ヒラギノ角ゴシック W4.ttc
+  7250364 Nov  5 07:31 ヒラギノ角ゴシック W5.ttc
+  7965696 Nov  5 07:31 ヒラギノ角ゴシック W6.ttc
+  3610100 Nov  5 07:31 ヒラギノ角ゴシック W7.ttc
+  3753732 Nov  5 07:31 ヒラギノ角ゴシック W8.ttc
+  3471616 Nov  5 07:31 ヒラギノ角ゴシック W9.ttc
+     2784 Nov  5 07:31 .
+     4992 Nov  5 07:31 ..
+  1675796 Nov  5 07:31 ADTNumeric.ttc
+   266008 Nov  5 07:31 Apple Braille Outline 6 Dot.ttf
+   283076 Nov  5 07:31 Apple Braille Outline 8 Dot.ttf
+   185180 Nov  5 07:31 Apple Braille Pinpoint 6 Dot.ttf
+   191768 Nov  5 07:31 Apple Braille Pinpoint 8 Dot.ttf
+   138012 Nov  5 07:31 Apple Braille.ttf
+188589668 Nov  5 07:31 Apple Color Emoji.ttc
+   897936 Nov  5 07:31 Apple Symbols.ttf
+ 28427796 Nov  5 07:31 AppleSDGothicNeo.ttc
+ 18494124 Nov  5 07:31 AquaKana.ttc
+   459376 Nov  5 07:31 ArialHB.ttc
+  3288644 Nov  5 07:31 Avenir Next Condensed.ttc
+  4994280 Nov  5 07:31 Avenir Next.ttc
+  1644004 Nov  5 07:31 Avenir.ttc
+   485196 Nov  5 07:31 CJKSymbolsFallback.ttc
+  1153400 Nov  5 07:31 Courier.ttc
+ 32828516 Nov  5 07:31 DecoTypeNastaleeqUrdu.ttc
+   979396 Nov  5 07:31 GeezaPro.ttc
+   736764 Nov  5 07:31 Geneva.ttf
+   181804 Nov  5 07:31 HelveLTMM
+  2369592 Nov  5 07:31 Helvetica.ttc
+  4472716 Nov  5 07:31 HelveticaNeue.ttc
+ 25877216 Nov  5 07:31 Hiragino Sans GB.ttc
+    58088 Nov  5 07:31 Keyboard.ttf
+  1400200 Nov  5 07:31 Kohinoor.ttc
+   706144 Nov  5 07:31 KohinoorBangla.ttc
+   538456 Nov  5 07:31 KohinoorGujarati.ttc
+   675700 Nov  5 07:31 KohinoorTelugu.ttc
+     2532 Nov  5 07:31 LastResort.otf
+  3202372 Nov  5 07:31 LucidaGrande.ttc
+   628392 Nov  5 07:31 MarkerFelt.ttc
+  2156036 Nov  5 07:31 Menlo.ttc
+   534216 Nov  5 07:31 Monaco.ttf
+   873820 Nov  5 07:31 MuktaMahee.ttc
+   737036 Nov  5 07:31 NewYork.ttf
+   523020 Nov  5 07:31 NewYorkItalic.ttf
+   562064 Nov  5 07:31 Noteworthy.ttc
+   920420 Nov  5 07:31 NotoNastaliq.ttc
+   171832 Nov  5 07:31 NotoSansArmenian.ttc
+  1048500 Nov  5 07:31 NotoSansKannada.ttc
+  1727576 Nov  5 07:31 NotoSansMyanmar.ttc
+   318288 Nov  5 07:31 NotoSansOriya.ttc
+  1150952 Nov  5 07:31 NotoSerifMyanmar.ttc
+   265552 Nov  5 07:31 Optima.ttc
+  1788068 Nov  5 07:31 Palatino.ttc
+Arial Unicode.ttf
+STIXSizFourSymBol.otf
+STIXSizOneSymBol.otf
+STIXSizThreeSymBol.otf
+STIXSizTwoSymBol.otf
+Webdings.ttf
+Wingdings 2.ttf
+Wingdings 3.ttf
+Wingdings.ttf
+exit 0
