@@ -1,0 +1,9 @@
+runner           75243 268.7  0.3 34232348  41372   ??  R     9:51AM  99:42.42 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-2026-12-23_09-50-58/screen.mp4 -an -sn -vf tpad=stop=-1:stop_mode=clone,fps=30.000000:start_time=0,scale=736:414:flags=bilinear,format=rgba -f rawvideo -
+dceeb17 WIP: tests on a Mac
+cargo 0
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 6m 52s
+installed
+/Users/runner/Library/Application Support/camtux:
+autosave
+settings.json
+exit 0
