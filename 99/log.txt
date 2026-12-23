@@ -1,8 +1,0 @@
-      14
-      31
-218M	/Users/runner/Movies/CamTux
-/Applications/CamTux.app
-BlackHole 2ch
-BlackHole 2ch
---left
-exit 0
