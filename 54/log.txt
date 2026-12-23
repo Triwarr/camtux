@@ -1,0 +1,20 @@
+== /Users/runner/Movies/CamTux/recording-2026-12-23_11-01-43/
+total 13320
+drwxr-xr-x  6 runner  staff      192 Dec 23 11:01 .
+drwxr-xr-x  9 runner  staff      288 Dec 23 11:01 ..
+-rw-r--r--  1 runner  staff      317 Dec 23 11:01 cursor.json
+-rw-r--r--  1 runner  staff  2705452 Dec 23 11:01 microphone.wav
+-rw-r--r--  1 runner  staff   379721 Dec 23 11:01 screen.mp4
+-rw-r--r--  1 runner  staff  2707500 Dec 23 11:01 system-audio.wav
+screen.mp4: h264,1024,768,30/1,13.766667,413 
+microphone.wav: pcm_s16le,48000,2,0/0,14.090667,N/A 
+system-audio.wav: pcm_s16le,48000,2,0/0,14.101333,N/A 
+microphone.wav max_volume: -5.2 dB
+system-audio.wav max_volume: -5.2 dB
+V
+3.566667 5.566667 7.566667 9.566667 11.566667 13.566667 
+M
+1.844812 3.844812 5.844812 7.844812 9.844812 11.844812 13.844812 
+S
+1.837562 3.837562 5.837562 7.837562 9.837562 11.837562 13.837562 
+exit 0

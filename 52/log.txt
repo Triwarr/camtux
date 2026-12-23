@@ -18,4 +18,4 @@ usr|kTCCServiceSystemPolicyAllFiles|2|4
 BlackHole 2ch
 BlackHole 2ch
 packaging/macos/desk-server.sh: line 32: 42062 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$(cat "in/$n.limit" 2>/dev/null || echo 120)" bash "$RUNNER_TEMP/in/$n.sh"
-exit 142
+43:49: execution error: QuickTime Player got an error: AppleEvent timed out. (-1712)
