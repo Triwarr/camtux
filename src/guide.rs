@@ -348,7 +348,7 @@ impl App {
     /// A small "?" that opens the page about what it stands next to (when the
     /// tutorial is on).
     pub fn help_mark(&mut self, ui: &mut egui::Ui, page: &str) {
-        if self.tutorial && mark(ui) {
+        if self.tutorial && if ui.layout().is_horizontal() { mark(ui) } else { ui.horizontal(mark).inner } {
             self.open_guide(page);
         }
     }
