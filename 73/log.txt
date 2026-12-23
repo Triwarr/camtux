@@ -1,0 +1,13 @@
+[32m==>[0m [1mwhisper.cpp[0m: stable 1.9.6, HEAD
+Port of OpenAI's Whisper model in C/C++
+[4mhttps://github.com/ggml-org/whisper.cpp[24m
+Old Names: whisper-cpp
+Not installed
+From: [4mhttps://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/w/whisper.cpp.rb[24m
+License: MIT
+[34m==>[0m [1mDependencies[0m
+Build (1): cmake
+Required (3): ggml, llama.cpp, sdl2-compat
+[34m==>[0m [1mOptions[0m
+--HEAD
+exit 0
