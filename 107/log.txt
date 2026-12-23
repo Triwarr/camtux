@@ -1,0 +1,24 @@
+target/release/build/camtux/c37c7146a0aeec45/out/camtux-c37c7146a0aeec45
+Apple Virtual Sound Device
+BlackHole 2ch
+Null Audio Device
+output audio device set to "BlackHole 2ch"
+test record::mac::tests::system_audio_is_on_time ... TAP heard at 2.714, recorded at 2.767: +53 ms (callback 32.4 ms ago, capture 64.4 ms ago, 1024 samples)
+test record::mac::tests::system_audio_is_on_time ... TAP heard at 2.751, recorded at 2.806: +54 ms (callback 32.3 ms ago, capture 64.3 ms ago, 1024 samples)
+output audio device set to "Apple Virtual Sound Device"
+test record::mac::tests::system_audio_is_on_time ... TAP heard at 2.865, recorded at 2.917: +52 ms (callback 32.1 ms ago, capture 64.1 ms ago, 1024 samples)
+test record::mac::tests::system_audio_is_on_time ... TAP heard at 2.706, recorded at 2.758: +52 ms (callback 32.1 ms ago, capture 64.1 ms ago, 1024 samples)
+output audio device set to "Null Audio Device"
+test record::mac::tests::system_audio_is_on_time ... TAP heard at 2.646, recorded at 2.703: +57 ms (callback 34.9 ms ago, capture 69.7 ms ago, 1024 samples)
+test record::mac::tests::system_audio_is_on_time ... TAP heard at 2.621, recorded at 2.680: +59 ms (callback 34.9 ms ago, capture 69.8 ms ago, 1024 samples)
+output audio device set to "BlackHole 2ch"
+test record::mac::tests::everything_is_recorded_in_step ... REC started in 0.90 s, warnings []
+REC [Take { source: Screen, file: "/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/camtux-rec-52325/recording-2026-12-23_11-49-24/screen.mp4", offset: 0.454312667, speed: 1.0 }, Take { source: Microphone, file: "/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/camtux-rec-52325/recording-2026-12-23_11-49-24/microphone.wav", offset: 0.0, speed: 1.0 }, Take { source: System, file: "/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/camtux-rec-52325/recording-2026-12-23_11-49-24/system-audio.wav", offset: 0.218195792, speed: 1.0 }] []
+REC screen 640x360 7.63 s
+REC brightness 0..255
+REC pointer: 1 samples, first Some((-0.6440741, 596.0, 300.0))
+REC System audio 7.82 s, starts 0.218, beeps at [2.306, 6.061]
+REC Microphone 8.03 s, starts 0.000, beeps at [2.252, 6.007]
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 161 filtered out; finished in 9.43s
+exit 0
