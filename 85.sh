@@ -66,17 +66,5 @@ for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-echo "--- Apple Virtual (tap)"; syncrep ~/sy1.camtux 100:60:60:180; syncrep ~/sy3.camtux 100:60:60:180
-pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave
-echo "--- BlackHole, control"
-begin '{"countdown":0,"minimize":true}'; sleep 1; hot; sleep 13; hot; sleep 5; savep sy4; sleep 1; ls ~/sy4.camtux && syncrep ~/sy4.camtux 100:60:60:180
-echo "--- the player itself, from its own movie: which latency do the devices report"
-cat > ~/lat.swift <<'W'
-import CoreAudio
-var a=AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDevices,mScope:kAudioObjectPropertyScopeGlobal,mElement:0); var n:UInt32=0
-AudioObjectGetPropertyDataSize(1,&a,0,nil,&n); var ids=[AudioDeviceID](repeating:0,count:Int(n)/4); AudioObjectGetPropertyData(1,&a,0,nil,&n,&ids)
-for d in ids { func g(_ s:AudioObjectPropertySelector)->UInt32{var p=AudioObjectPropertyAddress(mSelector:s,mScope:kAudioObjectPropertyScopeOutput,mElement:0);var v:UInt32=0;var z:UInt32=4;AudioObjectGetPropertyData(d,&p,0,nil,&z,&v);return v}
- var p=AudioObjectPropertyAddress(mSelector:kAudioObjectPropertyName,mScope:kAudioObjectPropertyScopeGlobal,mElement:0);var s:Unmanaged<CFString>?;var z:UInt32=8;AudioObjectGetPropertyData(d,&p,0,nil,&z,&s)
- print(s!.takeRetainedValue(),"latency",g(kAudioDevicePropertyLatency),"safety",g(kAudioDevicePropertySafetyOffset),"buffer",g(kAudioDevicePropertyBufferFrameSize)) }
-W
-swift ~/lat.swift 2>&1 | tail -8
+~/scroll 215 280 -20 40; sleep 0.5; cliclick c:166,309 w:600 c:209,213 w:700; shot bb1 0.3; cliclick c:200,281; sleep 0.8; shot bb2 0.3
+~/scroll 215 280 20 40; ~/scroll 215 280 -20 5; shot bb3 0.6
