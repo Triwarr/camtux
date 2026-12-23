@@ -92,7 +92,7 @@ E
   echo "== $ARCH: ffmpeg"
   local CROSS=(); [ "$(uname -m)" != "$ARCH" ] && CROSS=(--enable-cross-compile)
   (mkdir "$B/ffmpeg" && cd "$B/ffmpeg" && "$SRC/ffmpeg/configure" --prefix="$P" --arch="$CPU" --target-os=darwin "${CROSS[@]+"${CROSS[@]}"}" \
-    --cc=clang --cxx=clang++ --extra-cflags="$FL -I$P/include" --extra-ldflags="$FL -L$P/lib" --extra-libs="-lc++" --pkg-config=pkg-config --pkg-config-flags=--static \
+    --cc=clang --cxx=clang++ --extra-cflags="$FL -I$P/include" --extra-ldflags="$FL -L$P/lib" --extra-libs="-lc++ -liconv" --pkg-config=pkg-config --pkg-config-flags=--static \
     --enable-gpl --enable-version3 --disable-autodetect --disable-network --disable-doc --disable-debug --disable-ffplay --enable-pic \
     --enable-avfoundation --enable-coreimage --enable-videotoolbox --enable-audiotoolbox --enable-zlib --enable-bzlib --enable-iconv \
     --enable-libx264 --enable-libvpx --enable-libopus --enable-libvorbis --enable-libmp3lame --enable-libzimg --enable-libdav1d \
