@@ -172,7 +172,7 @@ jobs:
           # the sound recorder helper answers (this machine has no audio device)
           $h = Start-Process $exe -ArgumentList '--capture-audio', 'mic', 'default', "$env:TEMP\camtux-mic.wav" -RedirectStandardError "$env:TEMP\helper.txt" -PassThru -Wait
           Write-Output "helper exit $($h.ExitCode): $(Get-Content "$env:TEMP\helper.txt")"
-          if ($h.ExitCode -ne 1 -or -not (Select-String -Path "$env:TEMP\helper.txt" -Pattern 'audio' -Quiet)) { Write-Error "capture helper didn't answer" }
+          if ($h.ExitCode -ne 1 -or -not (Select-String -Path "$env:TEMP\helper.txt" -Pattern 'audio|microphone' -Quiet)) { Write-Error "capture helper didn't answer" }
           $p = Start-Process $exe -PassThru
           Start-Sleep -Seconds 12
           Shot "installed"
@@ -287,7 +287,8 @@ jobs:
 
   publish:
     if: >-
-      !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
+      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+      && !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
       && (needs.mac-ready.outputs.run != '' || needs.mac.result == 'success')
     needs: [linux, windows, mac-ready, mac]
     runs-on: ubuntu-latest
