@@ -1,9 +1,0 @@
-+ ./configure --prefix=/Users/runner/work/camtux/camtux/work/nasm-2.16.03/../tools
-configure: WARNING: No asciidoc package found, cannot build man pages
-configure: WARNING: No xmlto package found, cannot build man pages
-/var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T/tmp.A56z7TMLuy/CamTux.app/Contents/Info.plist: OK
-created: /tmp/d1/CamTux-0.11.0-macos.dmg
--rw-r--r--@ 1 runner  wheel  11057006 Dec 23 09:16 /tmp/d1/CamTux-0.11.0-macos.dmg
-"disk4" ejected.
-27726 /Applications/CamTux.app/Contents/MacOS/camtux
-exit 0
