@@ -6,6 +6,9 @@
 program was gone over again, by using it: on Linux and on Windows, with a test that listens to
 what comes out of the sound card.
 
+**CamTux for the Mac** (beta): recording, editing and exporting on macOS 14.2 or newer, on Apple
+silicon and Intel. It is new, so please report what doesn't work.
+
 Playback
 - Picture and sound start together, when both are ready, and go by one clock. Before, the clock
   ran while the video and sound were still being opened: a black start, no sound at first, and
