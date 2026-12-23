@@ -1,2 +1,0 @@
-narration
-exit 0
