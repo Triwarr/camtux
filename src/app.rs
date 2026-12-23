@@ -3705,6 +3705,7 @@ impl eframe::App for App {
             if !files.is_empty() {
                 self.open_files(files);
             }
+            crate::mac::free_to_quit(!self.dirty() && !self.recording_busy() && self.narration.is_none() && !self.exporting() && !self.updater.restart);
             if crate::mac::wants_to_quit() {
                 self.restore_window = true;
                 self.request(Pending::Quit, &ctx);

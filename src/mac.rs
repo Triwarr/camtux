@@ -412,8 +412,20 @@ impl Files {
 /// `applicationShouldTerminate:` — not before CamTux has asked about unsaved
 /// work and finished a recording.
 unsafe extern "C-unwind" fn should_terminate(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyObject) -> usize {
+    if FREE.load(Ordering::SeqCst) {
+        // (at once: anything else would hold up logging out or a restart)
+        crate::app::App::end_session();
+        return 1; // NSTerminateNow
+    }
     wish(|w| w.quit = true);
     0 // NSTerminateCancel: CamTux closes its window when it is ready
+}
+
+static FREE: AtomicBool = AtomicBool::new(false);
+
+/// Can CamTux be closed without a word, right now?
+pub fn free_to_quit(yes: bool) {
+    FREE.store(yes, Ordering::SeqCst);
 }
 
 /// Once the window is there: `wake` makes it look at new wishes.
