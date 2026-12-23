@@ -42,8 +42,11 @@ P
 }
 begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
 brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
-begin '{"countdown":3,"minimize":false}'
-N0=$(ls ~/Movies/CamTux | wc -l)
-hot; sleep 1; shot aq1 0; cliclick kp:esc; shot aq2 3; echo $N0 $(ls ~/Movies/CamTux | wc -l)
-hot; sleep 6; open -e "$REPO/README.md"; sleep 2; cliclick -e 100 m:200,200 w:400 m:400,300 w:400 c:300,250 w:400 m:500,400 w:500; shot aq3 0; open -a CamTux; sleep 1.5; shot aq4 0; cliclick c:357,78; shot aq5 5; brief 1; left | cut -c1-90
-d=$(latest); ffmpeg -v error -y -i $d/screen.mp4 -vf "select='eq(mod(n,30),0)',scale=512:-1,tile=4x4" -frames:v 1 $OUT/tiles.jpg; cat $d/cursor.json | head -c 700
+key() { osascript -e "tell application \"System Events\" to key code $1"; }
+cliclick c:431,447; shot av1 5; ls $(latest)
+begin '{"countdown":0,"minimize":true}'
+echo "output: BlackHole -> Apple Virtual -> BlackHole; input: BlackHole -> Null -> BlackHole"
+hot; sleep 6; date +%S.; SwitchAudioSource -t output -s "Apple Virtual Sound Device"; sleep 6; SwitchAudioSource -t input -s "Null Audio Device"; sleep 6; SwitchAudioSource -t input -s "BlackHole 2ch"; sleep 3; SwitchAudioSource -t output -s "BlackHole 2ch"; sleep 6; hot; shot av2 6; brief 1
+d=$(latest); for f in $d*.wav; do echo "$(basename $f): $(aon $f)"; done; echo "V $(von $d/screen.mp4 100:60:60:180)"
+sleep 1; left | cut -c1-100
+cp "$(ls -t ~/Library/Application\ Support/camtux/autosave/*.camtux 2>/dev/null | head -1)" $OUT/as.json; ls ~/Library/Application\ Support/camtux/autosave
