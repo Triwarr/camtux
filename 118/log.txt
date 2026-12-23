@@ -1,0 +1,4 @@
+Apple, CamTux, File, Edit, Record, Window, Help
+AudiovisualThumbnailExtension-2026-12-23-110849.ips
+AudiovisualThumbnailExtension-2026-12-23-110848.000.ips
+exit 0
