@@ -7,7 +7,8 @@
 //! replaces the picture; it never holds up the first.
 
 use crate::model::Project;
-use crate::render::Renderer;
+use crate::player::Gate;
+use crate::render::{GiveUp, Renderer};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -23,8 +24,10 @@ pub struct Frame {
 }
 
 enum Req {
-    Still { project: Arc<Project>, t: f64, width: u32 },
-    Play { project: Arc<Project>, t0: f64, clock: Instant, width: u32 },
+    Still { project: Arc<Project>, t: f64, width: u32, asked: u64 },
+    Play { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
+    /// An edit while playing: go on with this version.
+    Update(Arc<Project>),
     Stop,
 }
 
@@ -35,8 +38,40 @@ const REST: Duration = Duration::from_millis(180);
 const PLAY_W: u32 = 1280;
 const PLAY_MIN_W: u32 = 480;
 
+/// Counts what the editor asks for, so that a picture that takes long can be
+/// given up once it isn't wanted any more.
+#[derive(Clone, Default)]
+struct Asked {
+    /// Everything.
+    any: Arc<AtomicU64>,
+    /// Starting and stopping only.
+    switch: Arc<AtomicU64>,
+}
+
+impl Asked {
+    /// Called off at once by a start or stop; by another still picture only
+    /// after a while (while scrubbing, a picture now and then beats none).
+    fn give_up_still(&self, asked: u64) -> GiveUp {
+        const LONG: Duration = Duration::from_millis(1500);
+        let (me, switch, from) = (self.clone(), self.switch.load(Ordering::SeqCst), Instant::now());
+        Arc::new(move || me.switch.load(Ordering::SeqCst) != switch || (me.any.load(Ordering::SeqCst) != asked && from.elapsed() > LONG))
+    }
+    /// Called off by anything newer.
+    fn give_up(&self, asked: u64) -> GiveUp {
+        let me = self.clone();
+        Arc::new(move || me.any.load(Ordering::SeqCst) != asked)
+    }
+    fn next(&self, switch: bool) -> u64 {
+        if switch {
+            self.switch.fetch_add(1, Ordering::SeqCst);
+        }
+        self.any.fetch_add(1, Ordering::SeqCst) + 1
+    }
+}
+
 pub struct PreviewWorker {
     tx: Sender<Req>,
+    asked: Asked,
     pub latest: Arc<Mutex<Option<Frame>>>,
 }
 
@@ -69,18 +104,25 @@ impl PreviewWorker {
         let latest = Arc::new(Mutex::new(None));
         let out = Out { latest: latest.clone(), serial: Default::default(), current: Default::default(), repaint: Arc::new(repaint) };
         let (rtx, rrx) = channel();
-        let o2 = out.clone();
-        std::thread::spawn(move || refiner(rrx, o2));
-        std::thread::spawn(move || worker(rx, rtx, out));
-        Self { tx, latest }
+        let asked = Asked::default();
+        let (o2, a1, a2) = (out.clone(), asked.clone(), asked.clone());
+        std::thread::spawn(move || refiner(rrx, o2, a1));
+        std::thread::spawn(move || worker(rx, rtx, out, a2));
+        Self { tx, asked, latest }
     }
     pub fn still(&self, project: Arc<Project>, t: f64, width: u32) {
-        let _ = self.tx.send(Req::Still { project, t, width });
+        let _ = self.tx.send(Req::Still { project, t, width, asked: self.asked.next(false) });
     }
-    pub fn play(&self, project: Arc<Project>, t0: f64, clock: Instant, width: u32) {
-        let _ = self.tx.send(Req::Play { project, t0, clock, width });
+    /// Play from `t0`, from the gate's start on (the first picture is one of
+    /// the things it waits for).
+    pub fn play(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
+        let _ = self.tx.send(Req::Play { project, t0, gate, width, asked: self.asked.next(true) });
+    }
+    pub fn update(&self, project: Arc<Project>) {
+        let _ = self.tx.send(Req::Update(project));
     }
     pub fn stop(&self) {
+        self.asked.next(true);
         let _ = self.tx.send(Req::Stop);
     }
 }
@@ -103,9 +145,10 @@ struct Refine {
     t: f64,
     width: u32,
     req: u64,
+    asked: u64,
 }
 
-fn refiner(rx: Receiver<Refine>, out: Out) {
+fn refiner(rx: Receiver<Refine>, out: Out, asked: Asked) {
     let mut r = Renderer::new(false);
     loop {
         // the newest request only; after a while without any, let go of the
@@ -127,24 +170,31 @@ fn refiner(rx: Receiver<Refine>, out: Out) {
         if out.current.load(Ordering::SeqCst) != job.req {
             continue;
         }
-        if let Some(pm) = safe_render(&mut r, &job.project, job.t, job.width) {
+        r.can_give_up(Some(asked.give_up(job.asked)));
+        if let Some(pm) = safe_render(&mut r, &job.project, job.t, job.width)
+            && !r.gave_up()
+        {
             out.publish(pm, job.t, job.req);
         }
     }
 }
 
 /// Picks the size playback is drawn at: smaller when frames take longer than
-/// there is time for.
+/// there is time for, bigger again when there is time to spare.
 struct Pace {
     width: u32,
     /// Smoothed time per frame, and how many it is based on.
     avg: f64,
     n: u32,
+    /// This many quick frames before it gets bigger again (more each time
+    /// that turned out too much), and whether the last change was that.
+    patience: u32,
+    grew: bool,
 }
 
 impl Pace {
     fn new(width: u32) -> Self {
-        Self { width, avg: 0.0, n: 0 }
+        Self { width, avg: 0.0, n: 0, patience: 60, grew: false }
     }
     /// A frame took `secs`; returns whether the size changed.
     fn took(&mut self, secs: f64, budget: f64) -> bool {
@@ -156,16 +206,28 @@ impl Pace {
         if self.n > 15 && self.avg > budget * 0.95 && self.width > PLAY_MIN_W {
             self.width = (self.width * 3 / 4).max(PLAY_MIN_W) & !1;
             self.n = 3;
+            if std::mem::take(&mut self.grew) {
+                self.patience = (self.patience * 4).min(3600);
+            }
+            return true;
+        }
+        if self.n > self.patience && self.avg < budget * 0.45 && self.width < PLAY_W {
+            self.width = (self.width * 4 / 3 + 2).min(PLAY_W) & !1;
+            self.n = 3;
+            self.grew = true;
             return true;
         }
         false
     }
 }
 
-fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out) {
+fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
     let mut still_r = Renderer::for_preview(false);
     let mut play_r = Renderer::for_preview(true);
-    let mut playing: Option<(Arc<Project>, f64, Instant)> = None;
+    let mut playing: Option<(Arc<Project>, f64, Arc<Gate>)> = None;
+    let mut play_no = 0;
+    // the first picture is drawn and reported
+    let mut primed = false;
     // (kept between playbacks: the machine doesn't get faster by pausing)
     let mut pace = Pace::new(PLAY_W);
     let mut limit = PLAY_W;
@@ -195,6 +257,16 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out) {
         }
         loop {
             match rx.try_recv() {
+                // (an edit doesn't replace the request to play)
+                Ok(Req::Update(p)) => match &mut req {
+                    Some(Req::Play { project, .. }) => *project = p,
+                    None => {
+                        if let Some(pl) = &mut playing {
+                            pl.0 = p;
+                        }
+                    }
+                    _ => {}
+                },
                 Ok(r) => req = Some(r),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
@@ -208,49 +280,80 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out) {
             out.current.store(req_no, Ordering::SeqCst);
         }
         match req {
-            Some(Req::Still { project, t, width }) => {
+            Some(Req::Still { project, t, width, asked: no }) => {
                 if playing.take().is_some() {
-                    play_r = Renderer::for_preview(true);
+                    play_r.rest();
                 }
                 // with preview copies: quick now, exact when it rests
                 let quick = project.tracks.iter().filter(|tr| !tr.hidden).flat_map(|tr| tr.clips.iter()).filter(|c| c.active_at(t) && !c.hide_video).any(|c| {
                     c.media_id().and_then(|id| project.media(id)).is_some_and(|m| m.kind == crate::model::MediaKind::Video && crate::proxy::ready(&m.path).is_some())
                 });
                 let w = if quick { width.min(PLAY_W) } else { width };
-                if let Some(pm) = safe_render(&mut still_r, &project, t, w) {
+                still_r.can_give_up(Some(asked.give_up_still(no)));
+                if let Some(pm) = safe_render(&mut still_r, &project, t, w)
+                    && !still_r.gave_up()
+                {
                     out.publish(pm, t, req_no);
                 }
                 if quick {
-                    rest = Some(Refine { project, t, width, req: req_no });
+                    rest = Some(Refine { project, t, width, req: req_no, asked: no });
                 }
             }
-            Some(Req::Play { project, t0, clock, width }) => {
-                still_r = Renderer::for_preview(false);
+            Some(Req::Play { project, t0, gate, width, asked: no }) => {
+                play_no = no;
+                still_r.rest();
+                play_r.rest();
+                primed = false;
                 limit = width.min(PLAY_W);
                 pace.n = 0;
-                playing = Some((project, t0, clock));
+                playing = Some((project, t0, gate));
             }
             Some(Req::Stop) => {
                 playing = None;
-                play_r = Renderer::for_preview(true);
+                play_r.rest();
             }
-            None => {}
+            Some(Req::Update(_)) | None => {}
         }
-        if let Some((p, t0, clock)) = &playing {
+        if let Some((p, t0, gate)) = &playing {
             let frame_dur = 1.0 / p.fps.max(1) as f64;
-            let t = t0 + clock.elapsed().as_secs_f64();
+            let Some(start) = gate.start() else {
+                if !primed {
+                    // the first picture, however long it takes; the decoders
+                    // then read ahead until the start
+                    play_r.deadline = None;
+                    play_r.can_give_up(Some(asked.give_up(play_no)));
+                    let pm = safe_render(&mut play_r, p, *t0, pace.width.min(limit));
+                    if play_r.gave_up() {
+                        // stopped, or started somewhere else: see to that
+                        playing = None;
+                        continue;
+                    }
+                    if let Some(pm) = pm {
+                        out.publish(pm, *t0, req_no);
+                    }
+                    primed = true;
+                    gate.arrive(Duration::ZERO);
+                } else {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                continue;
+            };
+            let el = start.elapsed().as_secs_f64(); // (0 before the start)
             let a = Instant::now();
+            // what is on time is drawn; a video that isn't keeps its last
+            // picture, and never holds up the rest
+            play_r.deadline = Some(a + Duration::from_secs_f64((frame_dur * 0.3).min(0.008)));
+            // (at the end the last picture stays, until playback is stopped)
+            let last = p.duration() - frame_dur / 2.0;
+            let t = if *t0 < last { (t0 + el).min(last) } else { t0 + el };
             if let Some(pm) = safe_render(&mut play_r, p, t, pace.width.min(limit)) {
                 out.publish(pm, t, req_no);
             }
-            pace.took(a.elapsed().as_secs_f64(), frame_dur);
+            // (waiting for a late video doesn't get shorter in a smaller size)
+            pace.took(a.elapsed().saturating_sub(play_r.take_waited()).as_secs_f64(), frame_dur);
             // sleep until the next frame is due
-            let next = ((t - t0) / frame_dur).floor() + 1.0;
-            let due = Duration::from_secs_f64((next * frame_dur).max(0.0));
-            let el = clock.elapsed();
-            if due > el {
-                std::thread::sleep((due - el).min(Duration::from_millis(100)));
-            }
+            let due = start + Duration::from_secs_f64(((el / frame_dur + 1e-6).floor() + 1.0) * frame_dur);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
         }
     }
 }
@@ -258,6 +361,28 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out) {
 #[cfg(test)]
 mod pace_tests {
     use super::*;
+
+    #[test]
+    fn playback_gets_bigger_again() {
+        let mut p = Pace::new(1280);
+        for _ in 0..200 {
+            p.took(0.030, 1.0 / 60.0);
+        }
+        assert!(p.width < 1280);
+        for _ in 0..2000 {
+            p.took(0.003, 1.0 / 60.0);
+        }
+        assert_eq!(p.width, 1280);
+        // a machine that can't keep up at the bigger size: it isn't tried
+        // over and over
+        let mut p = Pace::new(1280);
+        let mut changes = 0;
+        for _ in 0..20_000 {
+            let secs = if p.width > 900 { 0.030 } else { 0.005 };
+            changes += p.took(secs, 1.0 / 60.0) as u32;
+        }
+        assert!(changes < 20, "{changes} changes");
+    }
 
     #[test]
     fn playback_gets_smaller_only_when_frames_are_late() {
@@ -303,7 +428,7 @@ mod perf {
     fn play_fps(w: &PreviewWorker, p: &Arc<Project>, from: f64, secs: f64) -> (f64, f64, f64) {
         let mut last = w.latest.lock().unwrap().as_ref().map(|f| f.serial).unwrap_or(0);
         let clock = Instant::now();
-        w.play(p.clone(), from, clock, 1280);
+        w.play(p.clone(), from, Gate::new(1), 1280);
         let (mut first, mut n, mut worst, mut prev) = (0.0, 0, 0.0f64, 0.0);
         while clock.elapsed().as_secs_f64() < secs {
             if let Some((s, _)) = wait_new(w, last, 3.0) {
@@ -321,6 +446,30 @@ mod perf {
         w.stop();
         std::thread::sleep(Duration::from_millis(100));
         (first, n as f64 / secs, worst)
+    }
+
+    /// The last picture stays until playback is stopped: no black flash at
+    /// the end of every film.
+    #[test]
+    fn the_end_is_not_black() {
+        let mut p = Project { width: 320, height: 180, fps: 30, background: [0, 0, 0, 255], ..Default::default() };
+        let mut c = p.make_clip(ClipContent::Shape(ShapeAnn { fill: [255; 4], w: 400.0, h: 400.0, ..ShapeAnn::new(ShapeKind::Rectangle) }), 0.0, 1.0);
+        (c.xform.cx, c.xform.cy) = (160.0, 90.0);
+        p.tracks[0].clips.push(c);
+        let w = PreviewWorker::new(|| {});
+        w.play(Arc::new(p), 0.5, Gate::new(1), 320);
+        let t0 = Instant::now();
+        let mut last = 0;
+        while t0.elapsed().as_secs_f64() < 1.5 {
+            if let Some((s, t)) = wait_new(&w, last, 0.3) {
+                last = s;
+                let f = w.latest.lock().unwrap();
+                let f = f.as_ref().unwrap();
+                let i = (f.h as usize / 2 * f.w as usize + f.w as usize / 2) * 4;
+                assert_eq!(f.rgba[i], 255, "black at {t}");
+            }
+        }
+        w.stop();
     }
 
     #[test]
@@ -360,6 +509,36 @@ mod perf {
             eprintln!("PERF {name}: play through a zoom: first {:.0} ms, {fps:.0} pictures/s, longest gap {:.0} ms", f * 1000.0, worst * 1000.0);
         };
         run("originals");
+        // everything a picture can have done to it, at once and one by one
+        let cube = std::env::temp_dir().join(format!("camtux-perf-{}.cube", std::process::id()));
+        let mut s = String::from("LUT_3D_SIZE 33\n");
+        for i in 0..33 * 33 * 33 {
+            let f = |n: i32| (n % 33) as f32 / 32.0;
+            s += &format!("{} {} {}\n", f(i).powf(0.8), f(i / 33), f(i / 1089).powf(1.2));
+        }
+        std::fs::write(&cube, s).unwrap();
+        type Change = Box<dyn Fn(&mut Look)>;
+        let lut = cube.clone();
+        let looks: Vec<(&str, Change)> = vec![
+            ("lut", Box::new(move |l| l.lut = Some(lut.clone()))),
+            ("colours", Box::new(|l| (l.brightness, l.contrast, l.saturation) = (0.1, 1.2, 1.3))),
+            ("blurred copy behind", Box::new(|l| l.blur_fill = true)),
+            ("corners and shadow", Box::new(|l| (l.corner, l.shadow) = (40.0, 60.0))),
+            ("green screen", Box::new(|l| l.chroma = true)),
+        ];
+        let mut all = (*plain).clone();
+        for (name, change) in &looks {
+            let mut q = (*plain).clone();
+            change(&mut q.tracks[0].clips[0].look);
+            change(&mut all.tracks[0].clips[0].look);
+            let w = PreviewWorker::new(|| {});
+            let (f, fps, worst) = play_fps(&w, &Arc::new(q), 3.9, 3.0);
+            eprintln!("PERF {name}: first {:.0} ms, {fps:.0} pictures/s, longest gap {:.0} ms", f * 1000.0, worst * 1000.0);
+        }
+        let w = PreviewWorker::new(|| {});
+        let (f, fps, worst) = play_fps(&w, &Arc::new(all), 3.9, 3.0);
+        eprintln!("PERF all of them: first {:.0} ms, {fps:.0} pictures/s, longest gap {:.0} ms", f * 1000.0, worst * 1000.0);
+        let _ = std::fs::remove_file(&cube);
         crate::proxy::request(std::path::Path::new(&clip));
         let t0 = Instant::now();
         assert!(crate::proxy::wait_ready(std::path::Path::new(&clip), Duration::from_secs(300)).is_some());

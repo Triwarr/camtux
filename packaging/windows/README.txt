@@ -12,6 +12,14 @@ Portable (CamTux-VERSION-windows-x64-portable.zip)
   Unzip anywhere (a USB stick works) and run camtux.exe. Nothing is
   installed; your settings and recordings go to your user folders.
 
+"Windows protected your PC"
+  CamTux isn't signed with a paid certificate, so SmartScreen doesn't know
+  it. Choose "More info", then "Run anyway".
+
+If CamTux doesn't start or closes by itself, what went wrong is in
+%LOCALAPPDATA%\camtux\crash.log. Please send it with a report on
+https://github.com/Triwarr/camtux/issues
+
 ffmpeg.exe, ffprobe.exe and ffplay.exe are FFmpeg (https://ffmpeg.org),
 GPL licensed, from the BtbN FFmpeg builds
 (https://github.com/BtbN/FFmpeg-Builds). See FFMPEG-LICENSE.txt. CamTux runs

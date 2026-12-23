@@ -282,7 +282,7 @@ fn install(k: &Kind, part: &Path, named: &Path) -> Result<Ready, String> {
                 std::fs::set_permissions(part, std::fs::Permissions::from_mode(0o755)).map_err(say("The new AppImage couldn't be made executable"))?;
             }
             // under the same name, so menu entries and shortcuts keep working
-            std::fs::rename(part, p).map_err(say("The AppImage couldn't be replaced"))?;
+            crate::proc::rename(part, p).map_err(say("The AppImage couldn't be replaced"))?;
             Ok(Ready::Restart(p.clone()))
         }
         Kind::LinuxUser(exe) => {
@@ -301,7 +301,7 @@ fn install(k: &Kind, part: &Path, named: &Path) -> Result<Ready, String> {
         }
         Kind::WinInstalled(_) => {
             let _ = std::fs::remove_file(named);
-            std::fs::rename(part, named).map_err(say("The installer couldn't be saved"))?;
+            crate::proc::rename(part, named).map_err(say("The installer couldn't be saved"))?;
             Ok(Ready::Setup(named.to_path_buf()))
         }
         Kind::WinPortable(dir) => {
@@ -315,7 +315,7 @@ fn install(k: &Kind, part: &Path, named: &Path) -> Result<Ready, String> {
         }
         Kind::Other => {
             let _ = std::fs::remove_file(named);
-            std::fs::rename(part, named).map_err(say("The download couldn't be saved"))?;
+            crate::proc::rename(part, named).map_err(say("The download couldn't be saved"))?;
             Ok(Ready::Saved(named.to_path_buf()))
         }
     }
@@ -361,10 +361,10 @@ fn swap_in(new: &Path, dir: &Path) -> Result<(), String> {
             if target.exists() {
                 let old = dir.join(format!("{}.{}.{OLD}", name.to_string_lossy(), std::process::id()));
                 let _ = std::fs::remove_file(&old);
-                std::fs::rename(&target, &old)?;
+                crate::proc::rename(&target, &old)?;
                 aside = Some(old);
             }
-            if let Err(e) = std::fs::rename(&f, &target) {
+            if let Err(e) = crate::proc::rename(&f, &target) {
                 if let Some(o) = &aside {
                     let _ = std::fs::rename(o, &target);
                 }
@@ -395,7 +395,8 @@ pub fn clean_up() {
     {
         clean_dir(&d, |n| n.ends_with(&format!(".{OLD}")));
     }
-    clean_dir(&crate::media::cache_dir(), |n| n.starts_with("CamTux-") && n.ends_with("-setup.exe"));
+    // (one for a newer version may be waiting for its turn)
+    clean_dir(&crate::media::cache_dir(), |n| n.strip_prefix("CamTux-").and_then(|n| n.strip_suffix("-windows-x64-setup.exe")).is_some_and(|v| !newer(v, CURRENT)));
 }
 
 fn clean_dir(d: &Path, which: impl Fn(&str) -> bool) {
@@ -416,6 +417,11 @@ pub fn hand_over(r: &Ready, open: Option<&Path>) {
             c
         }
         Ready::Setup(s) => {
+            // (the installer opens it again: see its "Restart" section)
+            if let (Some(p), Some(d)) = (open, std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))) {
+                let text: Vec<u8> = format!("\u{feff}{}", p.display()).encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let _ = std::fs::write(d.join("reopen.txt"), text);
+            }
             let mut c = crate::proc::command(s);
             c.args(["/S", "/UPDATE"]);
             c
@@ -620,7 +626,14 @@ impl Updater {
 impl App {
     /// Close CamTux to finish the update.
     fn restart_for_update(&mut self, ctx: &egui::Context) {
-        if self.export_job.is_some() {
+        // (a cleaning program may have taken the installer away meanwhile)
+        if let State::Ready(Ready::Setup(s)) = &self.updater.state
+            && !s.is_file()
+        {
+            self.updater.load(ctx);
+            return;
+        }
+        if self.exporting() {
             self.status = "The update can start when the export is done.".into();
             return;
         }

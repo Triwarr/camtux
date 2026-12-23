@@ -1,0 +1,368 @@
+//! What CamTux asks of the system around it: a shortcut that works in every
+//! program, screens, free disk space, staying awake, and helper programs that
+//! never outlive it.
+
+use std::path::Path;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
+use std::sync::OnceLock;
+
+/// The date and time here, as in "2026-12-22_14-05-31".
+pub fn stamp() -> String {
+    let [y, mo, d, h, mi, s] = local_time();
+    format!("{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}")
+}
+
+#[cfg(not(windows))]
+fn local_time() -> [i32; 6] {
+    // SAFETY: `tm` is plain data that localtime_r fills in.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        [tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec]
+    }
+}
+
+#[cfg(windows)]
+fn local_time() -> [i32; 6] {
+    // SAFETY: plain data that GetLocalTime fills in.
+    unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(|v| v as i32)
+    }
+}
+
+/// Bytes that can still be written where `p` is (None: no idea).
+pub fn free_space(p: &Path) -> Option<u64> {
+    // (the folder may still have to be made)
+    let p = p.ancestors().find(|p| p.exists())?;
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a valid C string and a struct of our own to fill in.
+        unsafe {
+            let mut s: libc::statvfs = std::mem::zeroed();
+            #[allow(clippy::unnecessary_cast)]
+            (libc::statvfs(c.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: a null-terminated path and a number of our own to fill in.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+}
+
+// ---------------------------------------------------------------- staying awake
+
+/// While this exists, the computer doesn't sleep and its screen stays on.
+pub struct Awake {
+    #[cfg(not(windows))]
+    helper: Option<Child>,
+    #[cfg(windows)]
+    _stop: Sender<()>,
+}
+
+impl Awake {
+    pub fn new(why: &str) -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+            let _ = why;
+            let (tx, rx) = channel::<()>();
+            // (it holds for the thread that asks, for as long as that runs)
+            std::thread::spawn(move || {
+                // SAFETY: only sets flags for this thread.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+                let _ = rx.recv();
+                // SAFETY: as above.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            });
+            Awake { _stop: tx }
+        }
+        #[cfg(not(windows))]
+        {
+            // systemd's own tool, on every desktop; it ends with its input
+            let helper = crate::proc::on_path("systemd-inhibit")
+                .then(|| {
+                    crate::proc::command("systemd-inhibit")
+                        .args(["--what=idle:sleep:handle-lid-switch", "--who=CamTux", "--mode=block"])
+                        .arg(format!("--why={why}"))
+                        .arg("cat")
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .ok()
+                })
+                .flatten();
+            Awake { helper }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.helper.take() {
+            drop(c.stdin.take());
+            std::thread::spawn(move || c.wait());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+/// Start a helper that ends when CamTux does, even if CamTux crashes: a
+/// recorder left behind would fill the disk.
+pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        type Ask = (Command, Sender<std::io::Result<Child>>);
+        static KEEPER: OnceLock<Mutex<Sender<Ask>>> = OnceLock::new();
+        // SAFETY: only an async-signal-safe call between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
+                Ok(())
+            });
+        }
+        // Linux ties them to the *thread* that starts them: one that stays
+        let keeper = KEEPER.get_or_init(|| {
+            let (tx, rx) = channel::<Ask>();
+            std::thread::spawn(move || {
+                for (mut c, back) in rx {
+                    let _ = back.send(c.spawn());
+                }
+            });
+            Mutex::new(tx)
+        });
+        let (tx, rx) = channel();
+        keeper.lock().unwrap_or_else(|e| e.into_inner()).send((c, tx)).map_err(std::io::Error::other)?;
+        rx.recv().map_err(std::io::Error::other)?
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        // a job that ends everything in it when its last handle goes, which
+        // is when this process does
+        static JOB: OnceLock<usize> = OnceLock::new();
+        let job = *JOB.get_or_init(|| {
+            // SAFETY: a job of our own; the struct is plain data.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                let mut i: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(job, JobObjectExtendedLimitInformation, &i as *const _ as *const _, size_of_val(&i) as u32);
+                job as usize
+            }
+        });
+        let child = c.spawn()?;
+        // SAFETY: both handles are open.
+        unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) };
+        Ok(child)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    c.spawn()
+}
+
+// ---------------------------------------------------------------- screens
+
+/// A screen: what to call it, and where it is on the whole desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    pub name: String,
+    pub area: (i32, i32, u32, u32),
+    pub primary: bool,
+}
+
+fn screen_name(n: usize, w: u32, h: u32, primary: bool) -> String {
+    format!("Screen {n} ({w} × {h}{})", if primary { ", main" } else { "" })
+}
+
+#[cfg(target_os = "linux")]
+pub fn screens() -> Vec<Screen> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::randr::ConnectionExt;
+    let Ok((conn, screen)) = x11rb::connect(None) else { return vec![] };
+    let root = conn.setup().roots[screen].root;
+    let Ok(Ok(r)) = conn.randr_get_monitors(root, true).map(|c| c.reply()) else { return vec![] };
+    r.monitors
+        .iter()
+        .filter(|m| m.width >= 16 && m.height >= 16)
+        .enumerate()
+        .map(|(i, m)| Screen { name: screen_name(i + 1, m.width as u32, m.height as u32, m.primary), area: (m.x as i32, m.y as i32, m.width as u32, m.height as u32), primary: m.primary })
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn screens() -> Vec<Screen> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+        // SAFETY: `out` is the list given below, for the length of the call.
+        unsafe {
+            let mut i: MONITORINFO = std::mem::zeroed();
+            i.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(m, &mut i) != 0 {
+                (*(out as *mut Vec<(RECT, bool)>)).push((i.rcMonitor, i.dwFlags & 1 != 0));
+            }
+        }
+        1
+    }
+    let mut v: Vec<(RECT, bool)> = vec![];
+    // SAFETY: the callback only runs during this call.
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut v as *mut _ as LPARAM) };
+    v.sort_by_key(|(r, p)| (!p, r.left, r.top));
+    v.into_iter()
+        .enumerate()
+        .map(|(i, (r, primary))| {
+            let (w, h) = ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32);
+            Screen { name: screen_name(i + 1, w, h, primary), area: (r.left, r.top, w, h), primary }
+        })
+        .collect()
+}
+
+/// Where the pointer is on the desktop, in pixels. (While files are dragged
+/// over a window the window isn't told.)
+#[cfg(windows)]
+pub fn pointer() -> Option<(i32, i32)> {
+    let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: fills in the point given.
+    (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+}
+
+#[cfg(target_os = "linux")]
+pub fn pointer() -> Option<(i32, i32)> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt;
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return None; // (Wayland tells)
+    }
+    static X: OnceLock<Option<(x11rb::rust_connection::RustConnection, u32)>> = OnceLock::new();
+    let (conn, root) = X
+        .get_or_init(|| {
+            let (conn, screen) = x11rb::connect(None).ok()?;
+            let root = conn.setup().roots[screen].root;
+            Some((conn, root))
+        })
+        .as_ref()?;
+    let p = conn.query_pointer(*root).ok()?.reply().ok()?;
+    Some((p.root_x as i32, p.root_y as i32))
+}
+
+/// Let another CamTux come to the front (Windows only allows that to the
+/// program the user is busy with, which hands it on here).
+pub fn let_others_forward() {
+    #[cfg(windows)]
+    // SAFETY: a plain system call.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+    }
+}
+
+// ---------------------------------------------------------------- shortcut
+
+/// What the shortcut is called.
+pub const HOTKEY: &str = "Ctrl+Shift+F9";
+static HOTKEY_WORKS: AtomicBool = AtomicBool::new(false);
+
+/// Does the shortcut work here? (Not on Wayland, or when another program has
+/// it already.)
+pub fn hotkey_works() -> bool {
+    HOTKEY_WORKS.load(Ordering::Relaxed)
+}
+
+/// Tell each time the shortcut for starting and stopping a recording is
+/// pressed, in whatever program.
+pub fn hotkey(pressed: impl Fn() + Send + 'static) -> Receiver<()> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = hotkey_loop(tx, pressed);
+        HOTKEY_WORKS.store(false, Ordering::Relaxed);
+    });
+    rx
+}
+
+#[cfg(target_os = "linux")]
+fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, GrabMode, ModMask};
+    if crate::record::is_wayland() {
+        return None;
+    }
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen].root;
+    let (lo, hi) = (conn.setup().min_keycode, conn.setup().max_keycode);
+    const F9: u32 = 0xffc6;
+    let map = conn.get_keyboard_mapping(lo, hi - lo + 1).ok()?.reply().ok()?;
+    let per = map.keysyms_per_keycode as usize;
+    let code = lo + map.keysyms.chunks(per.max(1)).position(|k| k.contains(&F9))? as u8;
+    let want = ModMask::CONTROL | ModMask::SHIFT;
+    // (Caps Lock and Num Lock count as held keys here)
+    for extra in [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
+        conn.grab_key(true, root, want | extra, code, GrabMode::ASYNC, GrabMode::ASYNC).ok()?.check().ok()?;
+    }
+    conn.flush().ok()?;
+    HOTKEY_WORKS.store(true, Ordering::Relaxed);
+    loop {
+        if let Event::KeyPress(_) = conn.wait_for_event().ok()? {
+            tx.send(()).ok()?;
+            pressed();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F9};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+    // SAFETY: registered for this thread, which reads its own messages.
+    unsafe {
+        if RegisterHotKey(std::ptr::null_mut(), 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F9 as u32) == 0 {
+            return None;
+        }
+        HOTKEY_WORKS.store(true, Ordering::Relaxed);
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+            if m.message == WM_HOTKEY {
+                tx.send(()).ok()?;
+                pressed();
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamps_and_space() {
+        let s = stamp();
+        assert!(s.len() == 19 && s.starts_with("20"), "{s}");
+        assert!(free_space(&std::env::temp_dir().join("not/there/yet")).unwrap() > 1 << 20);
+    }
+
+    /// Helpers work as usual, and are waited for as usual.
+    #[test]
+    fn tied_helpers_run() {
+        let mut c = crate::media::ffmpeg();
+        c.args(["-f", "lavfi", "-i", "sine=d=1", "-f", "null", "-"]);
+        assert!(spawn_tied(c).unwrap().wait().unwrap().success());
+    }
+}

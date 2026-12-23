@@ -1,0 +1,222 @@
+//! The Help menu and its windows: keyboard shortcuts and About.
+
+use crate::app::{ACCENT, App};
+use crate::theme::{BG0, BG2, BG3, LINE, MUTED, TEXT};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, vec2};
+
+const REPO: &str = "https://github.com/Triwarr/camtux";
+
+/// The shortcuts, by what they're for. Keys that go together are joined by
+/// "+", alternatives separated by a space; words after `~` are not keys.
+type Group = (&'static str, &'static [(&'static str, &'static str)]);
+
+const LEFT: &[Group] = &[
+    ("Playback", &[
+        ("Space", "Play / pause"),
+        ("Shift+Space", "Play the selection"),
+        ("J K L", "Back 5 s / stop / play"),
+        ("← →", "One frame back / forward"),
+        ("Home End", "Start / end"),
+    ]),
+    ("Recording", &[
+        ("Ctrl+R", "New recording, or stop"),
+        (crate::system::HOTKEY, "Start / stop from any program"),
+        ("Esc", "Cancel the countdown"),
+    ]),
+    ("Project", &[
+        ("Ctrl+N", "New"),
+        ("Ctrl+O", "Open"),
+        ("Ctrl+S", "Save"),
+        ("Ctrl+Shift+S", "Save as"),
+        ("Ctrl+I", "Import media"),
+        ("Ctrl+E", "Export"),
+    ]),
+];
+
+const RIGHT: &[Group] = &[
+    ("Editing", &[
+        ("S", "Split at the playhead"),
+        ("Del", "Delete, leave a gap"),
+        ("Shift+Del", "Delete and close the gap"),
+        ("Ctrl+X", "Cut (a range: closes the gap)"),
+        ("Ctrl+C Ctrl+V", "Copy / paste"),
+        ("Ctrl+D", "Duplicate"),
+        ("F", "Freeze the frame for 3 s"),
+        ("Ctrl+Z Ctrl+Y", "Undo / redo"),
+        ("Esc", "Deselect"),
+    ]),
+    ("Timeline", &[
+        ("Ctrl+~wheel", "Zoom at the pointer"),
+        ("~Wheel", "Move through time"),
+        ("Shift+~drag the ruler", "Select a range"),
+        ("~Drag an empty lane", "Select a range"),
+        ("M", "Add a marker"),
+        ("[ ]", "Previous / next marker"),
+        ("~Double-click its line", "Volume point: add, remove"),
+    ]),
+];
+
+/// One key, drawn like the cap of one.
+fn key_cap(ui: &mut egui::Ui, key: &str) {
+    egui::Frame::new()
+        .fill(BG3)
+        .stroke(Stroke::new(1.0, Color32::from_rgb(70, 76, 92)))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(6, 1))
+        .shadow(egui::Shadow { offset: [0, 2], blur: 0, spread: 0, color: Color32::from_black_alpha(130) })
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(key).size(11.5).strong().color(TEXT)).selectable(false));
+        });
+}
+
+/// Splits "Ctrl+Shift+S" and "Shift+~drag the ruler" into caps and words.
+fn parts(keys: &str) -> Vec<Vec<(String, bool)>> {
+    // words are one alternative, spaces and all
+    if let Some((before, word)) = keys.split_once('~') {
+        let mut v: Vec<(String, bool)> = before.split('+').filter(|k| !k.is_empty()).map(|k| (k.to_string(), true)).collect();
+        v.push((word.to_string(), false));
+        return vec![v];
+    }
+    keys.split(' ').map(|k| k.split('+').map(|k| (k.to_string(), true)).collect()).collect()
+}
+
+/// (Inside a layout that runs from right to left: the last key first.)
+fn keys(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, alt) in parts(text).into_iter().rev().enumerate() {
+            if i > 0 {
+                ui.add_space(4.0);
+            }
+            for (j, (k, cap)) in alt.into_iter().rev().enumerate() {
+                if j > 0 {
+                    ui.label(RichText::new("+").size(11.0).color(MUTED));
+                }
+                if cap {
+                    key_cap(ui, &k);
+                } else {
+                    ui.label(RichText::new(k).size(12.5).color(TEXT));
+                }
+            }
+        }
+    });
+}
+
+fn column(ui: &mut egui::Ui, groups: &[Group]) {
+    ui.vertical(|ui| {
+        ui.set_width(350.0);
+        for (title, rows) in groups {
+            egui::Frame::new().fill(BG0).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(14, 11)).show(ui, |ui| {
+                ui.set_width(322.0);
+                ui.label(RichText::new(*title).size(13.5).strong().color(ACCENT));
+                ui.add_space(3.0);
+                // (only where it works: not on Wayland)
+                for (k, what) in rows.iter().filter(|r| r.0 != crate::system::HOTKEY || crate::system::hotkey_works()) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(*what).size(12.5).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // (laid out from the right as one block)
+                            ui.horizontal(|ui| keys(ui, k));
+                        });
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
+    });
+}
+
+impl App {
+    pub fn help_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(230.0);
+        if ui.add(egui::Button::new("⌨  Keyboard shortcuts…").shortcut_text("F1")).clicked() {
+            self.show_shortcuts = true;
+            ui.close();
+        }
+        if ui.button("📖  User guide").on_hover_text(REPO).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{REPO}#readme")));
+            ui.close();
+        }
+        if ui.button("💬  Report a problem or idea…").on_hover_text("Opens the issues page on GitHub").clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{REPO}/issues/new")));
+            ui.close();
+        }
+        ui.separator();
+        self.update_menu(ui);
+        ui.separator();
+        if ui.button("ℹ  About CamTux").clicked() {
+            self.show_about = true;
+            ui.close();
+        }
+    }
+
+    pub fn help_windows(&mut self, ctx: &egui::Context) {
+        if self.show_shortcuts {
+            let mut open = true;
+            let room = ctx.content_rect().height() - 120.0;
+            egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(room.max(200.0)).min_scrolled_height(room.max(200.0)).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        column(ui, LEFT);
+                        ui.add_space(4.0);
+                        column(ui, RIGHT);
+                    });
+                });
+            });
+            self.show_shortcuts = open;
+        }
+        if self.show_about {
+            let mut open = true;
+            egui::Window::new("About CamTux").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    let logo = self
+                        .about_tex
+                        .get_or_insert_with(|| {
+                            let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/camtux-256.png")).unwrap_or_default();
+                            let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                            ctx.load_texture("camtux-about", img, egui::TextureOptions::LINEAR)
+                        })
+                        .clone();
+                    ui.add(egui::Image::new(&logo).fit_to_exact_size(vec2(112.0, 112.0)));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("CamTux").size(24.0).strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Screen recorder and video editor").color(MUTED));
+                    ui.add_space(6.0);
+                    egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
+                        ui.label(RichText::new(format!("Version {}", crate::update::CURRENT)).strong().color(ACCENT));
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let w = 3.0 * 100.0 + 2.0 * 8.0;
+                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                        for (text, url) in [("Website", REPO.to_string()), ("What's new", format!("{REPO}/releases")), ("Licence", format!("{REPO}/blob/main/LICENSE"))] {
+                            if ui.add(egui::Button::new(text).min_size(vec2(100.0, 28.0))).clicked() {
+                                ctx.open_url(egui::OpenUrl::new_tab(url));
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Free software under the GNU GPL, version 3 or later.\nCopyright © 2026 Triwarr. Uses FFmpeg for video and sound.").size(11.5).color(MUTED));
+                    ui.add_space(4.0);
+                });
+            });
+            self.show_about = open;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_read_as_keys_and_words() {
+        let p = parts("Ctrl+C Ctrl+V");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], [("Ctrl".into(), true), ("C".into(), true)]);
+        assert_eq!(parts("Shift+~drag the ruler"), [vec![("Shift".into(), true), ("drag the ruler".into(), false)]]);
+        assert_eq!(parts("[ ]").len(), 2);
+    }
+}

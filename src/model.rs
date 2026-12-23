@@ -36,10 +36,26 @@ pub struct MediaItem {
 
 impl MediaItem {
     pub fn name(&self) -> String {
-        self.path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "media".into())
+        // a recording's files are all called the same: say when it was
+        // ("recording-2026-12-22_14-05-31/screen.mp4")
+        if let Some(s) = crate::record::Source::of(&self.path)
+            && let Some(d) = self.path.parent().and_then(|d| d.file_name()).and_then(|d| d.to_str()).and_then(|d| d.strip_prefix("recording-"))
+            && let (Some(date), Some(time)) = (d.get(5..10), d.get(11..16))
+            && d.as_bytes().get(10) == Some(&b'_')
+        {
+            return format!("{} {date} {}", s.label(), time.replace('-', ":"));
+        }
+        let name = self.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "media".into());
+        // ("Frozen screen 1766400000123-1.png": the number only keeps the
+        // files apart)
+        if let Some(f) = name.strip_suffix(".png").filter(|f| f.starts_with("Frozen "))
+            && let Some((f, n)) = f.rsplit_once(' ')
+            && n.len() >= 13
+            && n.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        {
+            return f.to_string();
+        }
+        name
     }
     pub fn has_video(&self) -> bool {
         matches!(self.kind, MediaKind::Video | MediaKind::Image)
@@ -301,9 +317,16 @@ pub struct TextAnn {
     pub background: [u8; 4],
     pub padding: f32,
     pub corner: f32,
+    /// Lines longer than this (canvas units) are broken; 0 = never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wrap: f32,
     /// Typewriter reveal time in seconds (0 = off).
     #[serde(default)]
     pub typewriter: f32,
+    /// How much of the reveal was over when this clip starts (the second
+    /// half of a split one), in seconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub typed: f32,
     /// Marks the text as a caption (exported to .srt).
     #[serde(default)]
     pub caption: bool,
@@ -331,7 +354,9 @@ impl Default for TextAnn {
             background: [20, 24, 34, 200],
             padding: 18.0,
             corner: 12.0,
+            wrap: 0.0,
             typewriter: 0.0,
+            typed: 0.0,
             caption: false,
             style: BoxStyle::Box,
             tail: d_tail(),
@@ -577,7 +602,8 @@ impl Default for CursorFx {
             glow: false,
             left_click: ClickFx::None,
             right_click: ClickFx::None,
-            click_color: d_click_color(),
+            // (white rings are lost on a white window)
+            click_color: [255, 196, 0, 240],
             cursor_scale: 1.0,
             hide_cursor: false,
             shadow: false,
@@ -615,6 +641,13 @@ pub struct Clip {
     pub audio_fx: AudioFx,
     #[serde(default)]
     pub cursor: CursorFx,
+    /// Clips with the same number (not 0) belong together: the picture and
+    /// the sounds of one recording. They are cut, moved and sped up together.
+    #[serde(default, skip_serializing_if = "is_no_link")]
+    pub link: u64,
+    /// Stays put while the picture is zoomed (watermarks, titles).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     /// Don't play this clip's audio (after "separate audio").
     #[serde(default)]
     pub mute_audio: bool,
@@ -654,11 +687,33 @@ fn is_full_span(s: &[f32; 2]) -> bool {
     *s == [0.0, 1.0]
 }
 
+fn is_no_link(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 fn one() -> f64 {
     1.0
 }
 
 impl Clip {
+    /// Is it left alone by zoom-n-pan? Captions always are.
+    pub fn stays_put(&self) -> bool {
+        self.pinned || matches!(&self.content, ClipContent::Text(t) if t.caption)
+    }
+
+    /// The second half of a split title goes on typing where it was.
+    fn typed_before(&mut self, secs: f64) {
+        if let ClipContent::Text(t) = &mut self.content
+            && t.typewriter > 0.0
+        {
+            t.typed += secs as f32;
+        }
+    }
+
     /// Envelope gain at source time `t` (1.0 without points).
     pub fn env_gain(&self, t: f64) -> f32 {
         let e = &self.envelope;
@@ -843,6 +898,14 @@ impl Clip {
     }
     pub fn sort_envelope(&mut self) {
         self.envelope.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.envelope.dedup_by(|b, a| {
+            // (two on one spot: the newer one counts)
+            let same = (a.0 - b.0).abs() < 1e-6;
+            if same {
+                a.1 = b.1;
+            }
+            same
+        });
     }
     pub fn end(&self) -> f64 {
         self.start + self.duration
@@ -926,7 +989,14 @@ pub struct Project {
     pub next_id: Id,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// The CamTux that saved it (for the message when it's a newer one).
+    #[serde(default)]
+    pub app: String,
 }
+
+/// Goes up when projects get to hold something older versions would lose or
+/// can't read.
+pub const FORMAT: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
@@ -938,7 +1008,7 @@ pub struct Marker {
 impl Default for Project {
     fn default() -> Self {
         let mut p = Project {
-            version: 1,
+            version: FORMAT,
             width: 1920,
             height: 1080,
             fps: 30,
@@ -948,11 +1018,18 @@ impl Default for Project {
             zooms: vec![],
             next_id: 1,
             markers: vec![],
+            app: env!("CARGO_PKG_VERSION").into(),
         };
         p.add_track();
         p.add_track();
         p
     }
+}
+
+/// How wide a caption's lines may be, in its own units, to stay inside a
+/// canvas `w` wide.
+pub fn caption_wrap(w: u32, scale: f32, padding: f32) -> f32 {
+    (w as f32 * 0.9 / scale.max(0.01) - padding * 2.0).max(40.0)
 }
 
 impl Project {
@@ -1040,6 +1117,8 @@ impl Project {
             volume: 1.0,
             fade_in: 0.0,
             fade_out: 0.0,
+            pinned: false,
+            link: 0,
             trans_in: None,
             trans_out: None,
             audio_fx: AudioFx::default(),
@@ -1093,6 +1172,7 @@ impl Project {
         right.src_in = c.src_in + left_dur * c.speed;
         right.trans_in = None;
         right.fade_in = 0.0;
+        right.typed_before(left_dur);
         // behaviors: the left half keeps the entrance, the right the exit
         if let Some(b) = &mut right.behavior {
             b.in_style = crate::motion::Stage::None;
@@ -1129,6 +1209,14 @@ impl Project {
             return;
         }
         let gap = b - a;
+        // what a cut takes apart no longer belongs together: the parts after
+        // it become a group of their own
+        let mut after: std::collections::HashMap<Id, Id> = Default::default();
+        let cut: std::collections::BTreeSet<Id> = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.link != 0 && c.start < a && c.end() > b).map(|c| c.link).collect();
+        for l in cut {
+            let n = self.new_id();
+            after.insert(l, n);
+        }
         for ti in 0..self.tracks.len() {
             if self.tracks[ti].locked {
                 continue;
@@ -1139,8 +1227,11 @@ impl Project {
                 let (cs, ce) = (c.start, c.end());
                 if ce <= a || cs >= b {
                     let mut c = c;
-                    if ripple && cs >= b {
-                        c.start -= gap;
+                    if cs >= b {
+                        if ripple {
+                            c.start -= gap;
+                        }
+                        c.link = after.get(&c.link).copied().unwrap_or(c.link);
                     }
                     out.push(c);
                 } else if cs >= a && ce <= b {
@@ -1153,7 +1244,14 @@ impl Project {
                     left.trans_out = None;
                     left.fade_out = 0.0;
                     left.clip_tail_anims();
+                    if let Some(b) = &mut left.behavior {
+                        b.out_style = crate::motion::Stage::None;
+                    }
                     let mut right = c;
+                    if let Some(b) = &mut right.behavior {
+                        b.in_style = crate::motion::Stage::None;
+                    }
+                    right.typed_before(b - cs);
                     let cut = b - cs;
                     let whole = right.clone();
                     right.set_piece_of(&whole, cut, whole.duration);
@@ -1161,6 +1259,7 @@ impl Project {
                     right.duration -= cut;
                     right.cut_head_anims(cut);
                     right.start = if ripple { a } else { b };
+                    right.link = after.get(&right.link).copied().unwrap_or(right.link);
                     right.trans_in = None;
                     right.fade_in = 0.0;
                     out.push(left);
@@ -1222,9 +1321,28 @@ impl Project {
     }
 
     /// Push everything at or after `t` later by `dur` (unlocked tracks).
+    ///
+    /// What spans `t` stays together with the rest: sound and video are cut
+    /// there (their second half moves too), titles and pictures last longer.
     pub fn insert_gap(&mut self, t: f64, dur: f64) {
+        let spanning: Vec<Id> = self.tracks.iter().filter(|tr| !tr.locked).flat_map(|tr| &tr.clips).filter(|c| c.start < t - 1e-6 && c.end() > t + 1e-6).map(|c| c.id).collect();
+        let mut moved = std::collections::HashSet::new();
+        for id in spanning {
+            let timed = self.clip(id).and_then(|c| c.media_id()).and_then(|m| self.media(m)).is_some_and(|m| m.kind != MediaKind::Image);
+            if !timed {
+                if let Some(c) = self.clip_mut(id) {
+                    c.duration += dur;
+                }
+            } else if self.split_clip(id, t).is_none()
+                && let Some(c) = self.clip_mut(id)
+                && t - c.start <= c.end() - t
+            {
+                // less than a frame of it lies before `t`: all of it moves
+                moved.insert(id);
+            }
+        }
         for tr in self.tracks.iter_mut().filter(|tr| !tr.locked) {
-            for c in tr.clips.iter_mut().filter(|c| c.start >= t - 1e-6) {
+            for c in tr.clips.iter_mut().filter(|c| c.start >= t - 1e-6 || moved.contains(&c.id)) {
                 c.start += dur;
             }
         }
@@ -1237,6 +1355,266 @@ impl Project {
             if m.time >= t {
                 m.time += dur;
             }
+        }
+    }
+
+    /// Is the clip on a locked track?
+    pub fn is_locked(&self, id: Id) -> bool {
+        self.find_clip(id).is_some_and(|(ti, _)| self.tracks[ti].locked)
+    }
+
+    /// Move a clip along its track, keeping its length: to `start` if it
+    /// fits there, otherwise as far as its neighbours let it.
+    /// Zooms that smart focus made for a recording go with it: `was` moved
+    /// by `by`.
+    fn zooms_go(&mut self, was: &Clip, by: f64) {
+        let recorded = |p: &Project, c: &Clip| c.media_id().and_then(|m| p.media(m)).is_some_and(|m| m.cursor_log.is_some());
+        if by.abs() < 1e-9 || !recorded(self, was) {
+            return;
+        }
+        // (the last zoom out may be right at its end; when another one
+        // begins there it is that one's)
+        let next = self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id != was.id && (c.start - was.end()).abs() < 1e-3 && recorded(self, c));
+        let end = if next { was.end() - 1e-6 } else { was.end() + 1e-6 };
+        for z in self.zooms.iter_mut().filter(|z| z.auto && z.time >= was.start - 1e-6 && z.time <= end) {
+            z.time = (z.time + by).max(0.0);
+        }
+        self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    pub fn move_clip(&mut self, id: Id, start: f64) {
+        let was = self.clip(id).cloned();
+        self.move_only(id, start);
+        if let (Some(w), Some(now)) = (was, self.clip(id).map(|c| c.start)) {
+            self.zooms_go(&w, now - w.start);
+        }
+    }
+
+    fn move_only(&mut self, id: Id, start: f64) {
+        let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = &self.tracks[ti].clips[ci];
+        let (old, dur) = (c.start, c.duration);
+        let start = start.max(0.0);
+        let to = if self.tracks[ti].fits(start, dur, Some(id)) {
+            start
+        } else {
+            let others = || self.tracks[ti].clips.iter().filter(|o| o.id != id);
+            let lo = others().filter(|o| o.end() <= old + 1e-6).map(|o| o.end()).fold(0.0, f64::max);
+            let hi = others().filter(|o| o.start >= old + dur - 1e-6).map(|o| o.start).fold(f64::MAX, f64::min);
+            start.clamp(lo, (hi - dur).max(lo))
+        };
+        self.tracks[ti].clips[ci].start = to;
+        self.tracks[ti].sort();
+    }
+
+    /// Change a clip's speed so that it shows the same `src` seconds of its
+    /// media. When it gets longer than the room it has, the clips after it on
+    /// its track move along; nothing is ever cut off. Returns whether they
+    /// had to.
+    pub fn set_speed(&mut self, id: Id, src: f64, speed: f64) -> bool {
+        let speed = speed.clamp(0.1, 16.0);
+        let min = self.min_len();
+        let Some((ti, ci)) = self.find_clip(id) else { return false };
+        let was = self.tracks[ti].clips[ci].end();
+        let c = &mut self.tracks[ti].clips[ci];
+        c.speed = speed;
+        c.duration = (src / speed).max(min);
+        let (start, end) = (c.start, c.end());
+        let next = self.tracks[ti].clips.iter().filter(|o| o.id != id && o.start > start).map(|o| o.start).fold(f64::MAX, f64::min);
+        let push = end - next;
+        // (one that came right after it still does when it gets shorter)
+        let touched = (next - was).abs() < 1e-3;
+        if push > 1e-9 || (touched && push < -1e-9) {
+            for o in self.tracks[ti].clips.iter_mut().filter(|o| o.id != id && o.start > start) {
+                o.start += push;
+            }
+        }
+        self.fix_clip(id);
+        push > 1e-9 || (touched && push < -1e-9)
+    }
+
+    /// Change the canvas size and keep everything where it is in the
+    /// picture: positions and sizes scale along.
+    pub fn resize_canvas(&mut self, w: u32, h: u32) {
+        let (ow, oh) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        let (w, h) = (w.clamp(16, 7680) & !1, h.clamp(16, 4320) & !1);
+        if (w, h) == (self.width, self.height) {
+            return;
+        }
+        // sizes follow how big the main video fits on the canvas: that
+        // depends on the canvas alone, not on the sizes tried on the way
+        let aspect = self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| c.media_id().and_then(|m| self.media(m)))
+            .filter(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0)
+            .max_by_key(|m| (m.width as u64 * m.height as u64, m.id))
+            .map(|m| m.width as f32 / m.height as f32)
+            .unwrap_or(16.0 / 9.0);
+        let fit = |w: f32, h: f32| (w / aspect).min(h);
+        let k = fit(w as f32, h as f32) / fit(ow, oh);
+        let px = |x: f32| (x - ow / 2.0) * k + w as f32 / 2.0;
+        let py = |y: f32| (y - oh / 2.0) * k + h as f32 / 2.0;
+        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            for x in std::iter::once(&mut c.xform).chain(c.end_xform.as_mut()) {
+                (x.cx, x.cy, x.scale) = (px(x.cx), py(x.cy), x.scale * k);
+            }
+            let scale = c.xform.scale;
+            if let ClipContent::Text(t) = &mut c.content
+                && t.caption
+            {
+                t.wrap = caption_wrap(w, scale, t.padding);
+            }
+            for a in &mut c.anims {
+                for s in std::iter::once(&mut a.to).chain(a.from.as_mut()) {
+                    s.dx *= k;
+                    s.dy *= k;
+                }
+            }
+        }
+        for z in &mut self.zooms {
+            // (kept inside the canvas where it is used, so that going back
+            // to the old size brings back the old zoom)
+            (z.cx, z.cy) = (px(z.cx), py(z.cy));
+        }
+        (self.width, self.height) = (w, h);
+    }
+
+    /// The lowest track where something put at `start` for `dur` seconds
+    /// shows above everything visible there. Makes a track if needed.
+    pub fn track_above(&mut self, start: f64, dur: f64) -> usize {
+        let above = self.top_visible(start, dur);
+        for (i, t) in self.tracks.iter().enumerate().skip(above) {
+            if !t.locked && !t.hidden && t.name != "Captions" && t.fits(start, dur, None) {
+                return i;
+            }
+        }
+        self.add_track()
+    }
+
+    /// The first track above everything visible between `start` and
+    /// `start + dur` (it may not exist yet).
+    pub fn top_visible(&self, start: f64, dur: f64) -> usize {
+        let sees = |c: &Clip| {
+            !c.hide_video
+                && match c.media_id() {
+                    Some(m) => self.media(m).is_none_or(|m| m.has_video()),
+                    None => true,
+                }
+        };
+        self.tracks.iter().rposition(|t| t.clips.iter().any(|c| c.start < start + dur - 1e-6 && c.end() > start + 1e-6 && sees(c))).map(|i| i + 1).unwrap_or(0)
+    }
+
+    /// The other clips that belong with this one.
+    pub fn linked(&self, id: Id) -> Vec<Id> {
+        let Some(link) = self.clip(id).map(|c| c.link).filter(|l| *l != 0) else { return vec![] };
+        self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link == link && c.id != id).map(|c| c.id).collect()
+    }
+
+    /// Let the clips that belong with this one go their own way.
+    pub fn unlink(&mut self, id: Id) {
+        let others = self.linked(id);
+        // (the last one left belongs to nothing any more)
+        let alone = if others.len() == 1 { others.first().copied() } else { None };
+        for o in [Some(id), alone].into_iter().flatten() {
+            if let Some(c) = self.clip_mut(o) {
+                c.link = 0;
+            }
+        }
+    }
+
+    /// [`Self::split_clip`], and what belongs with it is cut there too.
+    pub fn split_linked(&mut self, id: Id, t: f64) -> Option<Id> {
+        let others: Vec<Id> = self.linked(id).into_iter().filter(|o| !self.is_locked(*o)).collect();
+        let right = self.split_clip(id, t)?;
+        let mut halves = vec![right];
+        // (what starts after the cut goes with the second half)
+        for o in others {
+            if let Some(r) = self.split_clip(o, t) {
+                halves.push(r);
+            } else if self.clip(o).is_some_and(|c| c.start >= t - 0.05) {
+                halves.push(o);
+            }
+        }
+        if self.clip(id).is_some_and(|c| c.link != 0) {
+            let link = self.new_id();
+            for h in halves {
+                if let Some(c) = self.clip_mut(h) {
+                    c.link = link;
+                }
+            }
+        }
+        Some(right)
+    }
+
+    /// Move a clip to `start` on `track`; what belongs with it moves along
+    /// on its own track. Nothing moves if one of them has no room.
+    pub fn move_linked(&mut self, id: Id, start: f64, track: usize) -> bool {
+        let Some(c) = self.clip(id) else { return false };
+        let (by, dur) = (start - c.start, c.duration);
+        if track >= self.tracks.len() || self.tracks[track].locked || start < -1e-9 {
+            return false;
+        }
+        let others = self.linked(id);
+        let going = |c: &Clip| c.id == id || others.contains(&c.id);
+        let room = |tr: &Track, a: f64, d: f64| !tr.clips.iter().any(|o| !going(o) && o.start < a + d - 1e-6 && o.end() > a + 1e-6);
+        if !room(&self.tracks[track], start, dur) {
+            return false;
+        }
+        for tr in &self.tracks {
+            for c in tr.clips.iter().filter(|c| others.contains(&c.id)) {
+                let clash = std::ptr::eq(tr, &self.tracks[track]) && c.start + by < start + dur - 1e-6 && c.end() + by > start + 1e-6;
+                if tr.locked || clash || c.start + by < -1e-6 || !room(tr, c.start + by, c.duration) {
+                    return false;
+                }
+            }
+        }
+        let went: Vec<Clip> = std::iter::once(id).chain(others.iter().copied()).filter_map(|o| self.clip(o).cloned()).collect();
+        for w in &went {
+            self.zooms_go(w, by);
+        }
+        for o in &others {
+            if let Some(c) = self.clip_mut(*o) {
+                c.start = (c.start + by).max(0.0);
+            }
+        }
+        if let Some(mut c) = self.remove_clip(id) {
+            c.start = start.max(0.0);
+            self.tracks[track].clips.push(c);
+        }
+        for t in &mut self.tracks {
+            t.sort();
+        }
+        true
+    }
+
+    /// Remove a clip and pull later clips on its track left to close the
+    /// gap. What belongs with it loses the same stretch, so picture and sound
+    /// stay together; zooms and markers move along when nothing else is left
+    /// behind.
+    pub fn ripple_delete_linked(&mut self, id: Id) {
+        let others = self.linked(id);
+        if others.is_empty() {
+            return self.ripple_delete(id);
+        }
+        let Some(c) = self.clip(id) else { return };
+        let (a, b) = (c.start, c.end());
+        let ours: std::collections::HashSet<usize> = others.iter().chain([&id]).filter_map(|o| self.find_clip(*o)).map(|(ti, _)| ti).collect();
+        // the tracks these clips are on are cut; the others keep still
+        let was: Vec<bool> = self.tracks.iter().map(|t| t.locked).collect();
+        let rest_empty = self.tracks.iter().enumerate().all(|(i, t)| ours.contains(&i) || t.clips.iter().all(|c| c.end() <= a + 1e-6));
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            t.locked |= !ours.contains(&i);
+        }
+        let keep = (self.markers.clone(), self.zooms.clone());
+        self.cut_range(a, b, true);
+        // zooms belong to the picture; markers to the timeline as a whole
+        if !rest_empty {
+            self.markers = keep.0;
+        }
+        for (t, l) in self.tracks.iter_mut().zip(was) {
+            t.locked = l;
         }
     }
 
@@ -1314,7 +1692,7 @@ impl Project {
                 let _ = f.set_permissions(p.clone());
             }
             f.sync_all()?;
-            std::fs::rename(&tmp, &target)?;
+            crate::proc::rename(&tmp, &target)?;
             // make the rename itself durable
             if let Some(dir) = target.parent()
                 && let Ok(d) = std::fs::File::open(dir) {
@@ -1340,10 +1718,17 @@ impl Project {
             anyhow::bail!("not a CamTux project file");
         }
         let s = std::fs::read_to_string(path)?;
-        let mut p: Project = serde_json::from_str(&s)?;
-        if p.version > 1 {
-            anyhow::bail!("this project was made by a newer CamTux (format {})", p.version);
+        // (the version first: a newer project may hold things this version
+        // can't even read)
+        let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("The file is damaged, or it isn't a CamTux project ({e})."))?;
+        let format = v["version"].as_u64().unwrap_or(1);
+        let app = v["app"].as_str().unwrap_or("").to_string();
+        if format > FORMAT as u64 {
+            anyhow::bail!("It was made with a newer version of CamTux{}. Update CamTux to open it (Help › Check for updates).", if app.is_empty() { String::new() } else { format!(" ({app})") });
         }
+        let mut p: Project = serde_json::from_value(v).map_err(|e| anyhow::anyhow!("The file is damaged, or it isn't a CamTux project ({e})."))?;
+        p.version = FORMAT;
+        p.app = env!("CARGO_PKG_VERSION").into();
         let notes = p.validate();
         Ok((p, notes))
     }
@@ -1400,7 +1785,7 @@ impl Project {
             seen.insert(t.id);
             max_id = max_id.max(t.id);
             for c in &t.clips {
-                max_id = max_id.max(c.id);
+                max_id = max_id.max(c.id).max(c.link);
             }
         }
         for z in &self.zooms {
@@ -1541,6 +1926,12 @@ impl Project {
                         t.padding = finf(t.padding, 0.0, 400.0, 18.0);
                         t.corner = finf(t.corner, 0.0, 400.0, 12.0);
                         t.typewriter = finf(t.typewriter, 0.0, 120.0, 0.0);
+                        t.typed = finf(t.typed, 0.0, 1e6, 0.0);
+                        t.wrap = finf(t.wrap, 0.0, 20000.0, 0.0);
+                        // (captions made before long lines were broken)
+                        if t.caption && t.wrap == 0.0 {
+                            t.wrap = caption_wrap(self.width, c.xform.scale, t.padding);
+                        }
                         t.tail = (finf(t.tail.0, -4.0, 4.0, -0.25), finf(t.tail.1, -4.0, 4.0, 1.1));
                         t.outline_width = finf(t.outline_width, 0.0, 60.0, 0.0);
                         if t.text.len() > 20_000 {
@@ -2070,5 +2461,163 @@ mod tests {
         assert!(!clips[0].mute_audio && clips[1].mute_audio && !clips[2].mute_audio);
         assert_eq!(clips[1].start, 3.0);
         assert_eq!(clips[2].src_in, 5.0);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    /// A recording: picture, microphone (20 ms later) and system sound.
+    fn recording() -> (Project, [Id; 3]) {
+        let mut p = Project::default();
+        let mut ids = [0; 3];
+        let link = p.new_id();
+        p.add_track();
+        for (i, (kind, start)) in [(MediaKind::Video, 0.0), (MediaKind::Audio, 0.02), (MediaKind::Audio, 0.0)].into_iter().enumerate() {
+            let id = p.new_id();
+            p.media.push(MediaItem { id, path: format!("/r/{i}").into(), kind, duration: 20.0, width: 1920, height: 1080, has_audio: i > 0, cursor_log: None, cursor_layer: false });
+            let mut c = p.make_clip(ClipContent::Media { media_id: id }, start, 20.0);
+            c.link = link;
+            ids[i] = c.id;
+            p.tracks[i].clips.push(c);
+        }
+        (p, ids)
+    }
+
+    /// Where each source's moment `src` is on the timeline.
+    fn when(p: &Project, src: f64) -> Vec<Option<f64>> {
+        p.tracks.iter().map(|t| t.clips.iter().find(|c| c.src_in <= src && src < c.src_in + c.src_len()).map(|c| c.start + (src - c.src_in) / c.speed)).collect()
+    }
+
+    fn together(p: &Project) {
+        for s in [0.5, 4.0, 8.0, 12.0, 19.0] {
+            let w = when(p, s);
+            let v = w[0];
+            for (i, a) in w.iter().enumerate() {
+                match (v, a) {
+                    (Some(v), Some(a)) => assert!((a - v - if i == 1 { 0.02 } else { 0.0 }).abs() < 0.021, "second {s}: picture at {v}, track {i} at {a}"),
+                    (None, None) => {}
+                    _ => panic!("second {s} is gone from one track only: {w:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_recording_is_cut_and_moved_as_one() {
+        let (mut p, ids) = recording();
+        // S twice around a mistake, Shift+Del
+        let b = p.split_linked(ids[0], 6.0).unwrap();
+        let c = p.split_linked(b, 10.0).unwrap();
+        assert_eq!(p.linked(b).len(), 2);
+        p.ripple_delete_linked(b);
+        together(&p);
+        assert!(when(&p, 8.0).iter().all(|w| w.is_none()));
+        assert!((when(&p, 12.0)[0].unwrap() - 8.0).abs() < 1e-6);
+        // the last part moves away with its sound
+        assert!(p.move_linked(c, 9.0, 0));
+        together(&p);
+        // and not where only the picture has room
+        let mut block = p.make_clip(ClipContent::Text(TextAnn::default()), 30.0, 5.0);
+        block.id = p.new_id();
+        p.tracks[2].clips.push(block);
+        let before = p.clone();
+        assert!(!p.move_linked(c, 28.0, 0));
+        assert!(p == before);
+        // on its own after unlinking
+        p.unlink(c);
+        assert!(p.move_linked(c, 28.0, 0));
+        // a clip without a recording ripples its own track only
+        let (mut p, ids) = recording();
+        p.unlink(ids[0]);
+        let b = p.split_linked(ids[0], 6.0).unwrap();
+        p.ripple_delete_linked(b);
+        assert_eq!(p.tracks[1].clips.len(), 1);
+    }
+
+    /// Trying other canvas sizes and coming back changes nothing.
+    #[test]
+    fn canvas_sizes_leave_no_trace() {
+        let (mut p, ids) = recording();
+        let mut t = p.make_clip(ClipContent::Text(TextAnn { caption: true, wrap: caption_wrap(1920, 1.0, 12.0), padding: 12.0, ..Default::default() }), 1.0, 2.0);
+        t.xform.cy = 950.0;
+        t.id = p.new_id();
+        p.tracks[1].clips.clear();
+        p.tracks[1].clips.push(t);
+        let z = p.new_id();
+        p.zooms.push(ZoomKey { id: z, time: 1.0, ramp: 1.0, scale: 2.0, cx: 100.0, cy: 1000.0, auto: false });
+        let start = p.clone();
+        for way in [vec![(1080, 1920)], vec![(1080, 1080), (1080, 1920)], vec![(3840, 1080), (3840, 2160)], vec![(1000, 1080), (640, 360), (2560, 1080)]] {
+            let mut q = start.clone();
+            for (w, h) in way.iter().copied().chain([(1920, 1080)]) {
+                q.resize_canvas(w, h);
+            }
+            for (a, b) in q.tracks.iter().flat_map(|t| &t.clips).zip(start.tracks.iter().flat_map(|t| &t.clips)) {
+                assert!((a.xform.cx - b.xform.cx).abs() < 0.1 && (a.xform.cy - b.xform.cy).abs() < 0.1 && (a.xform.scale - b.xform.scale).abs() < 1e-3, "{way:?}: {:?} {:?}", a.xform, b.xform);
+            }
+            assert!((q.zooms[0].cx - 100.0).abs() < 0.1 && (q.zooms[0].cy - 1000.0).abs() < 0.1);
+        }
+        // typing 3840, then 2160 is the same as choosing 4K
+        let (mut a, mut b) = (start.clone(), start.clone());
+        a.resize_canvas(3840, 1080);
+        a.resize_canvas(3840, 2160);
+        b.resize_canvas(3840, 2160);
+        let s = |p: &Project| p.clip(ids[0]).unwrap().xform.scale;
+        assert!((s(&a) - 2.0).abs() < 1e-3 && (s(&a) - s(&b)).abs() < 1e-3);
+        // a caption fits the tall canvas
+        a.resize_canvas(1080, 1920);
+        let c = a.tracks[1].clips.iter().find(|c| matches!(&c.content, ClipContent::Text(_))).unwrap();
+        let ClipContent::Text(t) = &c.content else { panic!() };
+        assert!((t.wrap + 2.0 * t.padding) * c.xform.scale <= 1080.0 * 0.91);
+    }
+
+    /// Making room right after a clip began moves all of it.
+    #[test]
+    fn a_gap_next_to_an_edge_keeps_everything_together() {
+        let (mut p, _) = recording();
+        p.insert_gap(0.03, 3.0);
+        let w = when(&p, 5.0);
+        assert!((w[0].unwrap() - 8.0).abs() < 0.04 && (w[1].unwrap() - w[0].unwrap() - 0.02).abs() < 0.021 && (w[2].unwrap() - 8.0).abs() < 0.04, "{w:?}");
+    }
+
+    #[test]
+    fn a_split_title_goes_on_typing() {
+        let mut p = Project::default();
+        let c = p.make_clip(ClipContent::Text(TextAnn { typewriter: 4.0, ..Default::default() }), 0.0, 8.0);
+        let id = c.id;
+        p.tracks[0].clips.push(c);
+        let r = p.split_clip(id, 1.5).unwrap();
+        let r2 = p.split_clip(r, 2.5).unwrap();
+        let typed = |p: &Project, id: Id| if let ClipContent::Text(t) = &p.clip(id).unwrap().content { t.typed } else { -1.0 };
+        assert_eq!((typed(&p, id), typed(&p, r), typed(&p, r2)), (0.0, 1.5, 2.5));
+    }
+
+    /// Two arrows that overlap: no standstill, no jump, and both arrive.
+    #[test]
+    fn overlapping_arrows_flow_into_each_other() {
+        use crate::motion::*;
+        let a = |id, start, to| Anim { id, kind: AnimKind::Custom, start, duration: 1.0, ease: Ease::Linear, to, phase: 0.0, norm: 0.0, from: None };
+        let big = AnimState { scale: 2.0, ..Default::default() };
+        let v = vec![a(1, 1.0, big), a(2, 1.5, AnimState { dx: 100.0, ..big })];
+        let mut last = anim_state(&v, 1.5);
+        for i in 1..=120 {
+            let s = anim_state(&v, 1.5 + i as f64 / 100.0);
+            assert!((s.dx - last.dx).abs() < 3.0 && (s.scale - last.scale).abs() < 0.05, "a jump at {}: {last:?} {s:?}", 1.5 + i as f64 / 100.0);
+            last = s;
+        }
+        assert!(anim_state(&v, 1.75).dx > 10.0, "stands still");
+        assert!((last.dx - 100.0).abs() < 0.1 && (last.scale - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn projects_of_newer_versions_say_so() {
+        let f = std::env::temp_dir().join(format!("camtux-newer-{}.camtux", std::process::id()));
+        std::fs::write(&f, r#"{"version": 99, "app": "2.0.0", "tracks": "something new"}"#).unwrap();
+        let e = Project::load(&f).unwrap_err().to_string();
+        assert!(e.contains("newer version of CamTux (2.0.0)"), "{e}");
+        std::fs::write(&f, r#"{"version": 1, "width": 19"#).unwrap();
+        assert!(Project::load(&f).unwrap_err().to_string().contains("damaged"));
+        let _ = std::fs::remove_file(&f);
     }
 }

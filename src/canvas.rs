@@ -16,6 +16,8 @@ enum CDrag {
 #[derive(Default)]
 pub struct CanvasState {
     drag: Option<CDrag>,
+    /// Everything as it was when the drag began.
+    before: Option<Project>,
 }
 
 impl App {
@@ -24,13 +26,16 @@ impl App {
         let k = canvas.width() / self.project.width as f32;
         let size = content_size(&self.project, c, &mut self.text);
         let (ts, _) = clip_transform(&self.project, c, self.playhead, k, size);
-        let (view, _) = self.canvas_view(canvas);
+        let view = if c.stays_put() { tiny_skia::Transform::identity() } else { self.canvas_view(canvas).0 };
         let ts = view.pre_concat(ts).post_translate(canvas.left(), canvas.top());
+        // (around what is left of a cropped picture)
+        let [l, t, r, b] = if c.media_id().is_some() { c.look.crop } else { [0.0; 4] };
+        let (x1, y1) = ((size.0 - r).max(l + 1.0), (size.1 - b).max(t + 1.0));
         let mut pts = [
-            tiny_skia::Point::from_xy(0.0, 0.0),
-            tiny_skia::Point::from_xy(size.0, 0.0),
-            tiny_skia::Point::from_xy(size.0, size.1),
-            tiny_skia::Point::from_xy(0.0, size.1),
+            tiny_skia::Point::from_xy(l, t),
+            tiny_skia::Point::from_xy(x1, t),
+            tiny_skia::Point::from_xy(x1, y1),
+            tiny_skia::Point::from_xy(l, y1),
         ];
         ts.map_points(&mut pts);
         Some((pts.map(|p| pos2(p.x, p.y)), ts, size))
@@ -43,6 +48,11 @@ impl App {
         } else {
             view_transform(&self.project, self.playhead, canvas.width())
         }
+    }
+
+    /// Has the clip a picture (sound has no place on the canvas)?
+    fn shows(&self, c: &Clip) -> bool {
+        !c.hide_video && c.media_id().and_then(|m| self.project.media(m)).is_none_or(|m| m.has_video())
     }
 
     fn visual_clips_at_playhead(&self) -> Vec<Clip> {
@@ -80,6 +90,7 @@ impl App {
             h = w / aspect;
         }
         let canvas = Rect::from_center_size(area.center(), vec2(w.max(10.0), h.max(10.0)));
+        self.canvas_rect = Some(canvas);
         let ppp = ui.ctx().pixels_per_point();
         let max_w = self.project.width.clamp(16, 1920);
         let want = (((canvas.width() * ppp) as u32 / 32) * 32).clamp(320.min(max_w), max_w);
@@ -103,15 +114,25 @@ impl App {
             ui.put(Rect::from_center_size(canvas.center() - vec2(0.0, 26.0), vec2(36.0, 36.0)), egui::Spinner::new().size(34.0).color(ACCENT));
             painter.text(canvas.center() + vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(18.0), Color32::from_gray(225));
         } else if self.project.duration() <= 0.0 {
-            painter.text(
-                canvas.center(),
-                egui::Align2::CENTER_CENTER,
-                "Press  ● Record  or import media to get started\n(drag files onto the window)",
-                egui::FontId::proportional(18.0),
-                Color32::from_gray(150),
-            );
+            let (one, two) = if self.project.media.is_empty() { ("Press  ● Record  or import media to get started", "You can also drag files onto the window") } else { ("Drag something from Media to the timeline", "or double-click it") };
+            for (y, text, size) in [(-14.0, one, 18.0), (14.0, two, 14.0)] {
+                // (in a small window: smaller, rather than cut off)
+                let g = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), Color32::from_gray(150));
+                let k = (canvas.width() * 0.92 / g.size().x).min(1.0);
+                painter.text(canvas.center() + vec2(0.0, y), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional((size * k).floor().max(8.0)), Color32::from_gray(150));
+            }
         }
         painter.rect_stroke(canvas, 1.0, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Outside);
+        // a black picture needs an explanation
+        if !self.missing.is_empty() {
+            let gone: std::collections::BTreeSet<String> = self.visual_clips_at_playhead().iter().filter_map(|c| c.media_id()).filter(|m| self.missing.contains(m)).filter_map(|m| self.project.media(m)).map(|m| m.name()).collect();
+            if !gone.is_empty() {
+                let g = painter.layout(format!("⚠ Can't find {}\nRight-click it in Media › Locate…", gone.into_iter().collect::<Vec<_>>().join(", ")), egui::FontId::proportional(14.0), Color32::from_rgb(255, 180, 120), canvas.width() - 40.0);
+                let r = Rect::from_center_size(canvas.center(), g.size() + vec2(24.0, 16.0));
+                painter.rect_filled(r, 8.0, Color32::from_black_alpha(190));
+                painter.galley(r.min + vec2(12.0, 8.0), g, Color32::WHITE);
+            }
+        }
 
         let k = canvas.width() / self.project.width as f32;
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
@@ -130,7 +151,7 @@ impl App {
                 painter.text(zr.left_top() + vec2(4.0, 4.0), egui::Align2::LEFT_TOP, format!("Zoom {:.0}%", z.scale * 100.0), egui::FontId::proportional(12.0), Color32::from_rgb(240, 190, 60));
                 let handle = Rect::from_center_size(zr.right_bottom(), vec2(12.0, 12.0));
                 painter.rect_filled(handle, 2.0, Color32::from_rgb(240, 190, 60));
-                if resp.drag_started()
+                if resp.drag_started_by(egui::PointerButton::Primary)
                     && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                         if handle.expand(4.0).contains(p) {
                             self.canvas.drag = Some(CDrag::ZoomScale { id: zid, orig: z.scale, d0: (p - c).length().max(1.0) });
@@ -149,7 +170,7 @@ impl App {
         } else if self.playing.is_none() {
             // ---- clip selection & handles
             if let Some(id) = self.selected
-                && let Some(c) = self.project.clip(id).cloned().filter(|c| c.active_at(self.playhead))
+                && let Some(c) = self.project.clip(id).cloned().filter(|c| c.active_at(self.playhead) && self.shows(c))
                     && let Some((q, _, _)) = self.clip_quad(&c, canvas) {
                         painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.5, ACCENT)));
                         for p in q {
@@ -160,64 +181,70 @@ impl App {
                                 ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
                             }
                     }
-            if (resp.drag_started() || resp.clicked())
-                && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                    let mut started = false;
-                    // corner handle of the selection?
-                    if let Some(c) = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead))
-                        && let Some((q, _, _)) = self.clip_quad(&c, canvas)
-                            && q.iter().any(|h| (*h - p).length() < 9.0) && resp.drag_started() {
-                                let center = pos2((q[0].x + q[2].x) / 2.0, (q[0].y + q[2].y) / 2.0);
-                                self.canvas.drag = Some(CDrag::Scale { id: c.id, orig: c.xform_at(self.playhead), d0: (p - center).length().max(1.0), center });
-                                started = true;
-                            }
-                    if !started {
-                        let mut hit = None;
-                        for c in self.visual_clips_at_playhead() {
-                            if let Some((_, ts, size)) = self.clip_quad(&c, canvas)
-                                && let Some(inv) = ts.invert() {
-                                    let mut pt = [tiny_skia::Point::from_xy(p.x, p.y)];
-                                    inv.map_points(&mut pt);
-                                    if pt[0].x >= 0.0 && pt[0].y >= 0.0 && pt[0].x <= size.0 && pt[0].y <= size.1 {
-                                        hit = Some(c);
-                                        break;
-                                    }
-                                }
-                        }
-                        // prefer keeping the current selection if it's under the pointer
-                        if let Some(sel) = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead))
-                            && let Some((_, ts, size)) = self.clip_quad(&sel, canvas)
-                                && let Some(inv) = ts.invert() {
-                                    let mut pt = [tiny_skia::Point::from_xy(p.x, p.y)];
-                                    inv.map_points(&mut pt);
-                                    if pt[0].x >= 0.0 && pt[0].y >= 0.0 && pt[0].x <= size.0 && pt[0].y <= size.1 && resp.drag_started() {
-                                        hit = Some(sel);
-                                    }
-                                }
-                        match hit {
-                            Some(c) => {
-                                self.selected = Some(c.id);
-                                let locked = self.project.find_clip(c.id).map(|(ti, _)| self.project.tracks[ti].locked).unwrap_or(true);
-                                if resp.drag_started() && !locked {
-                                    self.canvas.drag = Some(CDrag::Move { id: c.id, start: p, orig: c.xform_at(self.playhead) });
-                                }
-                            }
-                            None => {
-                                if resp.clicked() {
-                                    self.selected = None;
-                                }
+            // (on the click itself egui has already forgotten where the
+            // press was)
+            let dragging = resp.drag_started_by(egui::PointerButton::Primary);
+            if (dragging || resp.clicked())
+                && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
+            {
+                let sel = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead) && self.shows(c));
+                let locked = |app: &App, id: Id| app.project.is_locked(id);
+                // corner handle of the selection?
+                let corner = sel.as_ref().and_then(|c| self.clip_quad(c, canvas)).map(|g| g.0).filter(|q| dragging && q.iter().any(|h| (*h - p).length() < 9.0));
+                if let (Some(q), Some(c)) = (corner, &sel) {
+                    if !locked(self, c.id) {
+                        let center = pos2((q[0].x + q[2].x) / 2.0, (q[0].y + q[2].y) / 2.0);
+                        self.canvas.drag = Some(CDrag::Scale { id: c.id, orig: c.xform_at(self.playhead), d0: (p - center).length().max(1.0), center });
+                    }
+                } else {
+                    // what is under the pointer, topmost first, and how big
+                    let mut under: Vec<(Clip, f32)> = vec![];
+                    for c in self.visual_clips_at_playhead() {
+                        if let Some((q, ts, size)) = self.clip_quad(&c, canvas)
+                            && let Some(inv) = ts.invert()
+                        {
+                            let mut pt = [tiny_skia::Point::from_xy(p.x, p.y)];
+                            inv.map_points(&mut pt);
+                            if pt[0].x >= 0.0 && pt[0].y >= 0.0 && pt[0].x <= size.0 && pt[0].y <= size.1 {
+                                under.push((c, (q[1] - q[0]).length() * (q[3] - q[0]).length()));
                             }
                         }
                     }
+                    // the topmost one; but dragging keeps what is selected,
+                    // unless something smaller lies on top of it there
+                    let mut hit = under.first().map(|u| u.0.clone());
+                    if dragging
+                        && let Some((s, area)) = under.iter().find(|u| Some(u.0.id) == self.selected)
+                        && under.first().is_some_and(|u| u.1 >= *area)
+                    {
+                        hit = Some(s.clone());
+                    }
+                    match hit {
+                        Some(c) => {
+                            self.selected = Some(c.id);
+                            self.range = None;
+                            if dragging && !locked(self, c.id) {
+                                self.canvas.drag = Some(CDrag::Move { id: c.id, start: p, orig: c.xform_at(self.playhead) });
+                            }
+                        }
+                        None => self.selected = None,
+                    }
                 }
+            }
         }
 
-        if resp.dragged()
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.canvas.before = self.canvas.drag.map(|_| self.project.clone());
+        }
+        // (also in the frame in which the button is let go: the last bit of a
+        // quick movement counts)
+        if (resp.dragged() || (resp.drag_stopped() && !ui.input(|i| i.pointer.primary_down())))
             && let (Some(d), Some(p)) = (self.canvas.drag, resp.interact_pointer_pos()) {
                 match d {
                     CDrag::Move { id, start, orig } => {
                         let shift = ui.input(|i| i.modifiers.shift);
-                        let k = k * self.canvas_view(canvas).1;
+                        let zoomed = self.project.clip(id).is_some_and(|c| !c.stays_put());
+                        let k = if zoomed { k * self.canvas_view(canvas).1 } else { k };
                         if let Some(c) = self.project.clip_mut(id) {
                             let mut dx = (p.x - start.x) / k;
                             let mut dy = (p.y - start.y) / k;
@@ -269,7 +296,21 @@ impl App {
                 }
             }
         if resp.drag_stopped() {
-            self.canvas.drag = None;
+            // (Esc: back to how it was)
+            if self.canvas.drag.take().is_some()
+                && let Some(b) = self.canvas.before.take()
+                && ui.input(|i| i.pointer.primary_down())
+            {
+                self.project = b;
+                self.status = "Cancelled".into();
+            }
+        }
+        // typing goes straight into a text that is double-clicked
+        if resp.double_clicked()
+            && let Some(id) = self.selected
+            && self.project.clip(id).is_some_and(|c| matches!(c.content, ClipContent::Text(_)))
+        {
+            self.type_into = Some(id);
         }
 
         // ---- transport
@@ -278,10 +319,13 @@ impl App {
         let ui = &mut child;
         let total = self.project.duration();
         // pill behind the transport controls
-        let pill = Rect::from_center_size(tr.center(), vec2(520.0f32.min(tr.width() - 8.0), 34.0));
+        let pill = Rect::from_center_size(tr.center(), vec2(580.0f32.min(tr.width() - 8.0), 34.0));
         ui.painter().rect_filled(pill, 17.0, crate::theme::BG2);
         ui.painter().rect_stroke(pill, 17.0, Stroke::new(1.0, crate::theme::LINE), StrokeKind::Inside);
-        let space = (tr.width() - 500.0).max(0.0) / 2.0;
+        // (in a narrow window the least important things go, whole)
+        let (meter, scopes, whole) = (tr.width() >= 566.0, tr.width() >= 468.0, tr.width() >= 388.0);
+        let wide = 556.0 - if meter { 0.0 } else { 98.0 } - if scopes { 0.0 } else { 76.0 } - if whole { 0.0 } else { 88.0 };
+        let space = (tr.width() - wide).max(0.0) / 2.0;
         ui.add_space(space);
         let frame = 1.0 / self.project.fps as f64;
         ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -306,8 +350,13 @@ impl App {
         if ui.button("⏭").on_hover_text("End (End)").clicked() {
             self.seek(total);
         }
-        ui.label(RichText::new(format!("{} / {}", fmt_time(self.playhead), fmt_time(total))).monospace());
-        ui.toggle_value(&mut self.show_scopes, "Scopes").on_hover_text("Waveform and histogram of the preview");
+        ui.label(RichText::new(if whole { format!("{} / {}", fmt_time(self.playhead), fmt_time(total)) } else { fmt_time(self.playhead) }).monospace());
+        if scopes {
+            ui.toggle_value(&mut self.show_scopes, "Scopes").on_hover_text("Waveform and histogram of the preview");
+        }
+        if !meter {
+            return;
+        }
         // level meter (estimated from the waveforms)
         let lvl = if self.playing.is_some() { self.level_at(self.playhead) } else { 0.0 };
         let db = 20.0 * lvl.max(1e-5).log10();

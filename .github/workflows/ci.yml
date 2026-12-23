@@ -16,7 +16,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+          sudo apt-get install -y ffmpeg xvfb pulseaudio pulseaudio-utils libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -24,7 +24,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
       - name: Tests
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" env XDG_SESSION_TYPE=x11 CAMTUX_REC_TEST=1 cargo test --release
+        run: xvfb-run -a -s "-screen 0 1600x1000x24 -noreset" env XDG_SESSION_TYPE=x11 CAMTUX_REC_TEST=1 cargo test --release
 
   windows:
     runs-on: windows-latest
@@ -37,7 +37,11 @@ jobs:
       - name: ffmpeg
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ff.zip
+          # a release of ffmpeg, not today's development version (that is only for
+          # when the release has moved on)
+          foreach ($n in 'n8.1-latest-win64-gpl-8.1', 'master-latest-win64-gpl') {
+            try { Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-$n.zip" -OutFile ff.zip; Write-Host "ffmpeg $n"; break } catch { Write-Host "no $n" }
+          }
           Expand-Archive ff.zip -DestinationPath ff
           $bin = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
           Add-Content $env:GITHUB_PATH $bin

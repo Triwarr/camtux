@@ -33,7 +33,7 @@ jobs:
           # release package: binary, icons, desktop entry and an installer
           D=camtux-$V-linux-x86_64
           mkdir -p $D/icons
-          cp target/release/camtux assets/camtux.desktop packaging/linux/install.sh packaging/linux/README.txt LICENSE CHANGELOG.md $D/
+          cp target/release/camtux assets/camtux.desktop assets/camtux-mime.xml packaging/linux/install.sh packaging/linux/README.txt LICENSE CHANGELOG.md $D/
           for s in 64 128 256 512 1024; do cp assets/icons/camtux-$s.png $D/icons/; done
           tar czf dist/$D.tar.gz $D
           # portable package: an AppImage
@@ -66,6 +66,7 @@ jobs:
           $HOME/camtux-$V-linux-x86_64/install.sh
           $HOME/.local/bin/camtux --version | grep "CamTux $V"
           test -f $HOME/.local/share/applications/camtux.desktop
+          test -f $HOME/.local/share/mime/packages/camtux.xml
           test -f $HOME/.local/share/icons/hicolor/256x256/apps/camtux.png
           # the app starts and keeps running
           xvfb-run -a -s "-screen 0 1440x900x24" bash -c "$HOME/.local/bin/camtux & p=\$!; sleep 8; kill -0 \$p && kill \$p"
@@ -100,10 +101,23 @@ jobs:
       - name: FFmpeg (BtbN GPL build)
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ff.zip
+          # a release of ffmpeg, not today's development version (that is only for
+          # when the release has moved on)
+          foreach ($n in 'n8.1-latest-win64-gpl-8.1', 'master-latest-win64-gpl') {
+            try { Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-$n.zip" -OutFile ff.zip; Write-Host "ffmpeg $n"; break } catch { Write-Host "no $n" }
+          }
           Expand-Archive ff.zip -DestinationPath ff
       - name: Build
         run: cargo build --release --locked
+      - name: It runs on a fresh Windows
+        shell: pwsh
+        run: |
+          # no "Visual C++ Redistributable" needed
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1).FullName
+          $needs = & $dumpbin /dependents target/release/camtux.exe
+          $needs
+          if ($needs -match 'VCRUNTIME|MSVCP') { Write-Error "needs the Visual C++ runtime" }
       - name: Package
         shell: pwsh
         run: |
@@ -163,13 +177,23 @@ jobs:
           Start-Sleep -Seconds 12
           Shot "installed"
           if ($p.HasExited) { Write-Error "installed CamTux exited ($($p.ExitCode))" }
+          # started again: the one that is running answers, no second window
+          $q = Start-Process $exe -PassThru
+          if (-not $q.WaitForExit(15000)) { Write-Error "a second CamTux opened" }
+          if (@(Get-Process camtux).Count -ne 1) { Write-Error "not one CamTux" }
           Stop-Process -Id $p.Id
           Start-Sleep -Seconds 2
           # it updates itself: the installer waits for CamTux to close, puts
           # the files in place, keeps the user's choices and starts it again
-          $feed = Start-Process python -ArgumentList 'packaging/test-feed.py', 'dist', '8765' -PassThru -NoNewWindow
-          $badfeed = Start-Process python -ArgumentList 'packaging/test-feed.py', 'dist', '8766', 'bad' -PassThru -NoNewWindow
-          Start-Sleep -Seconds 5
+          $feed = Start-Process python -ArgumentList 'packaging/test-feed.py', 'dist', '8765' -PassThru -NoNewWindow -RedirectStandardError feed.txt
+          $badfeed = Start-Process python -ArgumentList 'packaging/test-feed.py', 'dist', '8766', 'bad' -PassThru -NoNewWindow -RedirectStandardError badfeed.txt
+          foreach ($port in 8765, 8766) {
+            $ok = $false
+            foreach ($i in 1..60) {
+              try { Invoke-WebRequest "http://127.0.0.1:$port/latest" -UseBasicParsing | Out-Null; $ok = $true; Write-Host "feed $port after $i"; break } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $ok) { Get-Content feed.txt, badfeed.txt; Write-Error "the test feed doesn't answer on $port" }
+          }
           $env:CAMTUX_REC_TEST = '1'
           function Update($exe, $port) {
             $env:CAMTUX_UPDATE_URL = "http://127.0.0.1:$port/latest"

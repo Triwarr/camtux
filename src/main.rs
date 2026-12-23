@@ -9,17 +9,22 @@ mod color;
 mod emoji;
 mod export;
 mod extras;
+mod help;
 mod library;
 mod media;
 mod model;
 mod motion;
 mod panels;
 mod preview;
+mod player;
 mod proc;
 mod proxy;
 mod record;
 mod render;
+mod sound_in;
 mod studio;
+mod system;
+mod text;
 mod theme;
 mod timeline;
 mod transitions;
@@ -32,14 +37,47 @@ use std::path::PathBuf;
 const HELP: &str = "CamTux — screen recorder and video editor
 
 Usage:
-  camtux [FILE]            open a .camtux project or import a media file
+  camtux [FILES]           open a .camtux project, or put videos, pictures
+                           and sounds on the timeline
   camtux --toggle-record   start/stop recording in the running CamTux
   camtux --start-record    start recording in the running CamTux
   camtux --stop-record     stop recording in the running CamTux
   camtux --update          download and install the latest release
+  camtux --new-window      open a second CamTux next to the running one
 
-Bind --toggle-record to a keyboard shortcut in your desktop settings to
-start and stop recordings without switching windows.";
+Ctrl+Shift+F9 starts and stops a recording in any program. Where that isn't
+possible (Wayland), bind --toggle-record to a key in your desktop settings.";
+
+/// Print to the terminal CamTux was started from. (A program with a window
+/// has none of its own on Windows.)
+fn terminal() {
+    #[cfg(windows)]
+    // SAFETY: a plain system call; it fails harmlessly without a terminal.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}
+
+/// Say something when there is no window to say it in.
+fn complain(text: &str) {
+    eprintln!("{text}");
+    rfd::MessageDialog::new().set_title("CamTux").set_level(rfd::MessageLevel::Error).set_description(text).show();
+}
+
+/// What went wrong is written down: without a terminal nobody would ever
+/// know.
+fn keep_crash_notes() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        use std::io::Write;
+        let f = media::cache_dir().join("crash.log");
+        let big = std::fs::metadata(&f).is_ok_and(|m| m.len() > 1 << 20);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(f) {
+            let _ = writeln!(f, "{} CamTux {}: {i}\n{}", system::stamp(), env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
+        }
+        before(i);
+    }));
+}
 
 /// Tools installed per-user (whisper-cli, CamTux itself) live in
 /// ~/.local/bin, which app launchers don't always put on PATH. On Windows
@@ -74,21 +112,27 @@ fn main() -> eframe::Result {
         unsafe { std::env::remove_var("CAMTUX_RESTARTED") };
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Windows: CamTux records sound with a helper copy of itself
-    #[cfg(windows)]
+    // CamTux records sound with a second copy of itself
     if args.first().map(String::as_str) == Some("--capture-audio") && args.len() == 4 {
         std::process::exit(record::capture_audio_main(&args[1], &args[2], std::path::Path::new(&args[3])));
     }
-    let mut open: Option<PathBuf> = None;
+    let mut open: Vec<PathBuf> = vec![];
+    let mut second = false;
     for a in args {
         let cmd = match a.as_str() {
             "-h" | "--help" => {
+                terminal();
                 println!("{HELP}");
                 return Ok(());
             }
             "-V" | "--version" => {
+                terminal();
                 println!("CamTux {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
+            }
+            "--new-window" => {
+                second = true;
+                continue;
             }
             "--update" => std::process::exit(update::update_main()),
             "--toggle-record" => Some("toggle"),
@@ -100,15 +144,37 @@ fn main() -> eframe::Result {
             if record::ipc_send(cmd) {
                 return Ok(());
             }
+            terminal();
             eprintln!("CamTux is not running.");
             std::process::exit(1);
         }
-        open = Some(PathBuf::from(a));
+        // (from a terminal: seen from where that is)
+        open.push(std::path::absolute(&a).unwrap_or_else(|_| PathBuf::from(a)));
+    }
+    // CamTux is running already: it opens the file, or shows itself
+    if !second {
+        let ask = if open.is_empty() { "show".into() } else { format!("open {}", open.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")) };
+        system::let_others_forward();
+        if record::ipc_send(&ask) {
+            return Ok(());
+        }
+    }
+    keep_crash_notes();
+    // Windows: Direct3D first. It is what every graphics driver there is
+    // tested with.
+    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+        // SAFETY: still before any thread exists.
+        unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
     }
 
-    std::thread::spawn(media::prune_peaks_cache);
+    std::thread::spawn(|| {
+        media::prune_peaks_cache();
+        media::prune_work_files();
+    });
     std::thread::spawn(export::prune_clicks);
 
+    // on a small screen it fills the screen
+    let small = system::screens().iter().find(|s| s.primary).is_some_and(|s| s.area.2 < 1500 || s.area.3 < 1000);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("CamTux")
@@ -118,8 +184,23 @@ fn main() -> eframe::Result {
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/camtux-256.png")).unwrap_or_default()))
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0])
+            .with_clamp_size_to_monitor_size(true)
+            .with_maximized(small)
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("CamTux", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open)))))
+    let file = open.clone();
+    let r = eframe::run_native("CamTux", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open)))));
+    if let Err(e) = &r {
+        // no Direct3D (an old computer, a remote desktop): once more, with
+        // whatever else there is
+        if cfg!(windows) && std::env::var("WGPU_BACKEND").as_deref() == Ok("dx12") {
+            let again = std::env::current_exe().and_then(|x| std::process::Command::new(x).args(["--new-window"]).args(file).env("WGPU_BACKEND", "vulkan,gl").spawn());
+            if again.is_ok() {
+                return Ok(());
+            }
+        }
+        complain(&format!("CamTux can't open its window: {e}\n\nIt needs a graphics driver with Direct3D 12, Vulkan or OpenGL. Installing the newest driver for your graphics card usually solves this."));
+    }
+    r
 }

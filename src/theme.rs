@@ -29,13 +29,13 @@ fn load_ui_font(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
     #[cfg(windows)]
     {
-        if let Some(bytes) = crate::render::windows_font("Segoe UI").and_then(|p| std::fs::read(p).ok()) {
+        if let Some(bytes) = crate::text::windows_font("Segoe UI").and_then(|(p, _)| std::fs::read(p).ok()) {
             defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
             defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
         }
         // symbols the interface uses (✦ ➚ ⌖ ♫ ◉ …) that neither Segoe UI
         // nor egui's own fonts have
-        if let Some(bytes) = crate::render::windows_font("Segoe UI Symbol").and_then(|p| std::fs::read(p).ok()) {
+        if let Some(bytes) = crate::text::windows_font("Segoe UI Symbol").and_then(|(p, _)| std::fs::read(p).ok()) {
             defs.font_data.insert("symbols".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
             for fam in [FontFamily::Proportional, FontFamily::Monospace] {
                 defs.families.entry(fam).or_default().push("symbols".into());
@@ -82,7 +82,7 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.item_spacing = vec2(8.0, 7.0);
         s.spacing.button_padding = vec2(10.0, 5.0);
         s.spacing.interact_size.y = 26.0;
-        s.spacing.slider_width = 130.0;
+        s.spacing.slider_width = 108.0;
         s.spacing.window_margin = egui::Margin::same(14);
         s.spacing.menu_margin = egui::Margin::same(8);
 
@@ -111,7 +111,8 @@ pub fn apply(ctx: &egui::Context) {
         w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
         w.noninteractive.corner_radius = r;
 
-        w.inactive.bg_fill = BG2;
+        // (tick boxes and slider rails: they must stand out on a window too)
+        w.inactive.bg_fill = Color32::from_rgb(66, 72, 89);
         w.inactive.weak_bg_fill = BG2;
         w.inactive.bg_stroke = Stroke::new(1.0, LINE);
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
@@ -171,4 +172,15 @@ pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -
     p.text(rect.center() - vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0), col);
     p.text(rect.center() + vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
     resp
+}
+
+/// A number to drag or type. What is typed counts when it's finished (Enter,
+/// Tab, a click elsewhere); Esc leaves the old value.
+pub fn num<N: egui::emath::Numeric>(v: &mut N) -> egui::DragValue<'_> {
+    egui::DragValue::new(v).update_while_editing(false)
+}
+
+/// A slider whose number follows the same rule.
+pub fn slider<N: egui::emath::Numeric>(v: &mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'_> {
+    egui::Slider::new(v, range).update_while_editing(false)
 }

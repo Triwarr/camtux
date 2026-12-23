@@ -9,7 +9,9 @@ Portable package (CamTux-VERSION-x86_64.AppImage)
   Make it executable and run it, from anywhere, nothing to install:
     chmod +x CamTux-*.AppImage && ./CamTux-*.AppImage
 
-Both need ffmpeg (CachyOS/Arch: sudo pacman -S ffmpeg). Screen recording on
+Both need ffmpeg (CachyOS/Arch: sudo pacman -S ffmpeg) and, for sound,
+PulseAudio's programs parec and pactl, which also work with PipeWire and are
+there on most desktops (Arch: libpulse, Debian/Ubuntu: pulseaudio-utils). Screen recording on
 Wayland also needs GStreamer with the PipeWire plugin:
   sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire
 

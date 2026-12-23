@@ -19,6 +19,22 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     c
 }
 
+/// Like [`command`], but it gives way to the program itself (Windows only:
+/// elsewhere the scheduler shares well enough, and `nice` costs time).
+pub fn gentle(program: impl AsRef<OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let mut c = Command::new(program);
+        c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        c
+    }
+    #[cfg(not(windows))]
+    command(program)
+}
+
 /// Like [`command`], for long work in the background: it runs at a lower
 /// priority, so it never makes the editor stutter.
 pub fn background(program: impl AsRef<OsStr>) -> Command {
@@ -39,6 +55,19 @@ pub fn background(program: impl AsRef<OsStr>) -> Command {
         let mut c = command("nice");
         c.args(["-n", "10"]).arg(program);
         c
+    }
+}
+
+/// Rename, with some patience: on Windows a virus scanner or the search index
+/// often still has a file open that was written a moment ago.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        tries -= 1;
+        match std::fs::rename(from, to) {
+            Err(_) if tries > 0 => std::thread::sleep(std::time::Duration::from_millis(100)),
+            r => return r,
+        }
     }
 }
 

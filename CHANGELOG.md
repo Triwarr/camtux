@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.11.0 — 2026-12-23
+
+**Picture, text and sound in step** ([#4](https://github.com/Triwarr/camtux/issues/4)). The whole
+program was gone over again, by using it: on Linux and on Windows, with a test that listens to
+what comes out of the sound card.
+
+Playback
+- Picture and sound start together, when both are ready, and go by one clock. Before, the clock
+  ran while the video and sound were still being opened: a black start, no sound at first, and
+  text and boxes that came late
+- On Windows sound goes straight to the sound card instead of through a helper program: it is
+  there at once and doesn't fall silent. It moves along when headphones are plugged in or out
+- Going over cuts, into fast clips and through transitions no longer stalls, and a transition
+  over a cut no longer turns the picture black for seconds
+- An edit during playback is seen and heard at once, without a gap in the sound
+- The last picture stays at the end, instead of a black flash
+- Colour LUTs and shadows play more than twice as quickly; a slow computer leaves out pictures
+  instead of falling behind
+- HDR videos (from phones) have their colours in the preview and in exports
+
+Recording
+- **Ctrl+Shift+F9** starts and stops a recording in any program (Windows and X11)
+- Choose which screen to record. Screen, sound and camera arrive as one piece on the timeline and
+  stay together when you cut or move them (right-click › Unlink takes them apart)
+- Linux: a sound recorder of its own. System sound is where it was heard, also when nothing
+  played at first; another default output or microphone is followed, and one that is unplugged
+  isn't silently replaced by something else
+- Choose an area on a picture of the screen
+- A microphone that stops is shown next to Stop at once, and is picked up again within seconds when
+  it comes back
+- Long recordings stay in step to the end; the computer doesn't fall asleep; a full disk is
+  noticed in time
+- A recorder that breaks off is started again, and after a crash the recording is offered at the
+  next start, up to its last second
+- The microphone, camera and other choices are remembered
+
+Editing
+- What was recorded together is split, moved and sped up together, and smart focus zooms go along
+- Transitions are easy to see on the timeline; missing files are shown there and in the picture
+- A frame can be frozen with everything in it, removing a used file asks first, and a part cut
+  out with Ctrl+X can be pasted
+- Numbers: a double-click selects the whole number, Esc leaves the old one
+- Text wraps, right-to-left scripts, Asian scripts and emoji are shown properly
+- Drag transitions onto a clip's start or end, and library items to where you want them
+- Files that were moved or renamed are found again, or pointed out with Locate…
+- Deleting, splitting and moving never touch locked tracks; Esc calls off a drag; undo covers
+  typing step by step; volume points, zooms and animation arrows can be deleted with Del
+- Captions import with any encoding, also WebVTT; auto captions find the language by themselves
+- Changing the canvas size and back leaves everything where it was
+- Nothing is cut off in the panels any more, and windows open in the middle
+
+Export
+- Slowed-down clips keep their sound, and normalised exports are exactly as long as the timeline
+- The window can be moved, shows the time that is left and remembers your choices
+- GIFs keep pure white white
+- Works with hundreds of clips. Colours are tagged so players show the right ones. Volume counts
+  after noise removal and levelling
+- Closing CamTux during an export asks first; cancelling leaves no half file; an export onto a
+  file that is open elsewhere goes next to it
+
+Windows
+- Needs no Visual C++ runtime. Uses Direct3D 12 first. The installer waits for a CamTux that is
+  open, and starting CamTux again brings up the one that is running
+- Several files at once can be opened with CamTux
+- If CamTux ever closes by itself, `crash.log` says why
+
+Help
+- A new Help menu: a shortcuts window with keys you can read at a glance, the guide, reporting a
+  problem, updates, and About
+
 ## 0.10.1 — 2026-12-22
 
 **CamTux keeps itself up to date.**

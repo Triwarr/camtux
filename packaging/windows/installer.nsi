@@ -47,9 +47,46 @@ VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Triwarr. GNU GPL v3 or late
 
 Var Updating
 
+; Wait until no CamTux runs from $INSTDIR any more; Pop: 1 = it's free.
+Function WaitForCamTux
+  Pop $R5
+  StrCpy $R3 0
+  ${If} ${FileExists} "$INSTDIR\camtux.exe"
+    ${Do}
+      ClearErrors
+      FileOpen $R4 "$INSTDIR\camtux.exe" a
+      ${IfNot} ${Errors}
+        FileClose $R4
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R3 $R3 + 1
+      ${If} $R3 > $R5
+        Push 0
+        Return
+      ${EndIf}
+      Sleep 250
+    ${Loop}
+  ${EndIf}
+  Push 1
+FunctionEnd
+
 Section "CamTux (required)" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
+  ; a CamTux that is open can't be replaced: ask, rather than fail halfway
+  ${IfNot} ${Silent}
+    ${Do}
+      Push 2
+      Call WaitForCamTux
+      Pop $R6
+      ${If} $R6 == 1
+        ${ExitDo}
+      ${EndIf}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "CamTux is still open.$\r$\n$\r$\nSave your work, close CamTux and choose Retry." IDRETRY again
+        Abort "CamTux was open: nothing was changed."
+      again:
+    ${Loop}
+  ${EndIf}
   File "stage\camtux.exe"
   File "stage\ffmpeg.exe"
   File "stage\ffprobe.exe"
@@ -86,7 +123,16 @@ SectionEnd
 ; Runs after the others: an update starts CamTux again.
 Section "-Restart"
   ${If} $Updating == 1
-    Exec '"$INSTDIR\camtux.exe"'
+    ; with the project that was open
+    ${If} ${FileExists} "$INSTDIR\reopen.txt"
+      FileOpen $R4 "$INSTDIR\reopen.txt" r
+      FileReadUTF16LE $R4 $R6
+      FileClose $R4
+      Delete "$INSTDIR\reopen.txt"
+      Exec '"$INSTDIR\camtux.exe" "$R6"'
+    ${Else}
+      Exec '"$INSTDIR\camtux.exe"'
+    ${EndIf}
   ${EndIf}
 SectionEnd
 
@@ -106,22 +152,15 @@ Function .onInit
     ${If} $R2 != "CamTux.Project"
       !insertmacro UnselectSection ${SecAssoc}
     ${EndIf}
-    ${If} ${FileExists} "$INSTDIR\camtux.exe"
-      StrCpy $R3 0
-      ${Do}
-        ClearErrors
-        FileOpen $R4 "$INSTDIR\camtux.exe" a
-        ${IfNot} ${Errors}
-          FileClose $R4
-          ${ExitDo}
-        ${EndIf}
-        IntOp $R3 $R3 + 1
-        ${If} $R3 > 120
-          ; another CamTux is still open: change nothing
-          Abort
-        ${EndIf}
-        Sleep 250
-      ${Loop}
+    ; (InstallDir comes from the registry before this runs)
+    Push 120
+    Call WaitForCamTux
+    Pop $R6
+    ${If} $R6 != 1
+      ; another CamTux is still open: change nothing, but bring back the one
+      ; that closed for this
+      Exec '"$INSTDIR\camtux.exe"'
+      Abort
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -144,4 +183,10 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\CamTux.Project"
   DeleteRegKey HKCU "${UNINST}"
   DeleteRegKey HKCU "Software\CamTux"
+  ; preview copies and other files CamTux can make again (not settings,
+  ; recordings or projects)
+  RMDir /r "$LOCALAPPDATA\camtux\proxies"
+  RMDir /r "$LOCALAPPDATA\camtux\clicks"
+  Delete "$LOCALAPPDATA\camtux\*.peaks"
+  Delete "$LOCALAPPDATA\camtux\CamTux-*-setup.exe"
 SectionEnd

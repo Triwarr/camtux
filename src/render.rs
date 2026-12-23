@@ -4,9 +4,12 @@
 use crate::media;
 use crate::transitions;
 use crate::model::*;
-use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel};
+use std::time::Instant;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
 use tiny_skia::{
@@ -19,8 +22,9 @@ use tiny_skia::{
 /// Streams frames of one video file at a fixed rate and size from an ffmpeg
 /// child process.
 pub struct VideoDecoder {
-    child: Child,
-    stdout: ChildStdout,
+    /// (gone once dropped: see `reap`)
+    child: Option<Child>,
+    frames: Frames,
     pub w: u32,
     pub h: u32,
     fps: f64,
@@ -34,6 +38,110 @@ pub struct VideoDecoder {
     /// How many seconds further on reading is still quicker than starting
     /// again there.
     ahead: f64,
+    /// It was started this many seconds of the file ahead of the playhead,
+    /// on purpose, and waits there for it.
+    lead: f64,
+    born: Instant,
+    /// The frame that was wanted last.
+    asked: Option<i64>,
+    /// So many frames it may be ahead, having left some out.
+    jumped: i64,
+    /// Milliseconds until its first frame was there (0 = not yet).
+    first_after: Arc<AtomicU32>,
+}
+
+/// How long a decoder may take to its first frame before another one is
+/// tried. (A 4K file far from its key frame takes seconds.)
+const STARTUP_LIMIT: f64 = 15.0;
+
+/// Wait for a stopped ffmpeg on another thread: a big one takes tens of
+/// milliseconds to go, a frame or two of the playback.
+fn reap(mut child: Child) {
+    use std::sync::OnceLock;
+    static REAPER: OnceLock<Mutex<Sender<Child>>> = OnceLock::new();
+    let _ = child.kill();
+    let tx = REAPER.get_or_init(|| {
+        let (tx, rx) = channel::<Child>();
+        std::thread::spawn(move || {
+            for mut c in rx {
+                let _ = c.wait();
+            }
+        });
+        Mutex::new(tx)
+    });
+    if let Ok(tx) = tx.lock() {
+        let _ = tx.send(child);
+    }
+}
+
+/// When to stop waiting for a frame nobody needs any more.
+pub type GiveUp = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// How long a frame may be waited for.
+#[derive(Clone, Default)]
+struct Patience {
+    /// Playback: what isn't there by then is late.
+    deadline: Option<Instant>,
+    /// A still picture: until it's there, or this says so.
+    give_up: Option<GiveUp>,
+}
+
+/// ffmpeg's straight alpha to the premultiplied kind everything here is drawn
+/// with. (Nearly every video is opaque: that is checked quickly.)
+fn premultiply(data: &mut [u8]) {
+    let px = data.as_chunks_mut::<4>().0;
+    if px.iter().fold(255u8, |a, p| a & p[3]) == 255 {
+        return;
+    }
+    for p in px {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+}
+
+/// Where a decoder's frames come from.
+enum Frames {
+    /// Read when asked for (exports: every frame counts).
+    Pipe(ChildStdout),
+    /// Read ahead by a thread (the preview: what is on time counts). Used
+    /// buffers go back for the next frame.
+    /// Each comes with its number: those that will be too late once the
+    /// next picture is drawn are left out (see `skip_to`).
+    Ahead(Receiver<(i64, Vec<u8>)>, Sender<Vec<u8>>, Arc<AtomicI64>),
+}
+
+/// Frames a preview decoder keeps ready.
+const READ_AHEAD: usize = 8;
+
+fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>) -> Frames {
+    let (tx, rx) = sync_channel::<(i64, Vec<u8>)>(frames);
+    let skip_to = Arc::new(AtomicI64::new(0));
+    let skip = skip_to.clone();
+    let (back_tx, back) = channel::<Vec<u8>>();
+    let born = Instant::now();
+    std::thread::spawn(move || {
+        let mut spare: Option<Vec<u8>> = None;
+        for n in 0i64.. {
+            let mut buf = spare.take().or_else(|| back.try_recv().ok()).filter(|b| b.len() == size).unwrap_or_else(|| vec![0; size]);
+            if from.read_exact(&mut buf).is_err() {
+                break;
+            }
+            if first_after.load(Ordering::Relaxed) == 0 {
+                first_after.store((born.elapsed().as_millis() as u32).max(1), Ordering::Relaxed);
+            }
+            if n > 0 && n < skip.load(Ordering::Relaxed) {
+                spare = Some(buf);
+                continue;
+            }
+            premultiply(&mut buf);
+            if tx.send((n, buf)).is_err() {
+                break;
+            }
+        }
+    });
+    Frames::Ahead(rx, back_tx, skip_to)
 }
 
 /// Decoded size for a needed scale (≤ 1) when that scale keeps changing
@@ -54,21 +162,25 @@ thread_local! {
 }
 
 impl VideoDecoder {
-    pub fn new(path: &Path, start: f64, w: u32, h: u32, fps: f64, realtime: bool) -> Option<Self> {
+    pub fn new(path: &Path, start: f64, w: u32, h: u32, fps: f64, realtime: bool, ahead: usize) -> Option<Self> {
         if !media::is_safe_media_path(path) {
             return None;
         }
-        let mut cmd = media::ffmpeg();
+        // (a preview's decoders give way to the picture and the interface)
+        let mut cmd = if ahead > 1 { media::ffmpeg_for_preview() } else { media::ffmpeg() };
         if realtime {
             cmd.arg("-re");
         }
         if start > 0.0 {
-            cmd.args(["-ss", &format!("{start:.4}")]);
+            // (from the key frame before it: what is on screen at `start` may
+            // have come long before, in a recording that stood still)
+            cmd.args(["-noaccurate_seek", "-ss", &format!("{start:.6}")]);
         }
         cmd.args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
             .arg(path)
             .args(["-an", "-sn", "-vf"])
-            .arg(format!("fps={fps},scale={w}:{h}:flags=bilinear,format=rgba"))
+            // the last picture stays for as long as anyone asks
+            .arg(format!("{},fps={fps:.6}:start_time=0,scale={w}:{h}:flags=bilinear,{}format=rgba", media::HOLD_LAST, media::sdr(path)))
             .args(["-f", "rawvideo", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -76,9 +188,10 @@ impl VideoDecoder {
         STARTED.with(|n| n.set(n.get() + 1));
         let mut child = cmd.spawn().ok()?;
         let stdout = child.stdout.take()?;
+        let first_after = Arc::new(AtomicU32::new(0));
         Some(Self {
-            child,
-            stdout,
+            child: Some(child),
+            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone()) } else { Frames::Pipe(stdout) },
             w,
             h,
             fps,
@@ -89,30 +202,97 @@ impl VideoDecoder {
             eof: false,
             src: path.to_path_buf(),
             ahead: 3.0,
+            lead: 0.0,
+            born: Instant::now(),
+            first_after,
+            asked: None,
+            jumped: 0,
         })
+    }
+
+    fn index(&self, t: f64) -> i64 {
+        ((t - self.start) * self.fps + 1e-4).floor() as i64
     }
 
     /// Can reading on get to source time `t`?
     fn reaches(&self, t: f64) -> bool {
-        let target = ((t - self.start) * self.fps + 1e-4).floor() as i64;
-        target >= self.next_idx - 1 && target <= self.next_idx + (self.fps * self.ahead) as i64
+        let target = self.index(t);
+        // (one that was started a little ahead of the playhead on purpose
+        // waits there for it)
+        let early = self.next_idx == 0 && !self.eof && self.lead > 0.0 && target < 0 && target >= -(self.fps * (self.lead + self.ahead * 2.0)) as i64;
+        early || (target >= self.next_idx - 1 - self.jumped && target <= self.next_idx + (self.fps * self.ahead) as i64)
     }
 
-    /// Frame for source time `t`, or None if the decoder can't reach it by
-    /// reading forward (caller should restart it).
-    pub fn frame_at(&mut self, t: f64) -> Option<&Pixmap> {
-        let target = ((t - self.start) * self.fps + 1e-4).floor() as i64;
-        if !self.reaches(t) {
-            return None;
-        }
+    /// Still on its way to its first frame, for source time `t` or one a
+    /// little before. While the clock runs such a decoder gets its chance:
+    /// starting another one instead would never end.
+    fn starting(&self, t: f64, speed: f64) -> bool {
+        let behind = t - self.start;
+        self.next_idx == 0 && !self.eof && self.born.elapsed().as_secs_f64() < STARTUP_LIMIT && behind > -(self.lead + self.ahead * 2.0) && behind < STARTUP_LIMIT * speed.max(1.0)
+    }
+
+    /// Frame for source time `t`, reading on until it's there (the caller
+    /// has made sure this decoder gets there). With a deadline, the newest
+    /// frame there is by then, even if it is an older one. The time spent
+    /// waiting is added to `waited`.
+    fn frame_at(&mut self, t: f64, patience: &Patience, waited: &mut std::time::Duration) -> Option<&Pixmap> {
+        let target = self.index(t);
         while self.next_idx <= target && !self.eof {
-            match self.stdout.read_exact(self.cur.data_mut()) {
-                Ok(()) => {
-                    self.have = true;
-                    self.next_idx += 1;
+            match &mut self.frames {
+                Frames::Pipe(p) => match p.read_exact(self.cur.data_mut()) {
+                    Ok(()) => {
+                        premultiply(self.cur.data_mut());
+                        self.have = true;
+                        self.next_idx += 1;
+                    }
+                    Err(_) => self.eof = true,
+                },
+                Frames::Ahead(rx, back, _) => {
+                    let from = Instant::now();
+                    let got = match patience.deadline {
+                        None => loop {
+                            match rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                                Err(RecvTimeoutError::Timeout) if patience.give_up.as_ref().is_none_or(|g| !g()) => {}
+                                r => break r,
+                            }
+                        },
+                        // (short sleeps: a timed wait on a channel can take
+                        // 15 ms on Windows, a whole frame)
+                        Some(d) => loop {
+                            match rx.try_recv() {
+                                Ok(b) => break Ok(b),
+                                Err(TryRecvError::Disconnected) => break Err(RecvTimeoutError::Disconnected),
+                                Err(TryRecvError::Empty) if Instant::now() >= d => break Err(RecvTimeoutError::Timeout),
+                                Err(TryRecvError::Empty) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                            }
+                        },
+                    };
+                    *waited += from.elapsed();
+                    match got {
+                        Ok((n, buf)) => {
+                            self.next_idx = n + 1;
+                            self.jumped = (n - target).max(0);
+                            if let Some(pm) = tiny_skia::IntSize::from_wh(self.w, self.h).and_then(|s| Pixmap::from_vec(buf, s)) {
+                                let _ = back.send(std::mem::replace(&mut self.cur, pm).take());
+                                self.have = true;
+                            }
+                        }
+                        Err(RecvTimeoutError::Disconnected) => self.eof = true,
+                        Err(RecvTimeoutError::Timeout) => break,
+                    }
                 }
-                Err(_) => self.eof = true,
             }
+        }
+        // drawing takes long (an old computer, many effects): the frames that
+        // pass meanwhile needn't be handed over, or the video would fall
+        // further and further behind
+        if let Frames::Ahead(_, _, skip) = &self.frames {
+            let to = match (patience.deadline, self.asked) {
+                (Some(_), Some(last)) if target > last + 1 && target - last < 200 => target + (target - last) * 3 / 4,
+                _ => 0,
+            };
+            skip.store(to, Ordering::Relaxed);
+            self.asked = Some(target);
         }
         if self.have { Some(&self.cur) } else { None }
     }
@@ -120,8 +300,9 @@ impl VideoDecoder {
 
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = self.child.take() {
+            reap(c);
+        }
     }
 }
 
@@ -129,7 +310,7 @@ impl Drop for VideoDecoder {
 
 #[derive(Default)]
 pub struct TextEngine {
-    fonts: HashMap<String, FontArc>,
+    fonts: crate::text::Fonts,
     cache: HashMap<u64, Pixmap>,
     /// Bytes held by `cache` (each entry can be up to 4096² RGBA).
     cache_bytes: usize,
@@ -140,142 +321,73 @@ pub struct TextEngine {
 const TEXT_CACHE_BYTES: usize = 128 << 20;
 
 
-#[cfg(windows)]
-fn find_font_file(family: &str) -> Option<PathBuf> {
-    let fonts = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
-    windows_font(family).or_else(|| ["segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"].iter().map(|f| fonts.join(f)).find(|p| p.is_file()))
-}
-
-#[cfg(not(windows))]
-fn find_font_file(family: &str) -> Option<PathBuf> {
-    if let Ok(out) = crate::proc::command("fc-match").args(["-f", "%{file}", "--", family]).output() {
-        let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    [
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .find(|p| p.is_file())
-}
-
-/// Windows has no fontconfig: find a font file by family name in the
-/// registry's font list. Takes fontconfig-style names ("Segoe UI:bold",
-/// "sans-serif:bold", "monospace") so projects work on both systems.
-#[cfg(windows)]
-pub fn windows_font(family: &str) -> Option<PathBuf> {
-    use std::sync::OnceLock;
-    static INDEX: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
-    let index = INDEX.get_or_init(|| {
-        let mut v = vec![];
-        let fonts = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
-        for key in [r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts", r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"] {
-            let Ok(out) = crate::proc::command("reg").args(["query", key]).output() else { continue };
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let Some((name, file)) = line.split_once("REG_SZ") else { continue };
-                let name = name.trim().trim_end_matches("(TrueType)").trim_end_matches("(OpenType)").trim().to_lowercase();
-                let file = file.trim();
-                let p = if std::path::Path::new(file).is_absolute() { PathBuf::from(file) } else { fonts.join(file) };
-                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf")) {
-                    v.push((name, p));
-                }
-            }
-        }
-        v
-    });
-    let mut parts = family.split(':');
-    let base = parts.next().unwrap_or("").trim().to_lowercase();
-    let styles: Vec<String> = parts.map(|s| s.trim().to_lowercase()).collect();
-    let bold = styles.iter().any(|s| s.contains("bold"));
-    let italic = styles.iter().any(|s| s.contains("italic") || s.contains("oblique"));
-    let base = match base.as_str() {
-        "" | "sans" | "sans-serif" | "system-ui" => "segoe ui",
-        "serif" => "georgia",
-        "monospace" | "mono" => "consolas",
-        b => b,
-    }
-    .to_string();
-    let want = match (bold, italic) {
-        (false, false) => base.clone(),
-        (true, false) => format!("{base} bold"),
-        (false, true) => format!("{base} italic"),
-        (true, true) => format!("{base} bold italic"),
-    };
-    index
-        .iter()
-        .find(|(n, _)| *n == want)
-        .or_else(|| index.iter().find(|(n, _)| *n == base))
-        .or_else(|| index.iter().find(|(n, _)| n.starts_with(&base)))
-        .map(|(_, p)| p.clone())
-        .filter(|p| p.is_file())
-}
-
 /// A text box split for letter-by-letter animation.
 pub struct LetterParts {
     pub bg: Pixmap,
-    /// (glyph bitmap, left, top) in box pixels.
-    pub glyphs: Vec<(Pixmap, f32, f32)>,
+    /// In reading order.
+    pub glyphs: Vec<Letter>,
+}
+
+pub struct Letter {
+    pub pm: Pixmap,
+    /// Left and top in box pixels.
+    pub x: f32,
+    pub y: f32,
+    /// Which character of the text it belongs to.
+    pub ch: usize,
 }
 
 impl TextEngine {
-    pub fn font(&mut self, family: &str) -> FontArc {
-        if let Some(f) = self.fonts.get(family) {
-            return f.clone();
-        }
-        if self.fonts.len() >= 12 {
-            // the font box is free text: don't keep a font for every keystroke
-            self.fonts.clear();
-            self.cache.clear();
-            self.cache_bytes = 0;
-        }
-        let f = find_font_file(family)
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| FontArc::try_from_vec(b).ok())
-            .unwrap_or_else(|| {
-                FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).expect("bundled font")
-            });
-        self.fonts.insert(family.to_string(), f.clone());
-        f
-    }
-
-    fn layout(&mut self, ann: &TextAnn, scale: f32) -> (FontArc, PxScale, Vec<(f32, String)>, f32, f32) {
-        let font = self.font(&ann.family);
-        let px = PxScale::from((ann.size * scale).max(1.0));
-        let sf = font.as_scaled(px);
-        let line_h = sf.height() + sf.line_gap();
-        let mut lines = vec![];
-        let mut max_w: f32 = 0.0;
-        for line in ann.text.split('\n') {
-            let mut w = 0.0;
-            let mut prev = None;
-            for ch in line.chars() {
-                let id = sf.glyph_id(ch);
-                if let Some(p) = prev {
-                    w += sf.kern(p, id);
-                }
-                w += sf.h_advance(id);
-                prev = Some(id);
-            }
-            max_w = max_w.max(w);
-            lines.push((w, line.to_string()));
-        }
-        let h = line_h * lines.len().max(1) as f32;
-        (font, px, lines, max_w, h)
+    /// The text at its own size, times `scale`. (Laid out once: lines never
+    /// break differently at another size.)
+    fn layout(&mut self, ann: &TextAnn, scale: f32) -> crate::text::Layout {
+        self.fonts.layout(&ann.text, &ann.family, ann.size.max(1.0), ann.wrap).scaled(scale)
     }
 
     /// Box size (with padding and any callout shape around it) in canvas
     /// units.
     pub fn measure(&mut self, ann: &TextAnn) -> (f32, f32) {
-        let (_, _, _, w, h) = self.layout(ann, 1.0);
-        let (bw, bh) = (w + ann.padding * 2.0, h + ann.padding * 2.0);
+        let l = self.layout(ann, 1.0);
+        let (bw, bh) = (l.w + ann.padding * 2.0, l.h + ann.padding * 2.0);
         let (mx, my) = callout_margins(ann, bw, bh, 1.0);
         (bw + mx * 2.0, bh + my * 2.0)
+    }
+
+    /// One glyph or emoji as a small bitmap with its top-left corner.
+    fn letter(&mut self, g: &crate::text::Placed, color: [u8; 4], x: f32, y: f32) -> Option<(Pixmap, f32, f32)> {
+        let [cr, cg, cb, ca] = color;
+        match &g.ink {
+            crate::text::Ink::Glyph { face, id, scale } => {
+                let face = self.fonts.face(*face);
+                let og = crate::text::outline(&face, *id, *scale, x, y)?;
+                let b = og.px_bounds();
+                let (gw, gh) = ((b.width().ceil() as u32).max(1), (b.height().ceil() as u32).max(1));
+                let mut gp = Pixmap::new(gw, gh)?;
+                let data = gp.data_mut();
+                og.draw(|gx, gy, cov| {
+                    if gx >= gw || gy >= gh {
+                        return;
+                    }
+                    let a = cov.clamp(0.0, 1.0) * ca as f32 / 255.0;
+                    let i = ((gy * gw + gx) * 4) as usize;
+                    data[i] = (cr as f32 * a).round() as u8;
+                    data[i + 1] = (cg as f32 * a).round() as u8;
+                    data[i + 2] = (cb as f32 * a).round() as u8;
+                    data[i + 3] = (255.0 * a).round() as u8;
+                });
+                Some((gp, b.min.x, b.min.y))
+            }
+            crate::text::Ink::Emoji { slug, size } => {
+                let px = (size.round() as u32).clamp(8, 1024);
+                let mut pm = crate::emoji::rasterize(slug, px)?;
+                if ca < 255 {
+                    for v in pm.data_mut() {
+                        *v = (*v as u32 * ca as u32 / 255) as u8;
+                    }
+                }
+                Some((pm, x.round(), (y - size).round()))
+            }
+        }
     }
 
     /// For letter-by-letter animation: the box/callout alone plus each
@@ -287,125 +399,60 @@ impl TextEngine {
         let key = media::hash_str(&format!("letters|{:?}|{:.3}", ann, scale));
         if !self.letters.contains_key(&key) {
             // keep the cache under ~128 MB whatever the text sizes
-            let bytes: usize = self.letters.values().map(|l| l.bg.data().len() + l.glyphs.iter().map(|g| g.0.data().len()).sum::<usize>()).sum();
+            let bytes: usize = self.letters.values().map(|l| l.bg.data().len() + l.glyphs.iter().map(|g| g.pm.data().len()).sum::<usize>()).sum();
             if self.letters.len() > 16 || bytes > 128 << 20 {
                 self.letters.clear();
             }
-            let (font, px, lines, tw, th) = self.layout(ann, scale);
+            let l = self.layout(ann, scale);
             let pad = ann.padding * scale;
-            let (bw, bh) = (tw + pad * 2.0, th + pad * 2.0);
+            let (bw, bh) = (l.w + pad * 2.0, l.h + pad * 2.0);
             let (mx, my) = callout_margins(ann, bw, bh, scale);
             let w = (bw + mx * 2.0).ceil().max(1.0) as u32;
             let h = (bh + my * 2.0).ceil().max(1.0) as u32;
             let mut bg = Pixmap::new(w, h)?;
             draw_callout(&mut bg, ann, mx, my, bw, bh, scale);
-            let sf = font.as_scaled(px);
-            let line_h = sf.height() + sf.line_gap();
-            let [cr, cg, cb, ca] = ann.color;
+            let mut order: Vec<&crate::text::Placed> = l.glyphs.iter().collect();
+            order.sort_by_key(|g| g.ch);
             let mut glyphs = vec![];
-            for (li, (lw, line)) in lines.iter().enumerate() {
-                let mut x = mx + pad + (tw - lw) / 2.0;
-                let y = my + pad + li as f32 * line_h + sf.ascent();
-                let mut prev = None;
-                for ch in line.chars() {
-                    let id = sf.glyph_id(ch);
-                    if let Some(p) = prev {
-                        x += sf.kern(p, id);
-                    }
-                    let g = id.with_scale_and_position(px, point(x, y));
-                    x += sf.h_advance(id);
-                    prev = Some(id);
+            for g in order {
+                let (x, y) = (mx + pad + g.x, my + pad + g.y);
+                let (pm, x, y) = match self.letter(g, ann.color, x, y) {
+                    Some(p) => p,
                     // spaces have no outline but still count as typed letters
-                    let Some(og) = font.outline_glyph(g) else {
-                        if let Some(empty) = Pixmap::new(1, 1) {
-                            glyphs.push((empty, x, y));
-                        }
-                        continue;
-                    };
-                    let b = og.px_bounds();
-                    let (gw, gh) = ((b.width().ceil() as u32).max(1), (b.height().ceil() as u32).max(1));
-                    let Some(mut gp) = Pixmap::new(gw, gh) else { continue };
-                    let data = gp.data_mut();
-                    og.draw(|gx, gy, cov| {
-                        if gx >= gw || gy >= gh {
-                            return;
-                        }
-                        let a = cov.clamp(0.0, 1.0) * ca as f32 / 255.0;
-                        let i = ((gy * gw + gx) * 4) as usize;
-                        data[i] = (cr as f32 * a).round() as u8;
-                        data[i + 1] = (cg as f32 * a).round() as u8;
-                        data[i + 2] = (cb as f32 * a).round() as u8;
-                        data[i + 3] = (255.0 * a).round() as u8;
-                    });
-                    glyphs.push((gp, b.min.x, b.min.y));
-                }
+                    None => (Pixmap::new(1, 1)?, x, y),
+                };
+                glyphs.push(Letter { pm, x, y, ch: g.ch });
             }
             self.letters.insert(key, LetterParts { bg, glyphs });
         }
         self.letters.get(&key)
     }
 
-    /// Rasterise the text box at `scale` (device pixels per canvas unit).
+    /// Rasterise the text box at `scale` (device pixels per canvas unit),
+    /// with its first `visible` characters.
     pub fn render(&mut self, ann: &TextAnn, scale: f32, visible: usize) -> Option<&Pixmap> {
         // never rasterise a text box bigger than 4096 px on a side; the
         // compositor scales the bitmap to its on-screen size anyway
         let (bw, bh) = self.measure(ann);
         let scale = scale.min(4096.0 / bw.max(bh).max(1.0)).max(0.01);
         let scale = (scale * 64.0).round() / 64.0;
-        let key = media::hash_str(&format!("{:?}|{:.3}|{visible}", ann, scale));
+        let key = media::hash_str(&format!("{:?}|{:.3}|{visible}|{}", ann, scale, crate::emoji::installed()));
         if !self.cache.contains_key(&key) {
             if self.cache.len() > 64 || self.cache_bytes > TEXT_CACHE_BYTES {
                 self.cache.clear();
                 self.cache_bytes = 0;
             }
-            let (font, px, lines, tw, th) = self.layout(ann, scale);
+            let l = self.layout(ann, scale);
             let pad = ann.padding * scale;
-            let (bw, bh) = (tw + pad * 2.0, th + pad * 2.0);
+            let (bw, bh) = (l.w + pad * 2.0, l.h + pad * 2.0);
             let (mx, my) = callout_margins(ann, bw, bh, scale);
             let w = (bw + mx * 2.0).ceil().max(1.0) as u32;
             let h = (bh + my * 2.0).ceil().max(1.0) as u32;
             let mut pm = Pixmap::new(w, h)?;
             draw_callout(&mut pm, ann, mx, my, bw, bh, scale);
-            let sf = font.as_scaled(px);
-            let line_h = sf.height() + sf.line_gap();
-            let [cr, cg, cb, ca] = ann.color;
-            let (pw, ph) = (w as i32, h as i32);
-            let data = pm.data_mut();
-            let mut shown = 0usize;
-            for (li, (lw, line)) in lines.iter().enumerate() {
-                let mut x = mx + pad + (tw - lw) / 2.0;
-                let y = my + pad + li as f32 * line_h + sf.ascent();
-                let mut prev = None;
-                for ch in line.chars() {
-                    shown += 1;
-                    if shown > visible {
-                        break;
-                    }
-                    let id = sf.glyph_id(ch);
-                    if let Some(p) = prev {
-                        x += sf.kern(p, id);
-                    }
-                    let g = id.with_scale_and_position(px, point(x, y));
-                    x += sf.h_advance(id);
-                    prev = Some(id);
-                    if let Some(og) = font.outline_glyph(g) {
-                        let b = og.px_bounds();
-                        og.draw(|gx, gy, cov| {
-                            let ix = b.min.x as i32 + gx as i32;
-                            let iy = b.min.y as i32 + gy as i32;
-                            if ix < 0 || iy < 0 || ix >= pw || iy >= ph {
-                                return;
-                            }
-                            let a = cov.clamp(0.0, 1.0) * ca as f32 / 255.0;
-                            let i = ((iy * pw + ix) * 4) as usize;
-                            for (c, v) in [cr, cg, cb].iter().enumerate() {
-                                let d = data[i + c] as f32;
-                                data[i + c] = (*v as f32 * a + d * (1.0 - a)).round() as u8;
-                            }
-                            let da = data[i + 3] as f32;
-                            data[i + 3] = (255.0 * a + da * (1.0 - a)).round() as u8;
-                        });
-                    }
+            for g in l.glyphs.iter().filter(|g| g.ch < visible) {
+                if let Some((gp, x, y)) = self.letter(g, ann.color, mx + pad + g.x, my + pad + g.y) {
+                    pm.draw_pixmap(x as i32, y as i32, gp.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
                 }
             }
             self.cache_bytes += pm.data().len();
@@ -622,6 +669,16 @@ pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia:
 
 // ---------------------------------------------------------------- compositor
 
+/// What a decoder has to deliver for a clip.
+struct Want {
+    proxy: Option<crate::proxy::Proxy>,
+    w: u32,
+    h: u32,
+    ds: f32,
+    fps: f64,
+    speed: f64,
+}
+
 #[derive(Default)]
 pub struct Renderer {
     decoders: HashMap<Id, VideoDecoder>,
@@ -642,6 +699,28 @@ pub struct Renderer {
     pub preview: bool,
     /// Clips on screen in the frame being drawn: their decoders are taken.
     active: Vec<Id>,
+    /// The clock is running: don't wait for videos and pictures longer than
+    /// this, draw everything else on time.
+    pub deadline: Option<Instant>,
+    /// Says when what is being drawn isn't needed any more, and whether it
+    /// said so during the last drawing.
+    give_up: Option<GiveUp>,
+    gave_up: bool,
+    /// Time spent waiting for videos.
+    waited: std::time::Duration,
+    /// How long a file took to its first frame, by size.
+    startup: HashMap<(PathBuf, u32, u32), f64>,
+    /// Pictures being loaded meanwhile.
+    loading: HashMap<Id, Receiver<Option<Pixmap>>>,
+    /// Half, a quarter… of the size of those pictures.
+    smaller: HashMap<Id, Vec<Pixmap>>,
+    /// Frame counter, and when each picture was last used.
+    frame_no: u64,
+    image_used: HashMap<Id, u64>,
+    /// Pictures that can't be read.
+    image_bad: HashMap<Id, PathBuf>,
+    /// The file each loaded picture came from.
+    image_src: HashMap<Id, PathBuf>,
     /// Consecutive frames are being asked for (playback).
     pub playing: bool,
     /// Decoders pace themselves at real time (preview playback).
@@ -704,6 +783,42 @@ pub fn clip_transform_fx(c: &Clip, t: f64, k: f32, size: (f32, f32), fx: &transi
         .pre_translate(-px, -py)
         .pre_translate(-size.0 / 2.0, -size.1 / 2.0);
     (ts, (c.opacity * fx.opacity).clamp(0.0, 1.0))
+}
+
+/// The clip that `clip` comes in over: one that ends right where it starts,
+/// while its incoming transition runs. With the moment of it to show (its
+/// last picture) and how much of it is left.
+fn clip_behind<'a>(p: &Project, track: &'a crate::model::Track, clip: &Clip, t: f64) -> Option<(&'a Clip, f64, f32)> {
+    let tr = clip.trans_in.filter(|tr| tr.duration > 0.0)?;
+    let tout = clip.trans_out.map(|t| t.duration).unwrap_or(0.0);
+    let fit = if tr.duration + tout > clip.duration as f32 { clip.duration as f32 / (tr.duration + tout) } else { 1.0 };
+    let prog = (t - clip.start) as f32 / (tr.duration * fit);
+    if prog >= 1.0 {
+        return None;
+    }
+    let frame = 1.0 / p.fps.max(1) as f64;
+    let prev = track.clips.iter().find(|c| c.id != clip.id && (c.end() - clip.start).abs() < frame * 0.5 && !c.hide_video)?;
+    // (one that leaves with a transition of its own is gone by now)
+    if prev.trans_out.is_some_and(|t| t.duration > 0.0) {
+        return None;
+    }
+    let whole = |c: &Clip| match c.media_id().and_then(|m| p.media(m)) {
+        Some(m) if m.has_video() => {
+            let x = c.xform_at(clip.start);
+            let (w, h) = (m.width as f32 * x.scale, m.height as f32 * x.scale);
+            Some((x.cx - w / 2.0, x.cy - h / 2.0, x.cx + w / 2.0, x.cy + h / 2.0, x.rotation))
+        }
+        _ => None,
+    };
+    // is it covered completely in the end? Then it simply stays; what sticks
+    // out has to fade away
+    let see_through = clip.look.chroma || clip.opacity < 1.0 || clip.look.crop != [0.0; 4];
+    let covered = match (whole(prev), whole(clip)) {
+        (Some(a), Some(b)) => !see_through && a.4 == b.4 && a.0 >= b.0 - 2.0 && a.1 >= b.1 - 2.0 && a.2 <= b.2 + 2.0 && a.3 <= b.3 + 2.0,
+        _ => false,
+    };
+    let at = (prev.end() - frame * 0.5).max(prev.start);
+    Some((prev, at, if covered { 1.0 } else { 1.0 - prog.clamp(0.0, 1.0) }))
 }
 
 /// Build the visible-area mask for a clip's reveals into `buf`. With an in
@@ -847,6 +962,18 @@ fn with_alpha(c: [u8; 4], o: f32) -> [u8; 4] {
     [c[0], c[1], c[2], (c[3] as f32 * o).round() as u8]
 }
 
+/// Decode an image file to premultiplied RGBA.
+fn load_image(path: &Path, most: u32) -> Option<Pixmap> {
+    let (w, h, mut data) = media::grab_frame(path, 0.0, most, most).ok()?;
+    for px in data.as_chunks_mut::<4>().0.iter_mut() {
+        let a = px[3] as u32;
+        for c in &mut px[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h)?)
+}
+
 impl Renderer {
     pub fn new(realtime: bool) -> Self {
         Self { realtime, ..Default::default() }
@@ -860,6 +987,7 @@ impl Renderer {
     /// Use `pm` (premultiplied) as the picture for image media `id`.
     pub fn preload_image(&mut self, id: Id, pm: Pixmap) {
         self.images.insert(id, pm);
+        self.smaller.remove(&id);
     }
 
     fn lut(&mut self, look: &Look) -> Option<std::sync::Arc<crate::color::Cube>> {
@@ -874,99 +1002,279 @@ impl Renderer {
     }
 
     fn image(&mut self, m: &MediaItem) -> Option<&Pixmap> {
-        if !self.images.contains_key(&m.id) {
-            if self.images.len() >= 12 {
-                self.images.clear();
-            }
-            let (w, h, mut data) = media::grab_frame(&m.path, 0.0, 4096, 4096).ok()?;
-            for px in data.as_chunks_mut::<4>().0.iter_mut() {
-                let a = px[3] as u32;
-                for c in &mut px[..3] {
-                    *c = ((*c as u32 * a + 127) / 255) as u8;
-                }
-            }
-            let pm = Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h)?)?;
-            self.images.insert(m.id, pm);
+        // (the ids of another project mean other pictures)
+        if self.image_src.get(&m.id).is_some_and(|p| *p != m.path) {
+            self.images.remove(&m.id);
+            self.image_src.remove(&m.id);
+            self.loading.remove(&m.id);
         }
-        self.images.get(&m.id)
-    }
-
-    fn video_frame(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, ds: f32, fps: f64) -> Option<&Pixmap> {
-        self.ready_decoder(clip_id, m, src_t, ds, fps)?.frame_at(src_t)
-    }
-
-    /// A decoder for the clip that can show source time `src_t` big enough:
-    /// the one it has, one a finished clip of the same file leaves behind,
-    /// or a new one.
-    fn ready_decoder(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, ds: f32, fps: f64) -> Option<&mut VideoDecoder> {
-        let proxy = if self.preview { crate::proxy::ready(&m.path) } else { None };
-        let (dw, dh) = dec_size(m, ds);
-        let self_preview = self.preview;
-        let fits = |d: &VideoDecoder| match &proxy {
-            // (a copy that has just become ready is picked up at the next jump)
-            Some(p) if d.w == p.w && d.h == p.h => true,
-            // without a copy a restart is slow: rather a little soft for a moment
-            _ if self_preview => d.w >= dw * 11 / 20 && d.w <= dw * 2 + 2,
-            _ => d.w >= dw && d.h >= dh && d.w <= dw * 8 / 5 + 2,
-        };
-        let had = self.decoders.get(&clip_id).map(|d| d.src == m.path && fits(d));
-        let usable = had == Some(true) && self.decoders.get(&clip_id).is_some_and(|d| d.reaches(src_t));
-        if !usable {
-            self.decoders.remove(&clip_id);
-            // the clip before a cut has often just been here
-            let heir = if self.preview {
-                self.decoders.iter().find(|(id, d)| !self.active.contains(id) && d.src == m.path && fits(d) && d.reaches(src_t)).map(|(id, _)| *id)
-            } else {
-                None
-            };
-            let d = match heir {
-                Some(id) => self.decoders.remove(&id)?,
-                None => {
-                    let start = src_t.max(0.0);
-                    match &proxy {
-                        Some(p) => {
-                            let mut d = VideoDecoder::new(&p.path, start, p.w, p.h, fps, self.realtime)?;
-                            d.src = m.path.clone();
-                            d.ahead = 0.75;
-                            d
-                        }
-                        None => {
-                            // exact size first; if that keeps changing, a step up
-                            let (w, h) = if had == Some(false) { dec_size(m, step_scale(ds)) } else { (dw, dh) };
-                            VideoDecoder::new(&m.path, start, w, h, fps, self.realtime)?
-                        }
+        // (one that can't be read isn't tried again for every frame)
+        if self.image_bad.get(&m.id).is_some_and(|p| *p == m.path) {
+            return None;
+        }
+        let most = if self.preview { 1920 } else { 4096 };
+        if !self.images.contains_key(&m.id) {
+            let pm = match self.deadline {
+                None => match self.loading.remove(&m.id) {
+                    Some(rx) => rx.recv().unwrap_or(None),
+                    None => load_image(&m.path, most),
+                },
+                Some(_) => {
+                    let rx = self.loading.entry(m.id).or_insert_with(|| {
+                        let (tx, rx) = channel();
+                        let path = m.path.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(load_image(&path, most));
+                        });
+                        rx
+                    });
+                    self.image_src.insert(m.id, m.path.clone());
+                    match rx.try_recv() {
+                        Ok(r) => r,
+                        Err(TryRecvError::Empty) => return None,
+                        Err(TryRecvError::Disconnected) => None,
                     }
                 }
             };
-            self.decoders.insert(clip_id, d);
+            let Some(pm) = pm else {
+                self.loading.remove(&m.id);
+                self.image_bad.insert(m.id, m.path.clone());
+                return None;
+            };
+            self.loading.remove(&m.id);
+            self.images.insert(m.id, pm);
+            self.smaller.remove(&m.id);
+            self.image_src.insert(m.id, m.path.clone());
+            // over the limit: the ones not used for longest go (never one
+            // that was used in this or the last few frames)
+            const MOST: usize = 300 << 20;
+            while self.images.values().map(|p| p.data().len()).sum::<usize>() > MOST {
+                let old = self.images.keys().filter(|k| **k != m.id).min_by_key(|k| self.image_used.get(k).copied().unwrap_or(0)).copied();
+                match old {
+                    Some(k) if self.image_used.get(&k).copied().unwrap_or(0) + 8 < self.frame_no => {
+                        self.images.remove(&k);
+                        self.smaller.remove(&k);
+                    }
+                    _ => break,
+                }
+            }
         }
-        self.decoders.get_mut(&clip_id)
+        self.image_used.insert(m.id, self.frame_no);
+        self.images.get(&m.id)
+    }
+
+    fn video_frame(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, ds: f32, fps: f64, speed: f64) -> Option<&Pixmap> {
+        let want = self.want(m, ds, fps, speed);
+        self.ready_decoder(clip_id, m, src_t, &want, false)?;
+        let patience = Patience { deadline: self.deadline, give_up: self.give_up.clone() };
+        let d = self.decoders.get_mut(&clip_id)?;
+        let fr = d.frame_at(src_t, &patience, &mut self.waited);
+        if self.give_up.as_ref().is_some_and(|g| g()) {
+            self.gave_up = true;
+        }
+        fr
+    }
+
+    /// What a decoder for this file has to deliver.
+    fn want(&self, m: &MediaItem, ds: f32, fps: f64, speed: f64) -> Want {
+        let proxy = if self.preview { crate::proxy::ready(&m.path) } else { None };
+        let (w, h) = dec_size(m, ds);
+        // frames per second of the *source*: one for every frame shown (a
+        // sped-up clip needs fewer, a slowed-down one can use more)
+        Want { proxy, w, h, ds, fps: (fps / speed.max(0.01)).clamp(0.5, 480.0), speed: speed.max(0.01) }
+    }
+
+    fn fits(&self, d: &VideoDecoder, m: &MediaItem, want: &Want) -> bool {
+        if d.src != m.path || (d.fps - want.fps).abs() > 1e-6 {
+            return false;
+        }
+        match &want.proxy {
+            // (a copy that has just become ready is picked up at the next jump)
+            Some(p) if d.w == p.w && d.h == p.h => true,
+            // without a copy a restart is slow: rather a little soft for a moment
+            _ if self.preview => d.w >= want.w * 11 / 20 && d.w <= want.w * 2 + 2,
+            _ => d.w >= want.w && d.h >= want.h && d.w <= want.w * 8 / 5 + 2,
+        }
+    }
+
+    /// Make sure the clip has a decoder that can show source time `src_t` big
+    /// enough: the one it has, one a finished clip of the same file leaves
+    /// behind, or a new one. `early`: for a clip that is still to come.
+    fn ready_decoder(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, want: &Want, early: bool) -> Option<()> {
+        let running = self.deadline.is_some();
+        // how long this file takes to its first frame, as it turns out
+        for d in self.decoders.values() {
+            // (0: not yet; 1: noted already. It must never go back to 0, or
+            // the reader would report the decoder's age as its start-up time)
+            let ms = d.first_after.load(Ordering::Relaxed);
+            if ms > 1 {
+                self.startup.insert((d.src.clone(), d.w, d.h), ms as f64 / 1000.0);
+                d.first_after.store(1, Ordering::Relaxed);
+            }
+        }
+        let had = self.decoders.get(&clip_id).map(|d| self.fits(d, m, want));
+        let usable = had == Some(true) && self.decoders.get(&clip_id).is_some_and(|d| d.reaches(src_t) || (running && d.starting(src_t, want.speed)));
+        if usable {
+            return Some(());
+        }
+        let old = self.decoders.remove(&clip_id);
+        // the clip before a cut has often just been here (never one that is
+        // waiting for a clip of its own)
+        let heir = if self.preview && !early {
+            self.decoders
+                .iter()
+                .filter(|(id, d)| !self.active.contains(id) && d.next_idx > 0 && self.fits(d, m, want) && d.reaches(src_t))
+                .min_by_key(|(_, d)| (d.index(src_t) - d.next_idx).abs())
+                .map(|(id, _)| *id)
+        } else {
+            None
+        };
+        let mut d = match heir {
+            Some(id) => self.decoders.remove(&id)?,
+            None => {
+                let (path, w, h) = match &want.proxy {
+                    Some(p) => (&p.path, p.w, p.h),
+                    // exact size first; if that keeps changing, a step up
+                    None if had == Some(false) => {
+                        let (w, h) = dec_size(m, step_scale(want.ds));
+                        (&m.path, w, h)
+                    }
+                    None => (&m.path, want.w, want.h),
+                };
+                // while the clock runs, a decoder that starts here is late
+                // before its first frame: start it where the playhead will be
+                let lead = if running && !early {
+                    let takes = self.startup.get(&(m.path.clone(), w, h)).copied().unwrap_or(0.2);
+                    (takes * 1.25).clamp(0.25, 6.0) * want.speed
+                } else {
+                    0.0
+                };
+                let mut d = VideoDecoder::new(path, src_t.max(0.0) + lead, w, h, want.fps, self.realtime, self.read_ahead())?;
+                d.src = m.path.clone();
+                d.ahead = if want.proxy.is_some() { 0.75 } else { 3.0 } * want.speed.max(1.0);
+                d.lead = if early { 1e-3 } else { lead };
+                d
+            }
+        };
+        // meanwhile the last picture stays (never for a still picture: it
+        // would be the wrong one)
+        if let Some(mut o) = old.filter(|o| running && o.have && !d.have && o.src == d.src)
+            && matches!(d.frames, Frames::Ahead(..))
+        {
+            std::mem::swap(&mut d.cur, &mut o.cur);
+            d.have = true;
+        }
+        // none at all yet: rather than nothing (black), what another clip has
+        // just shown of the same video around this moment
+        if running
+            && !early
+            && !d.have
+            && let Some(o) = self.decoders.values().find(|o| o.have && o.src == d.src && (o.w, o.h) == (d.w, d.h) && (o.start + (o.next_idx - 1) as f64 / o.fps - src_t).abs() < 2.0)
+        {
+            d.cur.data_mut().copy_from_slice(o.cur.data());
+            d.have = true;
+        }
+        self.decoders.insert(clip_id, d);
+        Some(())
+    }
+
+    fn read_ahead(&self) -> usize {
+        match (self.preview, &self.give_up) {
+            (true, _) => READ_AHEAD,
+            // the exact picture: read on a thread, so it can be given up
+            (false, Some(_)) => 1,
+            // an export: every frame counts
+            (false, None) => 0,
+        }
+    }
+
+    /// Start a drawing that can be called off: it returns early, with
+    /// whatever is there, once `give_up` says so.
+    pub fn can_give_up(&mut self, give_up: Option<GiveUp>) {
+        self.give_up = give_up;
+        self.gave_up = false;
+    }
+
+    /// Let go of the decoders; pictures and fonts stay loaded.
+    pub fn rest(&mut self) {
+        self.decoders.clear();
+        self.image_bad.clear();
+        self.deadline = None;
+    }
+
+    /// Was the last drawing called off (so it isn't complete)?
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
+    }
+
+    /// Time spent waiting for videos since this was last asked.
+    pub fn take_waited(&mut self) -> std::time::Duration {
+        std::mem::take(&mut self.waited)
     }
 
     /// Start decoding clips that are about to come up, so playback doesn't
     /// stop at the cut to wait for them.
     fn prewarm(&mut self, p: &Project, t: f64, k: f32, z: f32, used: &mut Vec<Id>) {
-        const AHEAD: f64 = 0.8;
+        const AHEAD: f64 = 1.5;
         let mut started = 0;
         for track in p.tracks.iter().filter(|tr| !tr.hidden) {
             for clip in track.clips.iter().filter(|c| !c.hide_video && c.start > t && c.start <= t + AHEAD) {
-                let Some(m) = clip.media_id().and_then(|id| p.media(id)).filter(|m| m.kind == MediaKind::Video) else { continue };
-                // a cut within one shot: the running decoder carries on
-                let carried = self.decoders.values().any(|d| d.src == m.path && !self.decoders.contains_key(&clip.id) && {
-                    let at = d.start + d.next_idx as f64 / d.fps;
-                    let then = clip.src_at(clip.start);
-                    then >= at - 0.05 && then <= at + (clip.start - t) * clip.speed + 0.3
-                });
-                if carried || started >= 2 {
+                let Some(m) = clip.media_id().and_then(|id| p.media(id)) else { continue };
+                if m.kind == MediaKind::Image {
+                    self.image(m);
+                }
+                if m.kind != MediaKind::Video {
                     continue;
                 }
-                let ds = (clip.xform_at(clip.start).scale * k * z).min(1.0);
-                if !self.decoders.contains_key(&clip.id) {
+                let at = clip.xform_at(clip.start);
+                let ds = (at.scale * k * z).min(1.0);
+                let want = self.want(m, ds, p.fps as f64, clip.speed);
+                let mine = self.decoders.contains_key(&clip.id);
+                // a cut within one shot: the running decoder carries on (only
+                // if the clip it belongs to ends there: one on another track
+                // goes on needing it)
+                let ends = |id: &Id| p.clip(*id).is_none_or(|c| c.end() <= clip.start + 1e-6);
+                // (with a transition both are seen for a while: each needs
+                // its own)
+                let both = clip_behind(p, track, clip, clip.start).is_some();
+                let carried = !mine
+                    && !both
+                    && self.decoders.iter().any(|(id, d)| {
+                        d.next_idx > 0 && ends(id) && self.fits(d, m, &want) && {
+                            let at = d.start + d.next_idx as f64 / d.fps;
+                            let then = clip.src_at(clip.start);
+                            then >= at - 0.05 && then <= at + (clip.start - t) * clip.speed + 0.3
+                        }
+                    });
+                if !mine && (carried || started >= 2) {
+                    continue;
+                }
+                if !mine {
                     started += 1;
-                    let _ = self.ready_decoder(clip.id, m, clip.src_at(clip.start), ds, p.fps as f64);
+                    let _ = self.ready_decoder(clip.id, m, clip.src_at(clip.start), &want, true);
                 }
                 used.push(clip.id);
             }
+        }
+    }
+
+    /// The cursor and its effects, kept inside a cropped picture.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cursor(&mut self, out: &mut Pixmap, m: &crate::model::MediaItem, clip: &Clip, t: f32, ts: Transform, size: (f32, f32), opacity: f32) {
+        let [l, tp, r, b] = clip.look.crop;
+        if m.cursor_log.is_none() || (l <= 0.0 && tp <= 0.0 && r <= 0.0 && b <= 0.0) {
+            return self.draw_cursor_fx(out, m, &clip.cursor, t, ts, size, opacity);
+        }
+        let before = out.clone();
+        self.draw_cursor_fx(out, m, &clip.cursor, t, ts, size, opacity);
+        // put back what lies outside
+        if let Some(rect) = Rect::from_ltrb(l, tp, (size.0 - r).max(l + 1.0), (size.1 - b).max(tp + 1.0))
+            && let Some(mut mask) = tiny_skia::Mask::new(out.width(), out.height())
+        {
+            mask.fill_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, ts);
+            mask.invert();
+            let pp = PixmapPaint { blend_mode: BlendMode::Source, ..Default::default() };
+            out.draw_pixmap(0, 0, before.as_ref(), &pp, Transform::identity(), Some(&mask));
         }
     }
 
@@ -1098,7 +1406,10 @@ impl Renderer {
         for (when, bit) in log.presses(t - CLICK, t) {
             let kind = if bit == 1 { c.left_click } else { c.right_click };
             let prog = ((t - when) / CLICK).clamp(0.0, 1.0);
-            draw_click(out, kind, px, py, prog, sc, c.click_color, opacity);
+            // where it was clicked, not where the pointer has gone since
+            let mut at = [log.smooth_at(when, c.smoothing).map(|(x, y)| tiny_skia::Point::from_xy(x, y)).unwrap_or(tiny_skia::Point::from_xy(cx, cy))];
+            ts.map_points(&mut at);
+            draw_click(out, kind, at[0].x, at[0].y, prog, sc, c.click_color, opacity);
         }
     }
 
@@ -1119,7 +1430,25 @@ impl Renderer {
                         let cube = self.lut(&clip.look);
                         let xs = clip.xform_at(t).scale;
                         let mut mask_buf = self.mask_buf.take();
-                        if let Some(img) = self.image(m) {
+                        if self.image(m).is_some() {
+                            // much smaller on screen: from a smaller copy, or
+                            // it looks jagged and shimmers when it moves
+                            let sharp = xs * k * z * size.0;
+                            let levels = self.smaller.entry(m.id).or_default();
+                            let full = &self.images[&m.id];
+                            let mut n = 0;
+                            while sharp * 2.0 <= (full.width() >> n) as f32 && (full.width() >> (n + 1)) > 8 && (full.height() >> (n + 1)) > 8 {
+                                if levels.len() <= n
+                                    && let Some(half) = halve(if n == 0 { full } else { &levels[n - 1] })
+                                {
+                                    levels.push(half);
+                                }
+                                if levels.len() <= n {
+                                    break;
+                                }
+                                n += 1;
+                            }
+                            let img = if n == 0 { full } else { &levels[n - 1] };
                             draw_media(out, &mut mask_buf, img, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                         }
                         self.mask_buf = mask_buf;
@@ -1130,20 +1459,20 @@ impl Renderer {
                         let xs = clip.xform_at(t).scale;
                         let cube = self.lut(&clip.look);
                         let mut mask_buf = self.mask_buf.take();
-                        if let Some(fr) = self.video_frame(clip.id, m, src_t, ds, p.fps as f64) {
+                        if let Some(fr) = self.video_frame(clip.id, m, src_t, ds, p.fps as f64, clip.speed) {
                             draw_media(out, &mut mask_buf, fr, &clip.look, cube.as_deref(), ts, size, &ppaint, k * z, xs);
                         }
                         self.mask_buf = mask_buf;
-                        self.draw_cursor_fx(out, m, &clip.cursor, src_t as f32, ts, size, opacity);
+                        self.draw_cursor(out, m, clip, src_t as f32, ts, size, opacity);
                     }
                 }
             }
-            ClipContent::Text(ann) if clip.behavior.is_some_and(|b| b.letters) => {
+            ClipContent::Text(ann) if clip.behavior.is_some_and(|b| b.by_letter()) => {
                 let b = clip.behavior.unwrap_or_else(|| crate::motion::BehaviorPreset::Fade.behavior());
                 let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
                 let visible = if ann.typewriter > 0.0 {
                     let n = ann.text.chars().filter(|c| *c != '\n').count() as f64;
-                    ((t - clip.start) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
+                    ((t - clip.start + ann.typed as f64) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
                 } else {
                     usize::MAX
                 };
@@ -1170,7 +1499,8 @@ impl Renderer {
                 let n = parts.glyphs.len().max(1);
                 let stg = b.stagger.clamp(0.0, 1.0).min((dur * 0.6) / n as f32);
                 let ldur = (dur - stg * (n - 1) as f32).max(0.05);
-                for (i, (gp, gx, gy)) in parts.glyphs.iter().enumerate().take(visible) {
+                for (i, l) in parts.glyphs.iter().enumerate().filter(|(_, l)| l.ch < visible) {
+                    let (gp, gx, gy) = (&l.pm, l.x, l.y);
                     let mut fx = crate::transitions::Fx::default();
                     let (gw, gh) = (gp.width() as f32, gp.height() as f32);
                     crate::motion::apply_behavior(&mut fx, &b, lt - i as f32 * stg, ldur, canvas, (gw / rs, gh / rs), seed.wrapping_add(i as u32 * 7919));
@@ -1189,7 +1519,7 @@ impl Renderer {
                 let dev_scale = (clip.xform_at(t).scale * k * z).max(0.01);
                 let visible = if ann.typewriter > 0.0 {
                     let n = ann.text.chars().filter(|c| *c != '\n').count() as f64;
-                    ((t - clip.start) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
+                    ((t - clip.start + ann.typed as f64) / ann.typewriter as f64 * n).ceil().max(0.0) as usize
                 } else {
                     usize::MAX
                 };
@@ -1235,20 +1565,76 @@ impl Renderer {
                     }
                 }
             }
-            ClipContent::Shape(s) => draw_shape(out, s, ts, opacity, k * z * clip.xform_at(t).scale),
+            ClipContent::Shape(s) => draw_shape(out, s, ts, opacity, k * z * clip.xform_at(t).scale, None),
         }
     }
 
+    /// One clip with its transitions and behaviour, `share` of its opacity.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_one(&mut self, out: &mut Pixmap, p: &Project, clip: &Clip, t: f64, share: f32, view: Transform, z: f32, k: f32, used: &mut Vec<Id>) {
+        let (out_w, out_h) = (out.width(), out.height());
+        let (view, z) = if clip.stays_put() { (Transform::identity(), 1.0) } else { (view, z) };
+        let size = content_size(p, clip, &mut self.text);
+        let fx = transitions::clip_fx(p, clip, t, size);
+        // what hides something hides it from its first moment to its last,
+        // whatever effects it was given
+        if let ClipContent::Shape(s) = &clip.content
+            && s.kind == ShapeKind::Blur
+        {
+            let (ts, _) = clip_transform_fx(clip, t, k, size, &transitions::Fx::default());
+            if clip.opacity > 0.001 {
+                draw_shape(out, s, view.pre_concat(ts), 1.0, k * z * clip.xform_at(t).scale, None);
+            }
+            return;
+        }
+        let (ts, opacity) = clip_transform_fx(clip, t, k, size, &fx);
+        let ts = view.pre_concat(ts);
+        let opacity = opacity * share;
+        if opacity <= 0.001 {
+            return;
+        }
+        if !fx.needs_layer() {
+            self.draw_clip(out, p, clip, t, ts, size, opacity, k, z, used);
+            return;
+        }
+        // (a highlighter colours what is under it, so it can't be drawn on a
+        // layer of its own)
+        if let ClipContent::Shape(s) = &clip.content
+            && s.kind == ShapeKind::Highlight
+        {
+            let masked = reveal_mask(&mut self.mask_buf, &fx.reveal, out_w, out_h, size, ts);
+            draw_shape(out, s, ts, opacity, k * z * clip.xform_at(t).scale, self.mask_buf.as_ref().filter(|_| masked));
+            return;
+        }
+        // draw into a scratch layer, run pixel effects, then composite
+        // through the reveal mask
+        let mut layer = match self.scratch.take() {
+            Some(mut l) if l.width() == out_w && l.height() == out_h => {
+                l.fill(Color::TRANSPARENT);
+                l
+            }
+            _ => Pixmap::new(out_w, out_h).unwrap_or_else(|| Pixmap::new(2, 2).unwrap()),
+        };
+        self.draw_clip(&mut layer, p, clip, t, ts, size, opacity, k, z, used);
+        transitions::apply_layer(&mut layer, &fx.layer, k * z);
+        // dips tint only the pixels the clip itself draws
+        transitions::apply_overlays(&mut layer, &fx.overlay);
+        let have_mask = reveal_mask(&mut self.mask_buf, &fx.reveal, out_w, out_h, size, ts);
+        let mask = if have_mask { self.mask_buf.as_ref() } else { None };
+        out.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask);
+        self.scratch = Some(layer);
+    }
+
     pub fn render(&mut self, p: &Project, t: f64, out_w: u32) -> Pixmap {
-        let out_w = out_w.max(2);
+        let out_w = out_w.clamp(2, 8192);
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
         let k = out_w as f32 / p.width as f32;
-        let out_w = out_w.min(8192);
         let out_h = out_h.clamp(2, 8192);
         let Some(mut out) = Pixmap::new(out_w, out_h) else { return Pixmap::new(2, 2).unwrap() };
         let bg = p.background;
         out.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
         let mut used: Vec<Id> = vec![];
+        self.frame_no += 1;
         self.active.clear();
         self.active.extend(p.tracks.iter().filter(|tr| !tr.hidden).flat_map(|tr| tr.clips.iter()).filter(|c| c.active_at(t) && !c.hide_video).map(|c| c.id));
 
@@ -1261,39 +1647,22 @@ impl Renderer {
                 continue;
             }
             for clip in track.clips.iter().filter(|c| c.active_at(t) && !c.hide_video) {
-                let size = content_size(p, clip, &mut self.text);
-                let fx = transitions::clip_fx(p, clip, t, size);
-                let (ts, opacity) = clip_transform_fx(clip, t, k, size, &fx);
-                let ts = view.pre_concat(ts);
-                if opacity > 0.001 {
-                    if fx.needs_layer() {
-                        // draw into a scratch layer, run pixel effects, then
-                        // composite through the reveal mask
-                        let mut layer = match self.scratch.take() {
-                            Some(mut l) if l.width() == out_w && l.height() == out_h => {
-                                l.fill(Color::TRANSPARENT);
-                                l
-                            }
-                            _ => Pixmap::new(out_w, out_h).unwrap_or_else(|| Pixmap::new(2, 2).unwrap()),
-                        };
-                        self.draw_clip(&mut layer, p, clip, t, ts, size, opacity, k, z, &mut used);
-                        transitions::apply_layer(&mut layer, &fx.layer, k * z);
-                        // dips tint only the pixels the clip itself draws
-                        transitions::apply_overlays(&mut layer, &fx.overlay);
-                        let have_mask = reveal_mask(&mut self.mask_buf, &fx.reveal, out_w, out_h, size, ts);
-                        let mask = if have_mask { self.mask_buf.as_ref() } else { None };
-                        out.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask);
-                        self.scratch = Some(layer);
-                    } else {
-                        self.draw_clip(&mut out, p, clip, t, ts, size, opacity, k, z, &mut used);
-                    }
+                // coming in right after another clip: that one stays behind
+                // it until the transition is over
+                if let Some((prev, at, share)) = clip_behind(p, track, clip, t) {
+                    self.active.push(prev.id);
+                    self.draw_one(&mut out, p, prev, at, share, view, z, k, &mut used);
                 }
+                self.draw_one(&mut out, p, clip, t, 1.0, view, z, k, &mut used);
             }
         }
         if self.preview && self.playing {
             self.prewarm(p, t, k, z, &mut used);
         }
-        self.decoders.retain(|id, _| used.contains(id));
+        // (also of a clip that is invisible for a moment, as in a fade or strobe)
+        let active = std::mem::take(&mut self.active);
+        self.decoders.retain(|id, _| used.contains(id) || active.contains(id));
+        self.active = active;
 
         out
     }
@@ -1312,6 +1681,8 @@ fn draw_media(out: &mut Pixmap, mask_buf: &mut Option<tiny_skia::Mask>, fr: &Pix
     } else {
         fr
     };
+    // see-through in places (a cut-out logo, a person before a green screen)?
+    let cut_out = (look.shadow > 0.0 || look.vignette > 0.0) && src.data().as_chunks::<4>().0.iter().any(|p| p[3] < 250);
     let [cl, ct, cr, cb] = look.crop.map(|v| v.max(0.0));
     let (x0, y0) = (cl.min(size.0 - 2.0), ct.min(size.1 - 2.0));
     let (w, h) = ((size.0 - cl - cr).max(2.0), (size.1 - ct - cb).max(2.0));
@@ -1340,14 +1711,30 @@ fn draw_media(out: &mut Pixmap, mask_buf: &mut Option<tiny_skia::Mask>, fr: &Pix
         let (bx0, by0, bx1, by1) = device_bbox(ts.post_translate(off, off), size.0, size.1, ow, oh);
         let (bx0, by0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
         let (bx1, by1) = ((bx1 + pad).min(ow as usize), (by1 + pad).min(oh as usize));
+        // (a wide blur has no fine detail: made small, it is quick)
+        let f = (r / 5.0).floor().clamp(1.0, 12.0);
         if bx1 > bx0 && by1 > by0
-            && let Some(mut sh) = Pixmap::new((bx1 - bx0) as u32, (by1 - by0) as u32) {
+            && let Some(mut sh) = Pixmap::new(((bx1 - bx0) as f32 / f).ceil() as u32 + 1, ((by1 - by0) as f32 / f).ceil() as u32 + 1) {
                 let a = (look.shadow_opacity * ppaint.opacity * 255.0).clamp(0.0, 255.0) as u8;
-                let local = ts.post_translate(off - bx0 as f32, off - by0 as f32);
-                sh.fill_path(&path, &paint_rgba([0, 0, 0, a]), FillRule::Winding, local, None);
+                let local = ts.post_translate(off - bx0 as f32, off - by0 as f32).post_scale(1.0 / f, 1.0 / f);
+                if cut_out {
+                    // the picture's own outline, in black
+                    let mask = tiny_skia::Mask::new(sh.width(), sh.height()).map(|mut m| {
+                        m.fill_path(&path, FillRule::Winding, true, local);
+                        m
+                    });
+                    let pp = PixmapPaint { opacity: a as f32 / 255.0, quality: FilterQuality::Bilinear, ..Default::default() };
+                    sh.draw_pixmap(0, 0, src.as_ref(), &pp, local.pre_scale(size.0 / fw, size.1 / fh), mask.as_ref());
+                    for p in sh.data_mut().as_chunks_mut::<4>().0 {
+                        (p[0], p[1], p[2]) = (0, 0, 0);
+                    }
+                } else {
+                    sh.fill_path(&path, &paint_rgba([0, 0, 0, a]), FillRule::Winding, local, None);
+                }
                 let (sw, shh) = (sh.width() as usize, sh.height() as usize);
-                box_blur_region(&mut sh, 0, 0, sw, shh, r as usize);
-                out.draw_pixmap(bx0 as i32, by0 as i32, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                box_blur_region(&mut sh, 0, 0, sw, shh, (r / f) as usize);
+                let pp = PixmapPaint { quality: if f > 1.0 { FilterQuality::Bilinear } else { FilterQuality::Nearest }, ..Default::default() };
+                out.draw_pixmap(0, 0, sh.as_ref(), &pp, Transform::from_translate(bx0 as f32, by0 as f32).pre_scale(f, f), None);
             }
     }
     let mask = if look.needs_mask() {
@@ -1363,31 +1750,81 @@ fn draw_media(out: &mut Pixmap, mask_buf: &mut Option<tiny_skia::Mask>, fr: &Pix
     } else {
         None
     };
-    out.draw_pixmap(0, 0, src.as_ref(), ppaint, ts2, mask);
-    if look.vignette > 0.0 {
-        let c = tiny_skia::Point::from_xy(x0 + w / 2.0, y0 + h / 2.0);
-        let r = (w * w + h * h).sqrt() / 2.0;
-        let a = (look.vignette.clamp(0.0, 1.0) * ppaint.opacity * 255.0) as u8;
-        if let Some(shader) = tiny_skia::RadialGradient::new(
-            c,
-            0.0,
-            c,
-            r,
-            vec![
-                tiny_skia::GradientStop::new(0.45, Color::from_rgba8(0, 0, 0, 0)),
-                tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, a)),
-            ],
-            tiny_skia::SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Default::default() };
-            out.fill_path(&path, &paint, FillRule::Winding, ts, None);
+    let vignetted;
+    let src = if look.vignette > 0.0 && cut_out {
+        // on the picture itself, so it only darkens what is there
+        let mut v = src.clone();
+        let (sx, sy) = (fw / size.0, fh / size.1);
+        if let Some(paint) = vignette((x0, y0, w, h), look.vignette, 1.0)
+            && let Some(r) = Rect::from_xywh(0.0, 0.0, size.0, size.1)
+        {
+            v.fill_rect(r, &Paint { blend_mode: BlendMode::SourceAtop, ..paint }, Transform::from_scale(sx, sy), None);
         }
+        vignetted = v;
+        &vignetted
+    } else {
+        src
+    };
+    out.draw_pixmap(0, 0, src.as_ref(), ppaint, ts2, mask);
+    if look.vignette > 0.0
+        && !cut_out
+        && let Some(paint) = vignette((x0, y0, w, h), look.vignette, ppaint.opacity)
+    {
+        out.fill_path(&path, &paint, FillRule::Winding, ts, None);
     }
     if look.border > 0.0 && look.border_color[3] > 0 {
         let stroke = Stroke { width: look.border / xscale, ..Default::default() };
         out.stroke_path(&path, &paint_rgba(with_alpha(look.border_color, ppaint.opacity)), &stroke, ts, None);
     }
+}
+
+/// Dark towards the corners of a box.
+fn vignette((x, y, w, h): (f32, f32, f32, f32), strength: f32, opacity: f32) -> Option<Paint<'static>> {
+    let c = tiny_skia::Point::from_xy(x + w / 2.0, y + h / 2.0);
+    let r = (w * w + h * h).sqrt() / 2.0;
+    let a = (strength.clamp(0.0, 1.0) * opacity * 255.0) as u8;
+    let stops = vec![tiny_skia::GradientStop::new(0.45, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, a))];
+    let shader = tiny_skia::RadialGradient::new(c, 0.0, c, r, stops, tiny_skia::SpreadMode::Pad, Transform::identity())?;
+    Some(Paint { shader, anti_alias: true, ..Default::default() })
+}
+
+/// Half the size, each pixel the average of four.
+fn halve(p: &Pixmap) -> Option<Pixmap> {
+    let (w, h) = (p.width() / 2, p.height() / 2);
+    let mut out = Pixmap::new(w.max(1), h.max(1))?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let sw = p.width() as usize * 4;
+    let src = p.data();
+    for (y, row) in out.data_mut().chunks_exact_mut(w as usize * 4).enumerate() {
+        let (a, b) = (&src[y * 2 * sw..], &src[(y * 2 + 1) * sw..]);
+        for (x, d) in row.iter_mut().enumerate() {
+            let i = x / 4 * 8 + x % 4;
+            *d = ((a[i] as u16 + a[i + 4] as u16 + b[i] as u16 + b[i + 4] as u16 + 2) / 4) as u8;
+        }
+    }
+    Some(out)
+}
+
+/// Work on a big picture's pixels with several processors.
+fn in_bands(data: &mut [u8], work: impl Fn(&mut [u8]) + Sync) {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6));
+    if cores == 1 || data.len() < 400_000 {
+        return work(data);
+    }
+    let band = (data.len() / 4).div_ceil(cores) * 4;
+    std::thread::scope(|s| {
+        let mut parts = data.chunks_mut(band);
+        let first = parts.next();
+        for p in parts {
+            s.spawn(|| work(p));
+        }
+        if let Some(p) = first {
+            work(p);
+        }
+    });
 }
 
 /// Brightness / contrast / saturation and colour key on a premultiplied frame.
@@ -1409,10 +1846,9 @@ fn adjust_pixels(fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>) ->
     let key = look.chroma_color.map(|c| c as f32);
     let tol = look.chroma_tolerance.clamp(0.01, 1.0) * 441.0;
     let soft = 0.15 * 441.0;
-    for px in pm.data_mut().as_chunks_mut::<4>().0.iter_mut() {
-        let a = px[3];
-        if a == 0 {
-            continue;
+    let one = |px: &mut [u8; 4]| {
+        if px[3] == 0 {
+            return;
         }
         if look.chroma {
             let d = ((px[0] as f32 - key[0]).powi(2) + (px[1] as f32 - key[1]).powi(2) + (px[2] as f32 - key[2]).powi(2)).sqrt();
@@ -1422,7 +1858,7 @@ fn adjust_pixels(fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>) ->
                     *c = (*c as f32 * k) as u8;
                 }
                 if px[3] == 0 {
-                    continue;
+                    return;
                 }
             }
         }
@@ -1444,11 +1880,24 @@ fn adjust_pixels(fr: &Pixmap, look: &Look, cube: Option<&crate::color::Cube>) ->
         px[0] = r.clamp(0.0, amax) as u8;
         px[1] = g.clamp(0.0, amax) as u8;
         px[2] = b.clamp(0.0, amax) as u8;
-    }
+    };
+    in_bands(pm.data_mut(), |part| {
+        // a recorded screen has the same colour many times in a row
+        let (mut was, mut is) = ([0u8; 4], [0u8; 4]);
+        for px in part.as_chunks_mut::<4>().0 {
+            if *px == was {
+                *px = is;
+            } else {
+                was = *px;
+                one(px);
+                is = *px;
+            }
+        }
+    });
     pm
 }
 
-fn draw_shape(out: &mut Pixmap, s: &ShapeAnn, ts: Transform, opacity: f32, dev_scale: f32) {
+fn draw_shape(out: &mut Pixmap, s: &ShapeAnn, ts: Transform, opacity: f32, dev_scale: f32, mask: Option<&tiny_skia::Mask>) {
     let (w, h) = (s.w.max(1.0), s.h.max(1.0));
     let stroke = Stroke { width: s.stroke_width, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
     let sp = paint_rgba(with_alpha(s.stroke, opacity));
@@ -1466,10 +1915,10 @@ fn draw_shape(out: &mut Pixmap, s: &ShapeAnn, ts: Transform, opacity: f32, dev_s
                 if s.kind == ShapeKind::Highlight {
                     fp.blend_mode = BlendMode::Multiply;
                 }
-                out.fill_path(&path, &fp, FillRule::Winding, ts, None);
+                out.fill_path(&path, &fp, FillRule::Winding, ts, mask);
             }
             if s.stroke[3] > 0 && s.stroke_width > 0.0 {
-                out.stroke_path(&path, &sp, &stroke, ts, None);
+                out.stroke_path(&path, &sp, &stroke, ts, mask);
             }
         }
         ShapeKind::Line | ShapeKind::Arrow => {
@@ -1831,5 +2280,387 @@ mod letter_tests {
         let pm = Renderer::new(false).render(&p, 1.0, 320);
         let px = pm.pixel(160, 70).unwrap();
         assert!(px.red() > 150 && px.green() > 100, "emoji not drawn: {px:?}");
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::*;
+    use crate::model::Transition;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("camtux-seen-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn make(args: &[&str], out: &Path) {
+        assert!(media::ffmpeg().arg("-y").args(args).arg(out).status().unwrap().success(), "{args:?}");
+    }
+
+    fn project(files: &[&Path], w: u32, h: u32) -> Project {
+        let mut p = Project { width: w, height: h, fps: 30, ..Default::default() };
+        for f in files {
+            let id = p.new_id();
+            p.media.push(media::probe(f, id).unwrap());
+        }
+        p
+    }
+
+    fn put(p: &mut Project, m: usize, track: usize, start: f64, src_in: f64, dur: f64) -> Id {
+        let id = p.media[m].id;
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, start, dur);
+        c.src_in = src_in;
+        let cid = c.id;
+        p.tracks[track].clips.push(c);
+        cid
+    }
+
+    fn px(pm: &Pixmap, x: f32, y: f32) -> [u8; 3] {
+        let p = pm.pixel((x * pm.width() as f32) as u32, (y * pm.height() as f32) as u32).unwrap();
+        [p.red(), p.green(), p.blue()]
+    }
+
+    /// Brightness tells the time: 16 + 20 per second.
+    fn clock_video(d: &Path, secs: u32) -> PathBuf {
+        let v = d.join("clock.mp4");
+        make(&["-f", "lavfi", "-i", &format!("color=black:s=320x180:r=30:d={secs},geq=lum='16+T*20':cb=128:cr=128"), "-g", "250", "-pix_fmt", "yuv420p"], &v);
+        v
+    }
+
+    fn time_of(pm: &Pixmap) -> f64 {
+        (px(pm, 0.5, 0.5)[0] as f64 * 219.0 / 255.0) / 20.0
+    }
+
+    /// Stepping back frame by frame shows each frame, not the one it began at.
+    #[test]
+    fn stepping_back_shows_the_right_picture() {
+        let d = dir("back");
+        let v = clock_video(&d, 8);
+        let mut p = project(&[&v], 320, 180);
+        put(&mut p, 0, 0, 0.0, 0.0, 8.0);
+        for mut r in [Renderer::for_preview(false), Renderer::new(false)] {
+            for t in [4.0, 3.9, 3.5, 3.0, 2.6, 6.0, 5.95, 0.5, 7.9] {
+                let got = time_of(&r.render(&p, t, 320));
+                assert!((got - t).abs() < 0.12, "asked for {t}, shows {got}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A recording that stood still (few frames, far apart) and sound that
+    /// goes on after the last picture.
+    #[test]
+    fn still_screens_and_late_ends_keep_their_picture() {
+        let d = dir("vfr");
+        let v = d.join("v.mp4");
+        // pictures at 0, 1 and 4 s only: red, green, blue
+        make(
+            &["-f", "lavfi", "-i", "color=red:s=320x180:r=1:d=1", "-f", "lavfi", "-i", "color=lime:s=320x180:r=1:d=1", "-f", "lavfi", "-i", "color=blue:s=320x180:r=1:d=1", "-f", "lavfi", "-i", "sine=d=8", "-filter_complex", "[0][1][2]concat=n=3,settb=1/1000,setpts='if(eq(N,2),4000,N*1000)'[v]", "-map", "[v]", "-map", "3:a", "-fps_mode", "passthrough", "-pix_fmt", "yuv420p"],
+            &v,
+        );
+        let mut p = project(&[&v], 320, 180);
+        assert!(p.media[0].duration > 7.5);
+        put(&mut p, 0, 0, 0.0, 0.0, 7.5);
+        let is = |c: [u8; 3], n: usize| c[n] > 150 && c[(n + 1) % 3] < 90 && c[(n + 2) % 3] < 90;
+        for preview in [true, false] {
+            for (t, n) in [(0.5, 0), (3.5, 1), (2.0, 1), (4.5, 2), (7.2, 2), (1.5, 1), (6.0, 2)] {
+                let mut r = if preview { Renderer::for_preview(false) } else { Renderer::new(false) };
+                let c = px(&r.render(&p, t, 320), 0.5, 0.5);
+                assert!(is(c, n), "at {t} ({preview}): {c:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A phone held upright: the picture stands, and has a tall canvas.
+    #[test]
+    fn upright_phone_videos_stand() {
+        let d = dir("phone");
+        let (flat, v) = (d.join("flat.mp4"), d.join("v.mp4"));
+        make(&["-f", "lavfi", "-i", "color=red:s=320x180:d=1,drawbox=w=160:h=180:color=blue:t=fill", "-pix_fmt", "yuv420p"], &flat);
+        assert!(media::ffmpeg().args(["-y", "-display_rotation", "90", "-i"]).arg(&flat).args(["-c", "copy"]).arg(&v).status().unwrap().success());
+        let mut p = project(&[&v], 180, 320);
+        assert_eq!((p.media[0].width, p.media[0].height), (180, 320));
+        put(&mut p, 0, 0, 0.0, 0.0, 1.0);
+        let pm = Renderer::new(false).render(&p, 0.5, 180);
+        let (a, b) = (px(&pm, 0.5, 0.2), px(&pm, 0.5, 0.8));
+        assert!((a[0] > 150) != (b[0] > 150) && (a[2] > 150) != (b[2] > 150), "{a:?} {b:?}");
+        let (w, h, _) = media::grab_frame(&v, 0.0, 192, 108).unwrap();
+        assert!(h > w, "thumbnail {w}x{h}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Playback (with its deadline) through cuts, sped-up clips and size
+    /// changes: always the right moment, and few decoders.
+    #[test]
+    fn playback_never_loses_the_picture() {
+        let d = dir("cuts");
+        let v = clock_video(&d, 11);
+        let mut p = project(&[&v], 320, 180);
+        // 8x as fast; a jump back; the second half smaller; on another track
+        let a = put(&mut p, 0, 0, 0.0, 0.0, 1.0);
+        p.clip_mut(a).unwrap().speed = 8.0;
+        put(&mut p, 0, 0, 1.0, 2.0, 0.8);
+        let s = put(&mut p, 0, 0, 1.8, 2.8, 0.8);
+        p.clip_mut(s).unwrap().xform.scale = 0.5;
+        put(&mut p, 0, 1, 2.6, 9.0, 0.8);
+        let mut r = Renderer::for_preview(true);
+        // (the start waits for the first picture, as playback does)
+        r.render(&p, 0.0, 320);
+        STARTED.with(|n| n.set(0));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let start = Instant::now();
+        let mut wrong = vec![];
+        let mut n = 0;
+        while start.elapsed().as_secs_f64() < 3.3 {
+            let t = start.elapsed().as_secs_f64();
+            r.deadline = Some(Instant::now() + std::time::Duration::from_millis(8));
+            let got = time_of(&r.render(&p, t, 320));
+            let c = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.active_at(t)).unwrap();
+            let want = c.src_at(t);
+            if (got - want).abs() > 0.2 * c.speed.max(1.0) {
+                wrong.push((t, got, want));
+            }
+            n += 1;
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let started = STARTED.with(|n| n.get());
+        eprintln!("CUTS {} of {n} pictures off, {started} decoders", wrong.len());
+        assert!(wrong.len() <= 3, "{wrong:?}");
+        assert!(started <= 6, "{started} decoders started");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A slow computer: a few pictures a second, but each of them the right
+    /// one, and no decoder started over and over.
+    #[test]
+    fn slow_drawing_keeps_up() {
+        let d = dir("slowdraw");
+        let v = clock_video(&d, 12);
+        let mut p = project(&[&v], 320, 180);
+        put(&mut p, 0, 0, 0.0, 0.0, 10.0);
+        let mut r = Renderer::for_preview(true);
+        r.render(&p, 0.0, 320);
+        STARTED.with(|n| n.set(0));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let start = Instant::now();
+        let mut off = vec![];
+        let mut n = 0;
+        while start.elapsed().as_secs_f64() < 7.0 {
+            let t = start.elapsed().as_secs_f64();
+            r.deadline = Some(Instant::now() + std::time::Duration::from_millis(8));
+            let got = time_of(&r.render(&p, t, 320));
+            off.push((t, got - t));
+            n += 1;
+            // slow, then quick, then slow again
+            std::thread::sleep(std::time::Duration::from_millis(if (3.0..4.0).contains(&t) { 30 } else { 600 }));
+        }
+        let started = STARTED.with(|n| n.get());
+        let worst = off.iter().skip(2).map(|o| o.1.abs()).fold(0.0, f64::max);
+        eprintln!("SLOWDRAW {n} pictures, worst {worst:.2} s off, {started} decoders");
+        assert!(worst < 0.5 && started == 0, "{off:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A cut with a transition over it: both halves are seen at once, and
+    /// neither goes black. And a decoder that has to be started again isn't
+    /// sent seconds ahead.
+    #[test]
+    fn a_transition_over_a_cut_is_never_black() {
+        let d = dir("cutfade");
+        let v = clock_video(&d, 12);
+        let mut p = project(&[&v], 320, 180);
+        put(&mut p, 0, 0, 0.0, 0.0, 4.0);
+        let b = put(&mut p, 0, 0, 4.0, 4.0, 6.0);
+        p.clip_mut(b).unwrap().trans_in = Some(Transition { kind: crate::model::TransitionKind::Fade, duration: 0.6 });
+        let mut r = Renderer::for_preview(true);
+        r.render(&p, 0.0, 320);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let start = Instant::now();
+        let mut wrong = vec![];
+        while start.elapsed().as_secs_f64() < 7.0 {
+            let t = start.elapsed().as_secs_f64();
+            r.deadline = Some(Instant::now() + std::time::Duration::from_millis(8));
+            let got = time_of(&r.render(&p, t, 320));
+            if (got - t).abs() > 0.4 {
+                wrong.push((t, got));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        for (k, s) in &r.startup {
+            assert!(*s < 3.0, "{k:?} took {s} s to start?");
+        }
+        eprintln!("CUTFADE {} off", wrong.len());
+        assert!(wrong.len() <= 6, "{wrong:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A blur hides what it is there to hide in every frame, whatever effects
+    /// it has.
+    #[test]
+    fn a_blur_always_hides() {
+        let mut p = Project { width: 320, height: 180, fps: 30, background: [255, 255, 255, 255], ..Default::default() };
+        // the secret: thin black lines
+        for i in 0..20 {
+            let mut c = p.make_clip(ClipContent::Shape(ShapeAnn { w: 4.0, h: 60.0, fill: [0, 0, 0, 255], stroke: [0; 4], ..ShapeAnn::new(ShapeKind::Rectangle) }), 0.0, 4.0);
+            c.xform = Xform { cx: 84.0 + i as f32 * 8.0, cy: 90.0, scale: 1.0, rotation: 0.0 };
+            if i > 0 {
+                p.add_track();
+            }
+            let ti = i.min(p.tracks.len() - 1);
+            p.tracks[ti].clips.push(c);
+        }
+        let sharp = |pm: &Pixmap| (90..230u32).map(|x| (pm.pixel(x, 90).unwrap().red() as i32 - pm.pixel(x + 1, 90).unwrap().red() as i32).abs()).max().unwrap();
+        let mut b = p.make_clip(ClipContent::Shape(ShapeAnn { w: 200.0, h: 80.0, amount: 12.0, ..ShapeAnn::new(ShapeKind::Blur) }), 0.0, 4.0);
+        b.xform = Xform { cx: 160.0, cy: 90.0, scale: 1.0, rotation: 0.0 };
+        let bid = b.id;
+        let ti = p.add_track();
+        p.tracks[ti].clips.push(b);
+        let mut r = Renderer::new(false);
+        assert!(sharp(&r.render(&Project { tracks: p.tracks[..ti].to_vec(), ..p.clone() }, 1.0, 320)) > 200);
+        let plain = sharp(&r.render(&p, 1.0, 320));
+        type Change = Box<dyn Fn(&mut Clip)>;
+        let mut effects: Vec<(String, Change)> = vec![];
+        for k in [crate::model::TransitionKind::WipeRight, crate::model::TransitionKind::Fade, crate::model::TransitionKind::Dissolve] {
+            effects.push((format!("{k:?}"), Box::new(move |c| (c.trans_in, c.trans_out) = (Some(Transition { kind: k, duration: 1.0 }), Some(Transition { kind: k, duration: 1.0 })))));
+        }
+        for b in crate::motion::BehaviorPreset::ALL {
+            effects.push((format!("{b:?}"), Box::new(move |c| c.behavior = Some(b.behavior()))));
+        }
+        for (name, f) in effects {
+            let mut q = p.clone();
+            f(q.clip_mut(bid).unwrap());
+            for i in 0..40 {
+                let t = i as f64 / 10.0 + 0.01;
+                let s = sharp(&r.render(&q, t, 320));
+                assert!(s <= plain + 6, "{name} at {t}: the secret can be read ({s}, normally {plain})");
+            }
+        }
+    }
+
+    /// Two clips that touch: the second comes in over the first, not over
+    /// the background.
+    #[test]
+    fn transitions_run_from_one_clip_to_the_next() {
+        let d = dir("trans");
+        let (a, b) = (d.join("a.mp4"), d.join("b.mp4"));
+        make(&["-f", "lavfi", "-i", "color=red:s=320x180:d=3", "-pix_fmt", "yuv420p"], &a);
+        make(&["-f", "lavfi", "-i", "color=blue:s=320x180:d=3", "-pix_fmt", "yuv420p"], &b);
+        let mut p = project(&[&a, &b], 320, 180);
+        put(&mut p, 0, 0, 0.0, 0.0, 2.0);
+        let c = put(&mut p, 1, 0, 2.0, 0.0, 2.0);
+        p.clip_mut(c).unwrap().trans_in = Some(Transition { kind: crate::model::TransitionKind::Fade, duration: 1.0 });
+        for mut r in [Renderer::new(false), Renderer::for_preview(false)] {
+            let m = px(&r.render(&p, 2.5, 320), 0.5, 0.5);
+            assert!(m[0] > 80 && m[2] > 80 && m[0] as u32 + m[2] as u32 > 220, "halfway: {m:?}");
+            let e = px(&r.render(&p, 2.02, 320), 0.5, 0.5);
+            assert!(e[0] > 200, "just begun: {e:?}");
+            let l = px(&r.render(&p, 3.1, 320), 0.5, 0.5);
+            assert!(l[0] < 30 && l[2] > 200, "over: {l:?}");
+        }
+        // a gap between them: over the background, as before
+        p.clip_mut(c).unwrap().start = 2.3;
+        let m = px(&Renderer::new(false).render(&p, 2.8, 320), 0.5, 0.5);
+        assert!(m[0] < 30, "{m:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Zooming in on the picture leaves captions and pinned clips alone.
+    #[test]
+    fn captions_stay_put_in_a_zoom() {
+        let mut p = Project { width: 640, height: 360, fps: 30, background: [0, 0, 0, 255], ..Default::default() };
+        let t = TextAnn { text: "CAPTION".into(), size: 30.0, background: [255, 255, 255, 255], color: [255, 255, 255, 255], caption: true, ..Default::default() };
+        let mut c = p.make_clip(ClipContent::Text(t), 0.0, 5.0);
+        c.xform.cy = 320.0;
+        let id = c.id;
+        p.tracks[0].clips.push(c);
+        let zid = p.new_id();
+        let mut r = Renderer::new(false);
+        let before = r.render(&p, 3.0, 640);
+        p.zooms.push(ZoomKey { id: zid, time: 0.0, ramp: 0.5, scale: 3.0, cx: 200.0, cy: 100.0, auto: false });
+        assert!(r.render(&p, 3.0, 640).data() == before.data(), "the caption moved");
+        if let ClipContent::Text(t) = &mut p.clip_mut(id).unwrap().content {
+            t.caption = false;
+        }
+        assert!(r.render(&p, 3.0, 640).data() != before.data(), "an ordinary title zooms");
+        p.clip_mut(id).unwrap().pinned = true;
+        assert!(r.render(&p, 3.0, 640).data() == before.data(), "the pinned title moved");
+    }
+
+    /// See-through video (a sticker) shows what is under it.
+    #[test]
+    fn transparent_videos_are_transparent() {
+        let d = dir("alpha");
+        let v = d.join("v.mov");
+        make(&["-f", "lavfi", "-i", "color=white@0.0:s=320x180:d=1,format=rgba,drawbox=x=100:y=50:w=120:h=80:color=red@1.0:t=fill:replace=1", "-c:v", "qtrle", "-pix_fmt", "argb"], &v);
+        let mut p = project(&[&v], 320, 180);
+        p.background = [0, 90, 0, 255];
+        put(&mut p, 0, 0, 0.0, 0.0, 1.0);
+        for mut r in [Renderer::new(false), Renderer::for_preview(false)] {
+            let pm = r.render(&p, 0.5, 320);
+            let (o, i) = (px(&pm, 0.05, 0.1), px(&pm, 0.5, 0.5));
+            assert!(o[0] < 20 && o[1] > 70 && o[1] < 110, "outside: {o:?}");
+            assert!(i[0] > 200 && i[1] < 60, "inside: {i:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Clicks are marked where they were made, and nothing is drawn beside a
+    /// cropped picture.
+    #[test]
+    fn click_marks_stay_and_crops_are_kept() {
+        let d = dir("click");
+        let v = d.join("screen.mp4");
+        make(&["-f", "lavfi", "-i", "color=gray:s=320x180:d=2", "-pix_fmt", "yuv420p"], &v);
+        let s = |t: f32, x: f32, b: u8| crate::media::CursorSample(t, x, 90.0, b, 7);
+        let log = crate::media::CursorLog { layer: true, samples: vec![s(0.0, 60.0, 0), s(0.5, 60.0, 1), s(0.55, 60.0, 0), s(0.7, 260.0, 0), s(1.9, 260.0, 0)], images: vec![] };
+        std::fs::write(d.join("cursor.json"), serde_json::to_string(&log).unwrap()).unwrap();
+        let mut p = project(&[&v], 320, 180);
+        assert!(p.media[0].cursor_log.is_some());
+        let id = put(&mut p, 0, 0, 0.0, 0.0, 2.0);
+        let mut r = Renderer::new(false);
+        let plain = r.render(&p, 0.8, 320);
+        p.clip_mut(id).unwrap().cursor.left_click = crate::model::ClickFx::Ripple;
+        let pm = r.render(&p, 0.8, 320);
+        let changed = |a: &Pixmap, b: &Pixmap, x0: u32, x1: u32| (x0..x1).filter(|x| (0..180).any(|y| a.pixel(*x, y) != b.pixel(*x, y))).count();
+        assert!(changed(&plain, &pm, 20, 110) > 10, "no mark where it was clicked");
+        assert_eq!(changed(&plain, &pm, 200, 320), 0, "the mark followed the pointer");
+        // the spotlight stops at the edge of a cropped picture
+        let c = p.clip_mut(id).unwrap();
+        c.look.crop = [0.0, 0.0, 160.0, 0.0];
+        c.cursor.left_click = crate::model::ClickFx::None;
+        p.background = [200, 200, 200, 255];
+        let before = r.render(&p, 0.3, 320);
+        p.clip_mut(id).unwrap().cursor.spotlight = true;
+        p.clip_mut(id).unwrap().cursor.spot_radius = 40.0;
+        let after = r.render(&p, 0.3, 320);
+        assert!(changed(&before, &after, 0, 158) > 20);
+        assert_eq!(changed(&before, &after, 165, 320), 0, "drawn beside the picture");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A phone's HDR video looks like it did on the phone, not grey.
+    #[test]
+    fn hdr_videos_have_their_colours() {
+        let d = dir("hdr");
+        let v = d.join("phone.mp4");
+        make(
+            &[
+                "-f", "lavfi", "-i", "color=c=0xC83C28:s=320x180:r=10:d=1,format=gbrp", "-vf",
+                "setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=203,format=yuv420p10le",
+                "-c:v", "libx264", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+            ],
+            &v,
+        );
+        let mut p = project(&[&v], 320, 180);
+        put(&mut p, 0, 0, 0.0, 0.0, 1.0);
+        for mut r in [Renderer::new(false), Renderer::for_preview(false)] {
+            let c = px(&r.render(&p, 0.5, 320), 0.5, 0.5).map(i32::from);
+            assert!((c[0] - 200).abs() < 25 && (c[1] - 60).abs() < 20 && (c[2] - 40).abs() < 20, "{c:?}");
+        }
+        let (_, _, thumb) = media::grab_frame(&v, 0.3, 64, 64).unwrap();
+        assert!((thumb[0] as i32 - 200).abs() < 25 && (thumb[1] as i32 - 60).abs() < 20, "{:?}", &thumb[..4]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

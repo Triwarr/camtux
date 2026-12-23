@@ -202,6 +202,15 @@ pub struct Behavior {
     pub stagger: f32,
 }
 
+impl Behavior {
+    /// Moves letter by letter. (A wipe or blur is one movement of the whole
+    /// text.)
+    pub fn by_letter(&self) -> bool {
+        let whole = |s: Stage| matches!(s, Stage::Wipe | Stage::Blur | Stage::Explode);
+        self.letters && !whole(self.in_style) && !whole(self.out_style)
+    }
+}
+
 fn d_stagger() -> f32 {
     0.05
 }
@@ -428,7 +437,9 @@ pub fn apply_behavior(fx: &mut Fx, b: &Behavior, lt: f32, clip_dur: f32, canvas:
         during(&mut d, b.during, since / b.loop_secs.max(0.1), amt, seed);
         fx.dx += d.dx * ramp;
         fx.dy += d.dy * ramp;
-        fx.rot += d.rot * ramp;
+        // (a spin begins upright by itself, and easing it out would turn it
+        // back)
+        fx.rot += if b.during == During::Spin { d.rot } else { d.rot * ramp };
         fx.scale *= 1.0 + (d.scale - 1.0) * ramp;
         fx.opacity *= 1.0 + (d.opacity - 1.0) * ramp;
     }
@@ -599,19 +610,18 @@ pub fn anim_state(anims: &[Anim], lt: f64) -> AnimState {
     let mut cur = AnimState::default();
     let mut sorted: Vec<&Anim> = anims.iter().collect();
     sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut running = false;
     for a in sorted {
         if lt < a.start {
             break;
         }
         let u = if a.duration <= 0.0 { 1.0 } else { ((lt - a.start) / a.duration).clamp(0.0, 1.0) as f32 };
-        let done = u >= 1.0;
         cur = match a.from {
-            Some(from) => AnimState::lerp(from, a.to, a.ease.apply(a.overall(u))),
-            None => AnimState::lerp(cur, a.to, a.progress(u)),
+            // (one that begins while another still runs goes on from there)
+            Some(from) if !running => AnimState::lerp(from, a.to, a.ease.apply(a.overall(u))),
+            _ => AnimState::lerp(cur, a.to, a.progress(u)),
         };
-        if !done {
-            break;
-        }
+        running |= u < 1.0;
     }
     cur
 }

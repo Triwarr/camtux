@@ -3,11 +3,11 @@ Type=Application
 Name=CamTux
 GenericName=Screen Recorder and Video Editor
 Comment=Record your screen and edit videos and audio
-Exec=camtux %f
+Exec=camtux %F
 Icon=camtux
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;Recorder;
-MimeType=video/mp4;video/x-matroska;video/webm;audio/mpeg;audio/x-wav;audio/flac;
+MimeType=application/x-camtux;video/mp4;video/x-matroska;video/webm;audio/mpeg;audio/x-wav;audio/flac;
 StartupWMClass=camtux
 Actions=ToggleRecord;
 

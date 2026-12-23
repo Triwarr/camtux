@@ -25,6 +25,11 @@ pub fn pack_dir() -> PathBuf {
 }
 
 pub fn installed() -> bool {
+    static C: crate::extras::Cached<bool> = crate::extras::Cached::new(look_installed);
+    C.get()
+}
+
+fn look_installed() -> bool {
     std::fs::read_dir(pack_dir()).map(|d| d.flatten().take(200).count() >= 200).unwrap_or(false)
 }
 
@@ -161,6 +166,35 @@ fn slugify(name: &str) -> String {
         }
     }
     s.trim_end_matches('-').to_string()
+}
+
+/// The pack's picture for an emoji as typed ("👍🏽"), if it has one.
+pub fn slug_of(s: &str) -> Option<String> {
+    use emojis::SkinTone as T;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let mut known = KNOWN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = known.get(s) {
+        return k.clone();
+    }
+    let slug = emojis::get(s).and_then(|e| {
+        let tone = match e.skin_tone() {
+            Some(T::Light) => 1,
+            Some(T::MediumLight) => 2,
+            Some(T::Medium) => 3,
+            Some(T::MediumDark) => 4,
+            Some(T::Dark) => 5,
+            _ => 0,
+        };
+        let plain = if tone > 0 { e.with_skin_tone(T::Default).unwrap_or(e) } else { e };
+        let base = slugify(plain.name());
+        [format!("{base}-{}", TONES[tone].0), base].into_iter().find(|f| svg_path(f).is_some_and(|p| p.is_file()))
+    });
+    if known.len() > 5000 {
+        known.clear();
+    }
+    known.insert(s.to_string(), slug.clone());
+    slug
 }
 
 /// Every emoji the installed pack has, in Unicode order, with names and

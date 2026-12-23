@@ -36,8 +36,17 @@ impl PendingClick {
     }
 }
 
+/// The mixer hands out blocks whose times can run backwards when a slowed-down
+/// clip starts a few milliseconds after another one; encoders then give up,
+/// and the video has no sound. What it hands out is complete and in order: so
+/// time is simply counted.
+const IN_ORDER: &str = "asetpts=N/SR/TB";
+
 /// Build ffmpeg inputs + filter_complex that mix every audible clip in
 /// [from, to) into `[aout]` (48 kHz stereo). Input indices start at `first`.
+/// Sound that starts late in its file, or has holes, keeps its timing.
+const FROM_ZERO: &str = "aresample=48000:async=1:first_pts=0";
+
 pub fn audio_graph(p: &Project, from: f64, to: f64, first: usize) -> AudioGraph {
     audio_graph_with(p, from, to, first, true)
 }
@@ -59,21 +68,20 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
     let mut chains: Vec<String> = vec![];
     let mut labels: Vec<String> = vec![];
     let mut pending_clicks = vec![];
+    let mut there: std::collections::HashMap<Id, bool> = Default::default();
     for track in &p.tracks {
         if track.muted {
             continue;
         }
         for c in &track.clips {
             let Some(m) = c.media_id().and_then(|id| p.media(id)) else { continue };
-            if !media::is_safe_media_path(&m.path) {
-                continue;
-            }
             if !m.has_audio || c.volume <= 0.0 || c.mute_audio {
                 continue;
             }
             let vs = c.start.max(from);
             let ve = c.end().min(to);
-            if ve - vs < 0.005 {
+            // (cheap questions first: the last one goes to the disk)
+            if ve - vs < 0.005 || !*there.entry(m.id).or_insert_with(|| media::is_safe_media_path(&m.path)) {
                 continue;
             }
             let off = c.src_at(vs);
@@ -83,9 +91,9 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
             let idx = first + labels.len();
             inputs.extend([
                 "-ss".into(),
-                format!("{off:.4}").into(),
+                format!("{off:.6}").into(),
                 "-t".into(),
-                format!("{src_dur:.4}").into(),
+                format!("{src_dur:.6}").into(),
                 "-protocol_whitelist".into(),
                 media::PROTOCOLS.into(),
                 "-i".into(),
@@ -106,10 +114,7 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
                     c.duration, c.fade_out
                 ));
             }
-            let mut ch = format!(
-                "[{idx}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo{},volume='{vol}':eval=frame",
-                atempo_chain(c.speed)
-            );
+            let mut ch = format!("[{idx}:a]{FROM_ZERO},aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000{}", atempo_chain(c.speed));
             let fx = &c.audio_fx;
             if fx.mono {
                 ch.push_str(",pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1");
@@ -120,18 +125,22 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
             if fx.treble.abs() > 0.05 {
                 ch.push_str(&format!(",treble=g={:.1}", fx.treble));
             }
+            if fx.noise_reduction {
+                // (this filter hands everything on 25 ms late)
+                ch.push_str(",apad=pad_len=1200,afftdn=nf=-25,atrim=start_sample=1200,asetpts=N/SR/TB");
+            }
+            if fx.leveling {
+                ch.push_str(",dynaudnorm=f=150:g=15");
+            }
             if fx.compressor {
                 ch.push_str(",acompressor=threshold=0.089:ratio=4:attack=5:release=120:makeup=2");
             }
-            if c.audio_fx.noise_reduction {
-                ch.push_str(",afftdn=nf=-25");
-            }
-            if c.audio_fx.leveling {
-                ch.push_str(",dynaudnorm=f=150:g=15");
-            }
-            let delay = ((vs - from) * 1000.0).round() as i64;
+            // the volume, its points and the fades come last: levelling before
+            // them would undo them, not the other way round
+            ch.push_str(&format!(",volume='{vol}':eval=frame"));
+            let delay = ((vs - from) * 48000.0).round() as i64;
             let label = format!("a{}", labels.len());
-            ch.push_str(&format!(",adelay={delay}:all=1,apad=whole_dur={total:.4}[{label}]"));
+            ch.push_str(&format!(",adelay={delay}S:all=1,apad=whole_dur={total:.4}[{label}]"));
             chains.push(ch);
             labels.push(label);
         }
@@ -191,18 +200,18 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
                 let idx = first + labels.len();
                 inputs.extend([
                     "-ss".into(),
-                    format!("{:.4}", sa - cs).into(),
+                    format!("{:.6}", sa - cs).into(),
                     "-t".into(),
-                    format!("{:.4}", sb - sa).into(),
+                    format!("{:.6}", sb - sa).into(),
                     "-protocol_whitelist".into(),
                     media::PROTOCOLS.into(),
                     "-i".into(),
                     file.into_os_string(),
                 ]);
-                let delay = ((at - from) * 1000.0).round().max(0.0) as i64;
+                let delay = ((at - from) * 48000.0).round().max(0.0) as i64;
                 let label = format!("a{}", labels.len());
                 chains.push(format!(
-                    "[{idx}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo{},adelay={delay}:all=1,apad=whole_dur={total:.4}[{label}]",
+                    "[{idx}:a]{FROM_ZERO},aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000{},adelay={delay}S:all=1,apad=whole_dur={total:.4}[{label}]",
                     atempo_chain(c.speed)
                 ));
                 labels.push(label);
@@ -222,7 +231,7 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
         format!("[{}]apad,atrim=end_sample={end}[aout]", labels[0])
     } else {
         let ins: String = labels.iter().map(|l| format!("[{l}]")).collect();
-        format!("{ins}amix=inputs={n}:normalize=0:dropout_transition=0,apad,atrim=end_sample={end}[aout]")
+        format!("{ins}amix=inputs={n}:normalize=0:dropout_transition=0,{IN_ORDER},apad,atrim=end_sample={end}[aout]")
     };
     chains.push(mix);
     AudioGraph { inputs, filter: chains.join(";"), audible_clips: n, pending_clicks }
@@ -803,7 +812,7 @@ fn build_click_chunk_niced(presses: &[f64], volume: f32, cs: f64, out: &std::pat
         let _ = std::fs::remove_file(&tmp);
         return Err("ffmpeg could not write the click track (disk full?)".into());
     }
-    std::fs::rename(&tmp, out).map_err(|e| format!("cache folder: {e}"))
+    crate::proc::rename(&tmp, out).map_err(|e| format!("cache folder: {e}"))
 }
 
 /// ffmpeg atempo filters for a speed factor (each stage limited to 0.5..2).
@@ -992,6 +1001,8 @@ pub struct ExportJob {
     pub progress: Arc<AtomicU32>, // 0..=1000
     pub cancel: Arc<AtomicBool>,
     pub result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    /// What it is doing now, in a few words.
+    pub stage: Arc<Mutex<&'static str>>,
     pub out: PathBuf,
 }
 
@@ -1001,8 +1012,20 @@ impl ExportJob {
             progress: Arc::new(AtomicU32::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
             result: Arc::new(Mutex::new(None)),
+            stage: Default::default(),
             out,
         }
+    }
+    fn say(&self, what: &'static str) {
+        if let Ok(mut s) = self.stage.lock() {
+            *s = what;
+        }
+    }
+    fn at(&self, share: f64) {
+        self.progress.store((share.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
     pub fn fraction(&self) -> f32 {
         self.progress.load(Ordering::Relaxed) as f32 / 1000.0
@@ -1015,7 +1038,8 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
     let j = job.clone();
     std::thread::spawn(move || {
         let r = export_to(&p, &out, kind, range, scale, loudness, &j);
-        let r = if j.cancel.load(Ordering::Relaxed) { Err("Export cancelled".into()) } else { r };
+        // (cancelled when it was just finished: it is finished)
+        let r = if r.is_err() && j.cancelled() { Err("Export cancelled".into()) } else { r };
         if let Ok(mut g) = j.result.lock() {
             *g = Some(r);
         }
@@ -1040,12 +1064,21 @@ pub fn export_to(
         && p.media.iter().any(|m| canon(&m.path).as_ref() == Some(&o)) {
             return Err("That file is used in this project. Choose a different name so the original isn't overwritten.".into());
         }
+    // find out now, not after an hour of work, that it can't be written there
+    if out.exists()
+        && let Err(e) = std::fs::OpenOptions::new().write(true).open(out)
+    {
+        return Err(format!("{} can't be replaced: {e}.\n\nIf it is open in another program (a video player, for example), close it there, or choose another name.", out.display()));
+    }
     let name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "export".into());
     let ext = out.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| kind.ext().into());
     let tmp = out.with_file_name(format!(".{name}.camtux-part.{ext}"));
+    if let Err(e) = std::fs::File::create(&tmp) {
+        return Err(format!("CamTux can't write in {}: {e}", out.parent().unwrap_or(out).display()));
+    }
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_export(p, &tmp, kind, range, scale, loudness, job)));
     let r = match r {
-        Ok(Ok(())) if !job.cancel.load(Ordering::Relaxed) => std::fs::rename(&tmp, out).map(|_| out.to_path_buf()).map_err(|e| format!("could not move the export into place: {e}")),
+        Ok(Ok(())) if !job.cancelled() => put_in_place(&tmp, out),
         Ok(Ok(())) => Err("Export cancelled".into()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("internal error while exporting (please report it)".into()),
@@ -1055,6 +1088,178 @@ pub fn export_to(
     }
     r
 }
+
+/// Give a finished export its name. If the old file of that name can't be
+/// replaced (on Windows: because a player has it open), the work isn't thrown
+/// away: it gets the next free name.
+fn put_in_place(tmp: &std::path::Path, out: &std::path::Path) -> Result<PathBuf, String> {
+    let mut last = None;
+    for _ in 0..10 {
+        match crate::proc::rename(tmp, out) {
+            Ok(()) => return Ok(out.to_path_buf()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = out.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    for n in 2..100 {
+        let other = out.with_file_name(format!("{stem} ({n}).{ext}"));
+        if !other.exists() && crate::proc::rename(tmp, &other).is_ok() {
+            return Ok(other);
+        }
+    }
+    Err(format!("could not move the export into place: {}", last.map(|e| e.to_string()).unwrap_or_default()))
+}
+
+/// Most files one ffmpeg opens for the sound. (With hundreds of cuts the
+/// command would be longer than Windows allows, and slow everywhere.)
+const MOST_INPUTS: usize = 24;
+
+/// A file that goes when this does.
+pub struct TempFile(pub PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn temp_name(ext: &str) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    media::cache_dir().join(format!("work-{}-{}.{ext}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// The timeline's sound from `from` to `to`, ready to be put into another
+/// ffmpeg command: a graph as it is, or, with many clips, one file mixed
+/// beforehand (a few clips at a time, each one whole, so effects have no
+/// seams).
+fn sound(p: &Project, from: f64, to: f64, first: usize, clicks: bool, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(f64)) -> anyhow::Result<(AudioGraph, Option<TempFile>)> {
+    let graph = audio_graph_with(p, from, to, first, clicks);
+    if graph.audible_clips <= MOST_INPUTS {
+        return Ok((graph, None));
+    }
+    // the clips that sound, by when they start
+    let mut ids: Vec<(f64, f64, Id)> = p.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips).filter(|c| c.end() > from && c.start < to && c.media_id().is_some()).map(|c| (c.start.max(from), c.end().min(to), c.id)).collect();
+    ids.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mix = TempFile(temp_name("f32"));
+    let rate = 48000.0;
+    let total = ((to - from) * rate).round() as u64;
+    let mut f = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&mix.0)?;
+    f.set_len(total * 8)?;
+    let groups: Vec<_> = ids.chunks(MOST_INPUTS / 2).collect();
+    for (n, g) in groups.iter().enumerate() {
+        let mine: std::collections::HashSet<Id> = g.iter().map(|x| x.2).collect();
+        let mut q = p.clone();
+        for t in &mut q.tracks {
+            t.clips.retain(|c| mine.contains(&c.id));
+        }
+        // (whole samples from the start)
+        let a = from + ((g[0].0 - from) * rate).floor() / rate;
+        let b = g.iter().map(|x| x.1).fold(a, f64::max);
+        let part = audio_graph_with(&q, a, b, 0, clicks);
+        if part.audible_clips == 0 {
+            continue;
+        }
+        let (gargs, gfile) = graph_args(&part.filter);
+        let _gfile = gfile.map(TempFile);
+        let mut child = media::ffmpeg().args(&part.inputs).args(&gargs).args(["-map", "[aout]", "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let err = collect_stderr(&mut child);
+        let mut out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
+        let mut at = ((a - from) * rate).round() as u64 * 8;
+        let mut new = vec![0u8; 1 << 18];
+        let mut old = vec![0u8; 1 << 18];
+        loop {
+            if cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("cancelled");
+            }
+            let mut have = 0;
+            while have < new.len() {
+                match out.read(&mut new[have..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => have += n,
+                }
+            }
+            let have = (have / 8 * 8).min((total * 8).saturating_sub(at) as usize);
+            if have == 0 {
+                break;
+            }
+            use std::io::{Seek, SeekFrom};
+            f.seek(SeekFrom::Start(at))?;
+            f.read_exact(&mut old[..have])?;
+            for (o, n) in old[..have].as_chunks_mut::<4>().0.iter_mut().zip(new[..have].as_chunks::<4>().0) {
+                *o = (f32::from_le_bytes(*o) + f32::from_le_bytes(*n)).to_le_bytes();
+            }
+            f.seek(SeekFrom::Start(at))?;
+            f.write_all(&old[..have])?;
+            at += have as u64;
+        }
+        drop(out);
+        let st = child.wait()?;
+        if !st.success() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            anyhow::bail!("could not mix the sound: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default());
+        }
+        progress((n + 1) as f64 / groups.len() as f64);
+    }
+    drop(f);
+    let inputs: Vec<OsString> = ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"].iter().map(OsString::from).chain([mix.0.clone().into_os_string()]).collect();
+    let filter = format!("[{first}:a]aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000,atrim=end_sample={total}[aout]");
+    Ok((AudioGraph { inputs, filter, audible_clips: graph.audible_clips, pending_clicks: graph.pending_clicks }, Some(mix)))
+}
+
+/// Mix the timeline's speech into a 16 kHz mono file (no click sounds).
+pub fn speech_wav(p: &Project, from: f64, to: f64, wav: &std::path::Path) -> anyhow::Result<()> {
+    let (g, _mix) = sound(p, from, to, 0, false, &|| false, &|_| {})?;
+    if g.audible_clips == 0 {
+        anyhow::bail!("There is no sound to transcribe");
+    }
+    let (gargs, gfile) = graph_args(&g.filter);
+    let _gfile = gfile.map(TempFile);
+    let st = media::ffmpeg().arg("-y").args(&g.inputs).args(&gargs).args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]).arg(wav).status()?;
+    anyhow::ensure!(st.success(), "could not mix the audio");
+    Ok(())
+}
+
+/// Wait for ffmpeg to finish, or stop it when the export is cancelled.
+/// False: cancelled.
+fn finish_up(child: &mut Child, job: &ExportJob) -> anyhow::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(Some(st));
+        }
+        if job.cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A last look at what was made: a video whose sound is missing must never be
+/// called finished.
+fn check_sound(out: &std::path::Path, total: f64) -> anyhow::Result<()> {
+    let mut c = media::ffprobe();
+    c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(out);
+    let secs = c.output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').parse::<f64>().ok());
+    match secs {
+        Some(s) if s < total * 0.9 - 0.5 => anyhow::bail!("The video was made, but its sound stops after {s:.1} of {total:.1} seconds. Please report this at https://github.com/Triwarr/camtux/issues, with your project if you can."),
+        _ => Ok(()),
+    }
+}
+
+/// Colours of a video file: what every player assumes, and says so.
+/// (Without it, players guess by the picture's size, and greens and reds come
+/// out differently.)
+pub const HD_COLOURS: [&str; 8] = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+/// The filter that goes with [`HD_COLOURS`].
+pub const TO_HD: &str = "out_color_matrix=bt709:out_range=tv";
+/// Filter that says so on every picture (ffmpeg 8 goes by the pictures, not
+/// by the options).
+pub const SAY_HD: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
 fn collect_stderr(child: &mut Child) -> Arc<Mutex<String>> {
     let buf = Arc::new(Mutex::new(String::new()));
@@ -1080,46 +1285,58 @@ pub fn run_export(
 ) -> anyhow::Result<()> {
     // export threads may build click tracks right away
     MAY_BLOCK.with(|b| b.set(true));
-    // optional loudness normalisation of the final mix (EBU R128 / LUFS)
-    let finish = |g: &AudioGraph| -> (String, &'static str) {
-        match loudness {
-            Some(i) => (format!("{};[aout]loudnorm=I={i}:TP=-1.5:LRA=11,aresample=48000[afin]", g.filter), "[afin]"),
-            None => (g.filter.clone(), "[aout]"),
-        }
-    };
     let (from, to) = range.unwrap_or((0.0, p.duration()));
     if to - from < 0.05 {
         anyhow::bail!("Nothing to export: the timeline is empty");
     }
     let total = to - from;
+    // optional loudness normalisation of the final mix (EBU R128 / LUFS)
+    let finish = |g: &AudioGraph| -> (String, &'static str) {
+        match loudness {
+            // (it swallows the last tenth of a second: give it some more; and
+            // it works at 192 kHz, which must not reach back into the mix,
+            // where times are counted in samples; its own times skip, and
+            // `-t` believes them)
+            Some(i) => (format!("{};[aout]aformat=sample_rates=48000,apad=pad_dur=1,aresample=192000,loudnorm=I={i}:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB,atrim=end_sample={}[afin]", g.filter, (total * 48000.0).round() as u64), "[afin]"),
+            None => (g.filter.clone(), "[aout]"),
+        }
+    };
     if kind.is_video() {
         let out_w = ((p.width as f32 * scale.clamp(0.1, 1.0)).round() as u32).max(16);
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
-        let even = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-        let mut graph_file: Option<PathBuf> = None;
+        let even = format!("scale=trunc(iw/2)*2:trunc(ih/2)*2:{TO_HD},format=yuv420p,{SAY_HD}");
+        let mut temps: Vec<TempFile> = vec![];
         let mut cmd = crate::proc::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{out_w}x{out_h}")])
             .args(["-r", &p.fps.to_string(), "-i", "-"]);
+        // a GIF needs to know all its colours before the first picture is
+        // written: the pictures wait in a file, not in memory
+        let mut gif: Option<(PathBuf, PathBuf)> = None;
+        let mut has_sound = false;
         match kind {
             ExportKind::Gif { fps } => {
-                cmd.args([
-                    "-filter_complex",
-                    &format!("[0:v]fps={fps},split[a][b];[a]palettegen=stats_mode=diff[pal];[b][pal]paletteuse=dither=bayer:bayer_scale=4[v]"),
-                    "-map",
-                    "[v]",
-                    "-loop",
-                    "0",
-                ]);
+                let (pics, colours) = (temp_name("mkv"), temp_name("png"));
+                temps.extend([TempFile(pics.clone()), TempFile(colours.clone())]);
+                cmd.args(["-filter_complex", &format!("[0:v]fps={fps},split[a][b];[a]palettegen=stats_mode=full[pal]")])
+                    .args(["-map", "[b]", "-c:v", "ffv1", "-pix_fmt", "bgr0", "-t", &format!("{total:.3}")])
+                    .arg(&pics)
+                    .args(["-map", "[pal]", "-frames:v", "1", "-update", "1"])
+                    .arg(&colours);
+                gif = Some((pics, colours));
             }
             _ => {
-                let graph = audio_graph(p, from, to, 1);
+                job.say("Mixing the sound…");
+                let (graph, mix) = sound(p, from, to, 1, true, &|| job.cancelled(), &|s| job.at(s * 0.1))?;
+                temps.extend(mix);
+                has_sound = graph.audible_clips > 0;
                 let (af, alabel) = finish(&graph);
                 let (gargs, gfile) = graph_args(&format!("[0:v]{even}[v];{af}"));
-                graph_file = gfile;
+                temps.extend(gfile.map(TempFile));
                 cmd.args(&graph.inputs)
                     .args(&gargs)
-                    .args(["-map", "[v]", "-map", alabel]);
+                    .args(["-map", "[v]", "-map", alabel])
+                    .args(HD_COLOURS);
                 if let ExportKind::WebM { crf } = kind {
                     cmd.args(["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", &crf.to_string(), "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"])
                         .args(["-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "128k"]);
@@ -1127,18 +1344,25 @@ pub fn run_export(
                     cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string(), "-pix_fmt", "yuv420p"])
                         .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]);
                 }
+                // backstop: never longer than the export range, whatever an
+                // input does
+                cmd.args(["-t", &format!("{total:.3}")]).arg(out);
             }
         }
-        // backstop: never longer than the export range, whatever an input does
-        cmd.args(["-t", &format!("{total:.3}")]);
-        cmd.arg(out).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        job.say("");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
         let err = collect_stderr(&mut child);
+        let failed = |err: &Arc<Mutex<String>>| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            anyhow::anyhow!("ffmpeg failed: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default())
+        };
         let mut stdin = child.stdin.take().unwrap();
         let mut renderer = Renderer::new(false);
         let n = (total * p.fps as f64).ceil() as u64;
+        let share = if gif.is_some() { 0.8 } else { 1.0 };
         for i in 0..n {
-            if job.cancel.load(Ordering::Relaxed) {
+            if job.cancelled() {
                 break;
             }
             let t = from + i as f64 / p.fps as f64;
@@ -1146,32 +1370,57 @@ pub fn run_export(
             if stdin.write_all(frame.data()).is_err() {
                 break;
             }
-            job.progress.store(((i + 1) * 1000 / n.max(1)) as u32, Ordering::Relaxed);
+            job.at((i + 1) as f64 / n.max(1) as f64 * share);
         }
         drop(stdin);
         drop(renderer);
-        if job.cancel.load(Ordering::Relaxed) {
+        if job.cancelled() {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(());
         }
-        let st = child.wait()?;
-        if let Some(f) = graph_file {
-            let _ = std::fs::remove_file(f);
+        job.say("Finishing the file…");
+        match finish_up(&mut child, job)? {
+            None => return Ok(()),
+            Some(st) if !st.success() => return Err(failed(&err)),
+            _ => {}
         }
-        if !st.success() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            anyhow::bail!("ffmpeg failed: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default());
+        if let Some((pics, colours)) = gif {
+            job.say("Making the GIF…");
+            let mut child = media::ffmpeg()
+                .args(["-y", "-i"])
+                .arg(&pics)
+                .arg("-i")
+                .arg(&colours)
+                .args(["-lavfi", "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4", "-loop", "0", "-t", &format!("{total:.3}")])
+                .arg(out)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let err = collect_stderr(&mut child);
+            match finish_up(&mut child, job)? {
+                None => return Ok(()),
+                Some(st) if !st.success() => return Err(failed(&err)),
+                _ => {}
+            }
         }
+        if matches!(kind, ExportKind::Mp4 { .. }) && has_sound {
+            check_sound(out, total)?;
+        }
+        job.at(1.0);
         return Ok(());
     }
 
-    let graph = audio_graph(p, from, to, 0);
+    job.say("Mixing the sound…");
+    let (graph, _mix) = sound(p, from, to, 0, true, &|| job.cancelled(), &|s| job.at(s * 0.7))?;
+    let before = if _mix.is_some() { 0.7 } else { 0.0 };
+    job.say("");
     if graph.audible_clips == 0 {
         anyhow::bail!("There is no audio on the timeline to export");
     }
     let (af, alabel) = finish(&graph);
     let (gargs, graph_file) = graph_args(&af);
+    let _graph_file = graph_file.map(TempFile);
     let mut cmd = crate::proc::command("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1"])
         .stdin(Stdio::null())
@@ -1190,27 +1439,25 @@ pub fn run_export(
     let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
     let err = collect_stderr(&mut child);
     let stdout = child.stdout.take().unwrap();
-    for line in BufReader::new(stdout).lines() {
-        let Ok(line) = line else { break };
-        if job.cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            break;
-        }
-        if let Some(v) = line.strip_prefix("out_time_us=")
-            && let Ok(us) = v.trim().parse::<f64>() {
-                let f = (us / 1e6 / total).clamp(0.0, 1.0);
-                job.progress.store((f * 1000.0) as u32, Ordering::Relaxed);
+    let j2 = job.clone();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Some(v) = line.strip_prefix("out_time_us=")
+                && let Ok(us) = v.trim().parse::<f64>()
+            {
+                j2.at(before + (us / 1e6 / total).clamp(0.0, 1.0) * (1.0 - before));
             }
-    }
-    let st = child.wait()?;
-    if let Some(f) = graph_file {
-        let _ = std::fs::remove_file(f);
-    }
-    if !st.success() && !job.cancel.load(Ordering::Relaxed) {
+        }
+    });
+    let st = finish_up(&mut child, job)?;
+    let _ = reader.join();
+    let Some(st) = st else { return Ok(()) };
+    if !st.success() {
         std::thread::sleep(std::time::Duration::from_millis(100));
         anyhow::bail!("ffmpeg failed: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default());
     }
-    job.progress.store(1000, Ordering::Relaxed);
+    job.at(1.0);
     Ok(())
 }
 
@@ -1227,7 +1474,8 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
         .args(["-ss", &format!("{:.4}", clip.src_in), "-t", &format!("{:.4}", clip.src_len())])
         .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
         .arg(&m.path)
-        .args(["-vn", "-af", &format!("silencedetect=noise={noise_db}dB:d={min_len}"), "-f", "null", "-"])
+        // (as it will sound: a hum that noise removal takes away is silence)
+        .args(["-vn", "-af", &format!("{}silencedetect=noise={noise_db}dB:d={min_len}", if clip.audio_fx.noise_reduction { "aresample=48000,apad=pad_len=1200,afftdn=nf=-25,atrim=start_sample=1200,asetpts=N/SR/TB," } else { "" }), "-f", "null", "-"])
         .output()?;
     let log = String::from_utf8_lossy(&out.stderr);
     let mut res = vec![];
@@ -1256,58 +1504,104 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
         .collect())
 }
 
-/// Starts and stops the preview's sound programs on a thread of its own:
-/// both can take a while (Windows especially), and the window mustn't wait.
-struct AudioThread {
-    tx: std::sync::mpsc::Sender<Option<AudioGraph>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl AudioThread {
-    fn new() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<Option<AudioGraph>>();
-        let thread = std::thread::spawn(move || {
-            let mut sound = Sound::default();
-            while let Ok(mut want) = rx.recv() {
-                // only the newest wish counts (J J J …)
-                while let Ok(w) = rx.try_recv() {
-                    want = w;
-                }
-                sound.stop();
-                if let Some(g) = want {
-                    sound.start(&g);
-                }
-            }
-            sound.stop();
-        });
-        Self { tx, thread: Some(thread) }
-    }
-}
-
-impl Drop for AudioThread {
-    /// CamTux closes: silence first.
-    fn drop(&mut self) {
-        let (dead, _) = std::sync::mpsc::channel();
-        self.tx = dead;
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-/// The programs playing the mix.
-#[derive(Default)]
-struct Sound {
-    procs: Vec<Child>,
-    graph_file: Option<PathBuf>,
-}
-
-/// Plays the timeline mix from a given time through the sound server.
+/// The sound of the editor's playback (see [`crate::player`]).
 #[derive(Default)]
 pub struct AudioPreview {
-    player: Option<AudioThread>,
+    player: Option<crate::player::Player>,
     /// Click windows this playback is waiting for.
     pending_clicks: Vec<PendingClick>,
+    /// The player has something to play (not: the picture plays alone).
+    sounding: bool,
+}
+
+/// The timeline's sound from `from` to `to`, in pieces. Opening every clip
+/// up to the end takes long when there are many, and nothing is heard until
+/// all are open: so only what comes first is opened first.
+pub fn audio_parts(p: &Project, from: f64, to: f64) -> (Vec<crate::player::Part>, Vec<PendingClick>) {
+    const FEW: usize = 8;
+    const FIRST: f64 = 12.0;
+    const NEXT: f64 = 45.0;
+    let sounding = p.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips).filter(|c| c.end() > from && c.start < to && !c.mute_audio && c.media_id().is_some()).count();
+    let mut cuts = vec![from];
+    if sounding > FEW {
+        let mut starts: Vec<f64> = p.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips).filter(|c| !c.mute_audio && c.media_id().is_some()).map(|c| c.start).collect();
+        starts.sort_by(f64::total_cmp);
+        // (many short clips: shorter pieces, or the command gets too long)
+        let reach = |a: f64, most: f64| {
+            let i = starts.partition_point(|s| *s <= a);
+            starts.get(i + MOST_INPUTS).copied().unwrap_or(f64::MAX).clamp(a + 1.0, a + most)
+        };
+        let mut t = reach(from, FIRST);
+        while t < to - 2.0 {
+            cuts.push(t);
+            t = reach(t, NEXT);
+        }
+    }
+    cuts.push(to);
+    let mut pending: Vec<PendingClick> = vec![];
+    // last piece first: click windows asked for last are built first
+    let mut parts: Vec<_> = cuts
+        .windows(2)
+        .rev()
+        .map(|w| {
+            let graph = audio_graph(p, w[0], w[1], 0);
+            for n in &graph.pending_clicks {
+                match pending.iter_mut().find(|q| q.key == n.key) {
+                    Some(q) => (q.from, q.to) = (q.from.min(n.from), q.to.max(n.to)),
+                    None => pending.push(n.clone()),
+                }
+            }
+            crate::player::Part { graph, secs: w[1] - w[0] }
+        })
+        .collect();
+    parts.reverse();
+    pending.sort_by(|a, b| a.from.total_cmp(&b.from));
+    (parts, pending)
+}
+
+/// Do two versions of a project sound the same? (Then an edit needn't
+/// interrupt the sound of a running playback.)
+pub fn sounds_the_same(a: &Project, b: &Project) -> bool {
+    let what = |p: &Project| {
+        // (a clip that is cut without anything else sounds like before)
+        let mut p = p.clone();
+        for t in &mut p.tracks {
+            t.sort();
+            let mut i = 0;
+            while i + 1 < t.clips.len() {
+                let (a, b) = (&t.clips[i], &t.clips[i + 1]);
+                let plain = |c: &Clip| (c.fade_in, c.fade_out) == (0.0, 0.0) && c.audio_fx == Default::default();
+                let seamless = a.media_id().is_some()
+                    && a.media_id() == b.media_id()
+                    && (a.end() - b.start).abs() < 1e-4
+                    && (a.src_in + a.src_len() - b.src_in).abs() < 1e-4
+                    && (a.speed, a.volume, a.mute_audio) == (b.speed, b.volume, b.mute_audio)
+                    && a.envelope == b.envelope
+                    && a.cursor == b.cursor
+                    && plain(a)
+                    && plain(b);
+                if seamless {
+                    let end = b.end();
+                    t.clips.remove(i + 1);
+                    t.clips[i].duration = end - t.clips[i].start;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        let p = &p;
+        let g = audio_graph_without_clicks(p, 0.0, p.duration(), 0);
+        let clicks: Vec<_> = p
+            .tracks
+            .iter()
+            .filter(|t| !t.muted)
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.cursor.click_sound && !c.mute_audio)
+            .map(|c| (c.media_id(), c.start, c.duration, c.src_in, c.speed, c.cursor.click_volume))
+            .collect();
+        (g.inputs, g.filter, clicks)
+    };
+    what(a) == what(b)
 }
 
 impl AudioPreview {
@@ -1322,83 +1616,58 @@ impl AudioPreview {
         self.pending_clicks.clear();
     }
 
-    pub fn start(&mut self, p: &Project, from: f64) {
+    /// The sound card changed: playback has to start again (asked once).
+    pub fn lost(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.lost())
+    }
+
+    /// Get the sound from `from` on ready; it plays from the gate's start.
+    pub fn start(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>) {
         self.stop();
         let to = p.duration();
-        if to - from < 0.05 {
+        let (parts, pending) = if to - from < 0.05 { Default::default() } else { audio_parts(p, from, to) };
+        self.pending_clicks = pending;
+        self.sounding = false;
+        if parts.iter().all(|p| p.graph.audible_clips == 0) {
+            gate.arrive(std::time::Duration::ZERO);
             return;
         }
-        let graph = audio_graph(p, from, to, 0);
-        self.pending_clicks = graph.pending_clicks.clone();
-        if graph.audible_clips == 0 {
-            return;
+        if self.player.as_ref().is_some_and(|p| !p.works()) {
+            self.player = None;
         }
-        let _ = self.player.get_or_insert_with(AudioThread::new).tx.send(Some(graph));
+        self.sounding = true;
+        self.player.get_or_insert_with(crate::player::Player::new).play(parts, gate.clone());
+    }
+
+    /// The project was edited while it plays (from `began` on the timeline,
+    /// `ago` seconds ago): the sound changes over without a gap. False: it
+    /// has to start again for that.
+    pub fn change(&mut self, p: &Project, began: f64, ago: f64) -> bool {
+        let Some(player) = self.player.as_ref().filter(|p| self.sounding && p.works()) else { return false };
+        // (time to get it ready; what plays meanwhile is the old one)
+        let secs = ago + 0.25;
+        let (from, to) = (began + secs, p.duration());
+        let (parts, pending) = if to - from < 0.05 { Default::default() } else { audio_parts(p, from, to) };
+        self.pending_clicks = pending;
+        player.change(parts, secs);
+        true
+    }
+
+    #[cfg(test)]
+    pub fn with_player(player: crate::player::Player) -> Self {
+        Self { player: Some(player), ..Default::default() }
     }
 
     pub fn stop(&mut self) {
+        self.sounding = false;
         // what a stopped playback waited for is nobody's business any more,
         // and windows it queued but nobody started aren't built (a restart
         // asks again for what it needs)
         let keys: Vec<PathBuf> = self.pending_clicks.drain(..).map(|p| p.key).collect();
         cancel_queued_clicks(&keys);
         if let Some(p) = &self.player {
-            let _ = p.tx.send(None);
+            p.stop();
         }
-    }
-}
-
-impl Sound {
-    fn start(&mut self, graph: &AudioGraph) {
-        #[cfg(not(windows))]
-        let players = [
-            ("pacat", vec!["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=60", "--client-name=CamTux"]),
-            ("pw-cat", vec!["--playback", "--format", "s16", "--rate", "48000", "--channels", "2", "-"]),
-            ("aplay", vec!["-q", "-f", "S16_LE", "-r", "48000", "-c", "2"]),
-        ];
-        // Windows: ffplay (shipped next to ffmpeg), without a window
-        #[cfg(windows)]
-        let players = [("ffplay", vec!["-hide_banner", "-loglevel", "quiet", "-nodisp", "-autoexit", "-fflags", "nobuffer", "-f", "s16le", "-ar", "48000", "-ch_layout", "stereo", "-i", "-"])];
-        let player: Option<(&str, Vec<&str>)> = players.into_iter().find(|(bin, _)| which(bin));
-        let Some((bin, args)) = player else { return };
-        let (gargs, gfile) = graph_args(&graph.filter);
-        self.graph_file = gfile;
-        let dec = media::ffmpeg()
-            .args(&graph.inputs)
-            .args(&gargs)
-            .args(["-map", "[aout]"])
-            .args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut dec) = dec else { return };
-        let Some(out) = dec.stdout.take() else { return };
-        let play = crate::proc::command(bin)
-            .args(args)
-            .stdin(Stdio::from(out))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        self.procs.push(dec);
-        if let Ok(pl) = play {
-            self.procs.push(pl);
-        }
-    }
-
-    fn stop(&mut self) {
-        for mut c in self.procs.drain(..) {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-        if let Some(f) = self.graph_file.take() {
-            let _ = std::fs::remove_file(f);
-        }
-    }
-}
-
-impl Drop for Sound {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -2248,5 +2517,307 @@ mod click_tests {
         wait_for(&w0);
         CACHE_OVERRIDE.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod heard_tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("camtux-heard-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn tone(d: &std::path::Path, name: &str, expr: &str, secs: u32) -> PathBuf {
+        let f = d.join(name);
+        assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", &format!("aevalsrc='{expr}':s=48000:d={secs}")]).arg(&f).status().unwrap().success());
+        f
+    }
+    fn project(f: &std::path::Path) -> (Project, Id) {
+        let mut p = Project::default();
+        let id = p.new_id();
+        p.media.push(media::probe(f, id).unwrap());
+        (p, id)
+    }
+    /// The left channel of an export, -1..1.
+    fn wav(p: &Project, d: &std::path::Path) -> Vec<f32> {
+        let out = d.join("out.wav");
+        export_to(p, &out, ExportKind::Wav, None, 1.0, None, &ExportJob::new(out.clone())).unwrap();
+        let o = media::ffmpeg().arg("-i").arg(&out).args(["-f", "f32le", "-ac", "2", "-"]).output().unwrap();
+        o.stdout.as_chunks::<8>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    }
+    fn peak(v: &[f32], a: f64, b: f64) -> f32 {
+        v[(a * 48000.0) as usize..(b * 48000.0) as usize].iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    /// Cutting a clip changes nothing you can hear: no click at the cut.
+    #[test]
+    fn cuts_are_silent() {
+        let d = dir("cuts");
+        let f = tone(&d, "t.wav", "0.5*sin(2*PI*220*t)", 10);
+        let (mut p, id) = project(&f);
+        let c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 10.0);
+        p.tracks[0].clips.push(c);
+        let whole = wav(&p, &d);
+        for t in [1.2345, 3.3333, 4.00071, 6.789, 8.1] {
+            let c = p.tracks[0].clips.iter().find(|c| c.active_at(t)).unwrap().id;
+            p.split_clip(c, t).unwrap();
+        }
+        let cut = wav(&p, &d);
+        assert_eq!(whole.len(), cut.len());
+        // (a tone of 220 Hz at 0.5 changes at most 0.0145 per sample)
+        let jump = cut.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.03, "a click: {jump}");
+        let off = whole.iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 0.03, "{off}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Hundreds of cuts: the same sound as without them, in a video and as
+    /// sound alone, and in playback.
+    #[test]
+    fn hundreds_of_cuts_export() {
+        let d = dir("many");
+        let f = tone(&d, "a file with quite a long name, as recordings have them, to make the command long.wav", "0.4*sin(2*PI*330*t)*(0.6+0.4*sin(2*PI*0.5*t))", 60);
+        let (mut p, id) = project(&f);
+        (p.width, p.height) = (64, 36);
+        let c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 60.0);
+        p.tracks[0].clips.push(c);
+        let whole = wav(&p, &d);
+        for i in 1..400 {
+            let t = i as f64 * 0.15;
+            let c = p.tracks[0].clips.iter().find(|c| c.active_at(t)).unwrap().id;
+            p.split_clip(c, t);
+        }
+        assert!(p.tracks[0].clips.len() > 380);
+        let cut = wav(&p, &d);
+        assert_eq!(whole.len(), cut.len());
+        let off = whole.iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 0.03, "differs by {off}");
+        // a video, with progress and nothing left behind
+        let out = d.join("v.mp4");
+        let job = ExportJob::new(out.clone());
+        export_to(&p, &out, ExportKind::Mp4 { crf: 40 }, Some((0.0, 20.0)), 1.0, None, &job).unwrap();
+        assert!((media::probe(&out, 1).unwrap().duration - 20.0).abs() < 0.1 && job.fraction() == 1.0);
+        // playing it: no command longer than Windows takes
+        let (parts, _) = audio_parts(&p, 0.0, 60.0);
+        for q in &parts {
+            let len: usize = q.graph.inputs.iter().map(|i| i.len() + 3).sum::<usize>() + q.graph.filter.len().min(24_000);
+            assert!(q.graph.audible_clips <= MOST_INPUTS + 2 && len < 30_000, "{} clips, {len} characters", q.graph.audible_clips);
+        }
+        assert!((parts.iter().map(|q| q.secs).sum::<f64>() - 60.0).abs() < 1e-6);
+        let left: Vec<_> = std::fs::read_dir(media::cache_dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(&format!("work-{}-", std::process::id())) && n.ends_with("f32")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A recording (screen sound and voice, a few milliseconds apart) slowed
+    /// down: the whole sound is in the video.
+    #[test]
+    fn slowed_recordings_keep_their_sound() {
+        let d = dir("slow");
+        let a = tone(&d, "a.wav", "0.3*sin(2*PI*330*t)", 6);
+        let b = tone(&d, "b.wav", "0.3*sin(2*PI*440*t)", 6);
+        let (mut p, id) = project(&a);
+        let two = p.new_id();
+        p.media.push(media::probe(&b, two).unwrap());
+        (p.width, p.height) = (64, 36);
+        for speed in [0.5, 0.75, 2.0] {
+            let mut q = p.clone();
+            for (m, at, src) in [(two, 0.024011 / speed, 0.0), (id, 0.0, 0.05604)] {
+                let ti = q.add_track();
+                let mut c = q.make_clip(ClipContent::Media { media_id: m }, at, 4.176 / speed);
+                c.speed = speed;
+                c.src_in = src;
+                q.tracks[ti].clips.push(c);
+            }
+            for (kind, name) in [(ExportKind::Mp4 { crf: 40 }, "v.mp4"), (ExportKind::Mp3 { kbps: 128 }, "v.mp3")] {
+                let out = d.join(name);
+                export_to(&q, &out, kind, None, 1.0, None, &ExportJob::new(out.clone())).unwrap();
+                let w = d.join("back.wav");
+                assert!(media::ffmpeg().args(["-y", "-i"]).arg(&out).args(["-ac", "1", "-ar", "8000"]).arg(&w).status().unwrap().success());
+                let secs = (std::fs::metadata(&w).unwrap().len() as f64 - 44.0) / 16000.0;
+                assert!((secs - q.duration()).abs() < 0.2, "{name} at {speed}: {secs} s of sound in {} s", q.duration());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Noise removal doesn't make the voice late, and a normalised export has
+    /// its last moment too.
+    #[test]
+    fn filters_keep_the_time() {
+        let d = dir("filters");
+        let f = tone(&d, "t.wav", "0.5*sin(2*PI*440*t)*(between(t,1,1.5)+gt(t,3.9))", 4);
+        let (mut p, id) = project(&f);
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 4.0);
+        c.audio_fx.noise_reduction = true;
+        p.tracks[0].clips.push(c);
+        let w = wav(&p, &d);
+        let rate = w.len() as f64 / 4.0;
+        let on = w.iter().position(|v| v.abs() > 0.15).unwrap() as f64 / rate;
+        assert!((on - 1.0).abs() < 0.008, "the tone begins at {on}");
+        let out = d.join("loud.wav");
+        export_to(&p, &out, ExportKind::Wav, None, 1.0, Some(-16.0), &ExportJob::new(out.clone())).unwrap();
+        assert!((media::probe(&out, 1).unwrap().duration - 4.0).abs() < 0.002);
+        let o = media::ffmpeg().arg("-i").arg(&out).args(["-ac", "1", "-f", "f32le", "-"]).output().unwrap();
+        let end: Vec<f32> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).rev().take(1000).collect();
+        assert!(end.iter().any(|v| v.abs() > 0.1), "the end is missing");
+        // several clips, a length that isn't round, and two tracks
+        p.tracks[0].clips.clear();
+        for (t, a, b) in [(0, 0.0, 3.1), (0, 3.1, 6.2), (0, 6.2, 9.0), (1, 5.0, 9.106)] {
+            let mut c = p.make_clip(ClipContent::Media { media_id: id }, a, b - a);
+            c.speed = 0.9;
+            c.duration = b - a;
+            p.tracks[t].clips.push(c);
+        }
+        for (kind, ext) in [(ExportKind::Wav, "wav"), (ExportKind::Mp3 { kbps: 192 }, "mp3"), (ExportKind::Mp4 { crf: 30 }, "mp4")] {
+            for loud in [None, Some(-16.0)] {
+                let out = d.join(format!("many.{ext}"));
+                export_to(&p, &out, kind, None, 0.1, loud, &ExportJob::new(out.clone())).unwrap();
+                let secs = media::probe(&out, 1).unwrap().duration;
+                assert!((secs - 9.106).abs() < 0.05, "{ext} {loud:?}: {secs}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Levelling evens out the sound; the volume and the fades still count.
+    #[test]
+    fn levelling_leaves_fades_alone() {
+        let d = dir("level");
+        let f = tone(&d, "t.wav", "0.3*sin(2*PI*330*t)", 12);
+        let (mut p, id) = project(&f);
+        let mut c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 12.0);
+        c.audio_fx.leveling = true;
+        c.audio_fx.compressor = true;
+        p.tracks[0].clips.push(c);
+        let full = wav(&p, &d);
+        p.tracks[0].clips[0].fade_out = 4.0;
+        p.tracks[0].clips[0].volume = 0.25;
+        let v = wav(&p, &d);
+        let quiet = peak(&v, 6.0, 7.0) / peak(&full, 6.0, 7.0);
+        assert!((quiet - 0.25).abs() < 0.03, "volume 25 % gives {quiet}");
+        let half = peak(&v, 9.9, 10.1) / peak(&v, 6.0, 7.0);
+        assert!((half - 0.5).abs() < 0.08, "halfway the fade: {half}");
+        assert!(peak(&v, 11.8, 12.0) < 0.06 * peak(&full, 6.0, 7.0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sound that begins later than the picture in its file stays that much
+    /// later.
+    #[test]
+    fn late_sound_stays_late() {
+        let d = dir("late");
+        let t = tone(&d, "t.wav", "0.5*sin(2*PI*440*t)", 3);
+        let v = d.join("v.mkv");
+        assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=black:s=64x36:d=4", "-itsoffset", "0.7", "-i"]).arg(&t).args(["-c:v", "libx264", "-c:a", "flac"]).arg(&v).status().unwrap().success());
+        let (mut p, id) = project(&v);
+        let c = p.make_clip(ClipContent::Media { media_id: id }, 0.0, 3.5);
+        p.tracks[0].clips.push(c);
+        let w = wav(&p, &d);
+        let on = w.iter().position(|s| s.abs() > 0.1).unwrap() as f64 / 48000.0;
+        assert!((on - 0.7).abs() < 0.03, "heard at {on}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Colours come out as they are in CamTux, also at full HD, and the file
+    /// says which kind they are.
+    #[test]
+    fn exported_colours_are_right() {
+        let d = dir("colour");
+        for (c, name) in [([0u8, 255, 0], "green"), ([255, 0, 0], "red"), ([46, 204, 113], "accent")] {
+            let mut p = Project { width: 1280, height: 720, fps: 10, background: [c[0], c[1], c[2], 255], ..Default::default() };
+            let s = p.make_clip(ClipContent::Shape(ShapeAnn { w: 1.0, h: 1.0, ..ShapeAnn::new(ShapeKind::Rectangle) }), 0.0, 0.5);
+            p.tracks[0].clips.push(s);
+            for (kind, ext) in [(ExportKind::Mp4 { crf: 10 }, "mp4"), (ExportKind::WebM { crf: 10 }, "webm")] {
+                let out = d.join(format!("{name}.{ext}"));
+                export_to(&p, &out, kind, None, 1.0, None, &ExportJob::new(out.clone())).unwrap();
+                let o = media::ffprobe().args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=color_space,color_primaries,color_transfer", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "bt709,bt709,bt709", "{ext}");
+                // as an HD player shows it
+                let o = media::ffmpeg().arg("-i").arg(&out).args(["-frames:v", "1", "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-f", "rawvideo", "-"]).output().unwrap();
+                let i = (300 * 1280 + 300) * 3;
+                let got = &o.stdout[i..i + 3];
+                assert!(got.iter().zip(&c).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 6), "{name}.{ext}: {got:?}, not {c:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A long GIF doesn't take all memory, has its colours, and leaves
+    /// nothing behind.
+    #[test]
+    fn gifs_are_made_in_two_goes() {
+        let d = dir("gif");
+        let mut p = Project { width: 320, height: 180, fps: 10, background: [200, 30, 90, 255], ..Default::default() };
+        let s = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 3.0);
+        p.tracks[0].clips.push(s);
+        // something white that comes later
+        let mut w = p.make_clip(ClipContent::Shape(crate::model::ShapeAnn { fill: [255; 4], w: 60.0, h: 60.0, stroke_width: 0.0, ..crate::model::ShapeAnn::new(crate::model::ShapeKind::Rectangle) }), 1.5, 1.5);
+        (w.xform.cx, w.xform.cy) = (40.0, 140.0);
+        p.tracks[1].clips.push(w);
+        let out = d.join("a.gif");
+        export_to(&p, &out, ExportKind::Gif { fps: 10 }, None, 1.0, None, &ExportJob::new(out.clone())).unwrap();
+        let m = media::probe(&out, 1).unwrap();
+        assert!((m.duration - 3.0).abs() < 0.2, "{}", m.duration);
+        let (_, _, px) = media::grab_frame(&out, 1.0, 320, 180).unwrap();
+        assert!((px[0] as i32 - 200).abs() < 12 && (px[1] as i32 - 30).abs() < 12, "{:?}", &px[..4]);
+        let (_, _, px) = media::grab_frame(&out, 2.0, 320, 180).unwrap();
+        let white = &px[(140 * 320 + 40) * 4..][..3];
+        assert!(white.iter().all(|v| *v > 248), "white is {white:?}");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The old file can't be replaced: said at once, or, if that turns out
+    /// later, the new one gets another name.
+    #[test]
+    fn a_busy_target_loses_nothing() {
+        let d = dir("busy");
+        let (tmp, out) = (d.join(".tmp.mp4"), d.join("film.mp4"));
+        std::fs::write(&tmp, b"new").unwrap();
+        // (a folder in its place can't be replaced on any system)
+        std::fs::create_dir_all(out.join("x")).unwrap();
+        assert_eq!(put_in_place(&tmp, &out).unwrap(), d.join("film (2).mp4"));
+        std::fs::write(&tmp, b"newer").unwrap();
+        assert_eq!(put_in_place(&tmp, &out).unwrap(), d.join("film (3).mp4"));
+        assert_eq!(std::fs::read(d.join("film (2).mp4")).unwrap(), b"new");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let f = d.join("open.mp4");
+            std::fs::write(&f, b"old").unwrap();
+            let _playing = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+            let mut p = Project::default();
+            let s = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 1.0);
+            p.tracks[0].clips.push(s);
+            let e = export_to(&p, &f, ExportKind::Mp4 { crf: 40 }, None, 0.2, None, &ExportJob::new(f.clone())).unwrap_err();
+            assert!(e.contains("open in another program"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Cancelling stops at any moment, also while the file is finished.
+    #[test]
+    fn cancelling_is_quick() {
+        let d = dir("cancel");
+        let mut p = Project { width: 640, height: 360, fps: 30, ..Default::default() };
+        let s = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 600.0);
+        p.tracks[0].clips.push(s);
+        for wait in [50, 700] {
+            let job = start_export(p.clone(), d.join("x.mp4"), ExportKind::Mp4 { crf: 20 }, None, 1.0, None);
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            job.cancel.store(true, Ordering::Relaxed);
+            let t0 = std::time::Instant::now();
+            while job.result.lock().unwrap().is_none() {
+                assert!(t0.elapsed().as_secs() < 5, "still going");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(job.result.lock().unwrap().as_ref().unwrap().is_err());
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "left something behind");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

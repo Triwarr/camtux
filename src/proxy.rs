@@ -75,6 +75,13 @@ static PROGRESS: AtomicUsize = AtomicUsize::new(0);
 pub fn hold(on: bool) {
     if HOLD.swap(on, Ordering::SeqCst) != on {
         shared().1.notify_all();
+        // one that is running stops, and is made again afterwards
+        if on
+            && let Ok(mut c) = current().lock()
+            && let Some((ch, _)) = c.as_mut()
+        {
+            let _ = ch.kill();
+        }
     }
 }
 
@@ -100,7 +107,7 @@ pub fn dir() -> PathBuf {
 }
 
 fn proxy_path(src: &Path, st: &Stamp) -> PathBuf {
-    dir().join(format!("{:x}.v1.mp4", media::hash_str(&format!("{}|{}|{:?}", src.display(), st.0, st.1))))
+    dir().join(format!("{:x}.v3.mp4", media::hash_str(&format!("{}|{}|{:?}", src.display(), st.0, st.1))))
 }
 
 /// The finished preview copy of `src`, if there is one for the file as it is
@@ -181,6 +188,10 @@ fn worker() {
         let st = stamp(&src);
         let built = st.and_then(|st| std::panic::catch_unwind(|| build(&src, &st)).ok().flatten());
         let mut g = lock();
+        if built.is_none() && HOLD.load(Ordering::SeqCst) && !QUIT.load(Ordering::SeqCst) {
+            g.queue.insert(0, src);
+            continue;
+        }
         if let Some(st) = st {
             g.known.insert(src, (st, built.map(State::Ready).unwrap_or(State::No)));
             #[cfg(test)]
@@ -221,7 +232,8 @@ fn inspect(src: &Path) -> Option<Info> {
     if has_alpha(s["pix_fmt"].as_str().unwrap_or("")) || s["tags"]["alpha_mode"].as_str() == Some("1") || s["codec_name"].as_str() == Some("gif") {
         return None;
     }
-    let fps = s["avg_frame_rate"].as_str().and_then(rate).or_else(|| s["r_frame_rate"].as_str().and_then(rate)).unwrap_or(30.0);
+    // (the average of a recording that often stood still is far too low)
+    let fps = s["r_frame_rate"].as_str().and_then(rate).filter(|r| *r <= 240.0).or_else(|| s["avg_frame_rate"].as_str().and_then(rate)).unwrap_or(30.0);
     let secs = v["format"]["duration"].as_str().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0);
     if secs < MIN_SECS {
         return None;
@@ -251,7 +263,7 @@ fn build(src: &Path, st: &Stamp) -> Option<Proxy> {
         .arg(src)
         .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1"])
         // a constant rate from time 0, so times mean the same as in the original
-        .args(["-vf", &format!("fps={:.4}:start_time=0,scale={}:{}:flags=bilinear,format=yuv420p", i.fps, i.w, i.h)])
+        .args(["-vf", &format!("fps={:.4}:start_time=0,scale={}:{}:flags=bilinear,{}format=yuv420p", i.fps, i.w, i.h, media::sdr(src))])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "21", "-bf", "0"])
         .args(["-g", &GOP.to_string(), "-threads", &threads, "-movflags", "+faststart", "-f", "mp4"])
         .arg(&part)
@@ -277,7 +289,7 @@ fn build(src: &Path, st: &Stamp) -> Option<Proxy> {
     }
     let child = current().lock().ok().and_then(|mut c| c.take());
     let ok = child.is_some_and(|(mut c, _)| c.wait().is_ok_and(|s| s.success()));
-    if ok && std::fs::rename(&part, &out).is_ok() {
+    if ok && crate::proc::rename(&part, &out).is_ok() {
         return Some(Proxy { path: out, w: i.w, h: i.h });
     }
     let _ = std::fs::remove_file(&part);

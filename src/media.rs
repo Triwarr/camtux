@@ -5,12 +5,27 @@ use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "gif", "tif", "tiff"];
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "gif", "tif", "tiff", "avif"];
 pub const MEDIA_EXTS: &[&str] = &[
     "mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "mpg", "mpeg", "ts", "mp3", "wav", "flac",
     "ogg", "oga", "opus", "m4a", "aac", "wma", "png", "jpg", "jpeg", "bmp", "webp", "gif", "tif",
-    "tiff",
+    "tiff", "mts", "m2ts", "3gp", "wmv", "ogv", "aif", "aiff", "mka", "avif",
 ];
+
+/// Why a file can't be imported (None: it can).
+pub fn why_not(p: &Path) -> Option<String> {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if p.is_dir() {
+        return Some(format!("{name} is a folder: drop the files in it instead."));
+    }
+    if !p.is_file() {
+        return Some(format!("{name} isn't there any more."));
+    }
+    if !is_safe_media_path(p) {
+        return Some("CamTux can't import this kind of file. It takes video (MP4, MKV, MOV, WebM, AVI…), sound (MP3, WAV, FLAC, OGG, M4A…), pictures (PNG, JPG, WebP, GIF…) and subtitles (SRT).".to_string());
+    }
+    None
+}
 pub const DEFAULT_IMAGE_SECS: f64 = 5.0;
 
 /// Only allow ffmpeg to read local files and pipes: a media path can never
@@ -32,6 +47,19 @@ pub fn is_safe_media_path(p: &Path) -> bool {
 pub fn ffmpeg() -> Command {
     let mut c = crate::proc::command("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    c.stdin(Stdio::null());
+    c
+}
+
+/// [`ffmpeg`] for the preview: on Windows it runs below normal priority, so
+/// that decoding never takes the processor from the picture and the interface.
+/// (Its options are those of the video that follows.)
+pub fn ffmpeg_for_preview() -> Command {
+    let mut c = crate::proc::gentle("ffmpeg");
+    // (one processor stays free for the picture itself: a very heavy video
+    // would take all of them)
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 16);
+    c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", &threads.to_string()]);
     c.stdin(Stdio::null());
     c
 }
@@ -60,6 +88,18 @@ pub fn cache_dir() -> PathBuf {
     d
 }
 
+/// Remove what a crashed export left behind (a mix can be big).
+pub fn prune_work_files() {
+    let Ok(rd) = std::fs::read_dir(cache_dir()) else { return };
+    let old = std::time::Duration::from_secs(24 * 3600);
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if (name.starts_with("work-") || name.starts_with("graph-")) && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > old) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Remove waveform caches from older naming schemes and ones unused for 90 days.
 pub fn prune_peaks_cache() {
     let Ok(rd) = std::fs::read_dir(cache_dir()) else { return };
@@ -78,8 +118,8 @@ pub fn prune_peaks_cache() {
 
 pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
     let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if !is_safe_media_path(path) {
-        return Err(anyhow!("not a local file"));
+    if let Some(why) = why_not(path) {
+        return Err(anyhow!(why));
     }
     let ext = path
         .extension()
@@ -90,7 +130,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,width,height,duration:stream_disposition=attached_pic",
+            &format!("format=duration:stream=codec_type,duration,{SIZE_ENTRIES}:stream_disposition=attached_pic"),
             "-of",
             "json",
         ])
@@ -119,8 +159,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
                         continue;
                     }
                     if !has_video {
-                        w = s["width"].as_u64().unwrap_or(0) as u32;
-                        h = s["height"].as_u64().unwrap_or(0) as u32;
+                        (w, h) = shown_size(s);
                     }
                     has_video = true;
                 }
@@ -148,9 +187,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
     if dur <= 0.0 {
         return Err(anyhow!("could not determine duration"));
     }
-    let cursor_log = path.parent().map(|p| p.join("cursor.json")).filter(|p| {
-        p.exists() && path.file_stem().map(|s| s == "screen").unwrap_or(false)
-    });
+    let cursor_log = cursor_log_for(path).filter(|p| p.exists());
     Ok(MediaItem {
         id,
         path: path.to_path_buf(),
@@ -164,29 +201,97 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
     })
 }
 
+/// Filter that keeps showing a video's last picture after its end (sound
+/// often goes on a little longer than the picture).
+pub const HOLD_LAST: &str = "tpad=stop=-1:stop_mode=clone";
+
+/// Filters that bring an HDR video (most newer phones record that) back to
+/// ordinary colours; without them it looks grey and washed out. Empty for
+/// everything else. Ends in a comma.
+pub fn sdr(path: &Path) -> &'static str {
+    type Known = std::sync::Mutex<std::collections::HashMap<(PathBuf, u64), bool>>;
+    static KNOWN: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let key = (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
+    let known = KNOWN.get_or_init(Default::default);
+    let known = |new: Option<bool>| {
+        let mut k = known.lock().unwrap_or_else(|e| e.into_inner());
+        match new {
+            Some(hdr) => k.insert(key.clone(), hdr),
+            None => k.get(&key).copied(),
+        }
+    };
+    let hdr = known(None).unwrap_or_else(|| {
+        let mut c = ffprobe();
+        c.args(["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0"]).arg(path);
+        let hdr = output_within(c, READ_LIMIT).is_ok_and(|o| {
+            let t = String::from_utf8_lossy(&o.stdout);
+            t.contains("smpte2084") || t.contains("arib-std-b67")
+        });
+        known(Some(hdr));
+        hdr
+    });
+    // (an ffmpeg built without zimg can't do it)
+    if hdr && *CAN.get_or_init(|| ffmpeg().arg("-filters").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(" zscale "))) {
+        "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"
+    } else {
+        ""
+    }
+}
+
+/// Size as shown: the stored size, turned by a phone's rotation flag and
+/// widened by non-square pixels (ffmpeg turns the picture itself).
+fn shown_size(s: &serde_json::Value) -> (u32, u32) {
+    let (mut w, mut h) = (s["width"].as_u64().unwrap_or(0) as u32, s["height"].as_u64().unwrap_or(0) as u32);
+    if let Some((a, b)) = s["sample_aspect_ratio"].as_str().and_then(|r| r.split_once(':')).and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))
+        && a > 0.0
+        && b > 0.0
+        && (a / b - 1.0).abs() > 0.01
+        && (0.2..5.0).contains(&(a / b))
+    {
+        w = (w as f64 * a / b).round() as u32;
+    }
+    let turn = s["side_data_list"]
+        .as_array()
+        .and_then(|l| l.iter().find_map(|d| d["rotation"].as_f64()))
+        .or_else(|| s["tags"]["rotate"].as_str().and_then(|r| r.parse().ok()))
+        .unwrap_or(0.0);
+    if ((turn / 90.0).round() as i64).rem_euclid(2) == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    (w, h)
+}
+
+const SIZE_ENTRIES: &str = "width,height,sample_aspect_ratio:stream_side_data=rotation:stream_tags=rotate";
+
 /// Decode a single frame (RGBA, straight alpha) scaled to fit in max_w x max_h.
 pub fn grab_frame(path: &Path, at: f64, max_w: u32, max_h: u32) -> Result<(u32, u32, Vec<u8>)> {
     if !is_safe_media_path(path) {
         return Err(anyhow!("not a local file"));
     }
     let mut tmp_probe = ffprobe();
-    tmp_probe.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(path);
+    tmp_probe.args(["-v", "error", "-select_streams", "v:0", "-show_entries", &format!("stream={SIZE_ENTRIES}"), "-of", "json"]).arg(path);
     let tmp_probe = output_within(tmp_probe, READ_LIMIT)?;
-    let s = String::from_utf8_lossy(&tmp_probe.stdout);
-    let mut it = s.trim().lines().next().unwrap_or("").split(',');
-    let sw: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(16.0);
-    let sh: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(9.0);
+    let v: serde_json::Value = serde_json::from_slice(&tmp_probe.stdout).unwrap_or_default();
+    let (sw, sh) = match shown_size(&v["streams"][0]) {
+        (0, _) | (_, 0) => (16.0, 9.0),
+        (w, h) => (w as f64, h as f64),
+    };
     let k = (max_w as f64 / sw).min(max_h as f64 / sh).min(1.0);
     let w = ((sw * k) as u32).max(2) & !1;
     let h = ((sh * k) as u32).max(2) & !1;
     let mut cmd = ffmpeg();
+    let mut pick = String::new();
     if at > 0.0 {
-        cmd.args(["-ss", &format!("{at:.3}")]);
+        // what is on screen at that moment, even if it came long before or
+        // was the last one
+        cmd.args(["-noaccurate_seek", "-ss", &format!("{at:.6}")]);
+        pick = format!("{HOLD_LAST},fps=100:start_time=0,");
     }
     cmd.args(["-protocol_whitelist", PROTOCOLS, "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-an", "-vf"])
-        .arg(format!("scale={w}:{h}"))
+        .arg(format!("{pick}scale={w}:{h},{}format=rgba", if !IMAGE_EXTS.iter().any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))) { sdr(path) } else { "" }))
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
     let out = output_within(cmd, READ_LIMIT)?;
     let need = (w * h * 4) as usize;
@@ -361,6 +466,15 @@ pub struct CursorImage {
     pub xhot: u16,
     pub yhot: u16,
     pub argb: Vec<u32>,
+}
+
+/// Where the cursor log of a recorded screen is: "cursor.json" beside
+/// "screen.mp4", "cursor-2.json" beside "screen-2.mp4".
+pub fn cursor_log_for(video: &Path) -> Option<PathBuf> {
+    let stem = video.file_stem()?.to_str()?;
+    let n = stem.strip_prefix("screen")?;
+    let ok = n.is_empty() || n.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok());
+    ok.then(|| video.parent().map(|p| p.join(format!("cursor{n}.json"))))?
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]

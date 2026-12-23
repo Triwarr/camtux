@@ -48,6 +48,10 @@ On Linux CamTux uses your system's ffmpeg (`sudo pacman -S ffmpeg`; Wayland reco
 needs `gstreamer gst-plugins-base gst-plugin-pipewire`). The Windows packages include
 FFmpeg. To build from source instead, see [Install](#install-cachyos--arch).
 
+**Windows says "Windows protected your PC"?** CamTux isn't signed with a paid certificate, so
+SmartScreen doesn't know it yet. Choose *More info*, then *Run anyway*. To be sure you have the
+real file, compare it with `SHA256SUMS.txt` on the Releases page (`certutil -hashfile FILE SHA256`).
+
 **Updates:** CamTux looks for a newer release when it starts and offers to install it (Update,
 Later or Skip this version). **Help > Download the latest version** does it on demand, and the
 startup check can be switched off there. The check asks GitHub for the latest version number;
@@ -79,20 +83,25 @@ Feature ideas come from Camtasia, CapCut, Premiere and DaVinci Resolve. Every li
 is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpeg filters).
 
 **Recording**
-- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11** (ffmpeg x11grab, full screen or a custom area) and **Windows** (all screens or a custom area)
-- Microphone, **system audio** and webcam, each on its own track; countdown and auto-minimise
-- Global start/stop with `camtux --toggle-record` (bind it to a key); a failing mic or camera is skipped, not fatal
+- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11** and **Windows** (one screen, all of them, or a part that you draw on a picture of the screen)
+- Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
+- **`Ctrl+Shift+F9`** starts and stops a recording in any program (X11 and Windows; on Wayland bind `camtux --toggle-record` to a key)
+- Hard to lose: a recorder that stops is started again, a microphone that is unplugged doesn't end the recording,
+  the computer stays awake, and what was recorded before a crash or power cut is offered at the next start
 - On X11 and Windows a cursor log is recorded too, for cursor effects and click sounds (on X11 also an editable cursor)
 - Windows: microphone and system audio through WASAPI (system audio is loopback of any output), webcam through DirectShow
+- A recording lands on the timeline as one piece: cut or move the screen and its sound goes along (*Unlink* takes them apart)
 - Recordings are kept as separate files in your Videos folder; quitting or switching projects always waits until the take is in the project
 
 **Timeline editing**
 - Multi-track timeline: move clips between tracks, trim, split (`S`), duplicate, ripple delete, snapping toggle
-- Drag files from your file manager straight into the media bin or the timeline (Wayland and X11)
+- Drag files from your file manager straight into the media bin or the timeline; drag transitions onto a clip's start or end
+- Files that were moved are found again next to the project, or with *Locate…*
 - Copy and paste clips, also between projects (the media comes along)
 - Range selection → ripple cut (`Ctrl+X`), delete, play the selection (`Shift+Space`), silence it
 - Markers (`M`, `[` `]`), with "Copy YouTube chapters"
 - Clip speed 10–1600 % (picture, and sound with its pitch kept), freeze frame (`F`)
+- Edit while it plays: picture and sound follow at once
 - J/K/L shuttle, frame stepping, undo/redo, autosave with crash recovery, recent projects
 - Splits, cuts and trims keep every animation on its original curve
 
@@ -104,8 +113,10 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Colour wheels (lift / gamma / gain per channel) and **.cube LUT** support with strength
 - Crop, rounded corners, border, drop shadow ("picture-in-picture look")
 - Green-screen / colour removal, blurred background fill for vertical video
+- HDR videos from phones are shown and exported in ordinary colours
 - Annotations: text, titles, typewriter text, lower thirds, captions, arrows, lines, rectangles, ellipses, highlight, spotlight, blur
 - **Callouts**: speech bubble, thought cloud, burst, banner, ribbon, sticky note and more, with a draggable tail
+- Text in any script, also right to left, with emoji in the middle of it
 - **Emoji**: the full [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) set, searchable
 - **Library** of animated titles, lower thirds, chapters, calls to action, intros and outros, plus your own saved assets
 - **Cursor effects** (X11 and Windows recordings): highlight, spotlight, magnifier, click rings and ripples, an editable cursor, and **click sounds**
@@ -123,7 +134,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Separate video and audio; level meter during playback
 
 **Captions**
-- Caption clips on a Captions track, SRT import/export (burned into video exports too)
+- Caption clips on a Captions track, SRT and VTT import, SRT export (burned into video exports too)
 - **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper); nothing leaves your computer
 
 **Export**
@@ -162,16 +173,14 @@ Download the installer or the portable zip from the Releases page. To build it y
 install Rust, put `ffmpeg.exe`, `ffprobe.exe` and `ffplay.exe` on the PATH (or next to
 `camtux.exe`) and run `cargo build --release`.
 
-### Start/stop recording from a keyboard shortcut
+### Start/stop recording from any program
 
-Add a custom shortcut in your desktop settings that runs:
+`Ctrl+Shift+F9` does it on X11 and Windows while CamTux is open. Wayland doesn't let programs
+have such keys: add a custom shortcut in your desktop settings that runs:
 
 ```
 camtux --toggle-record
 ```
-
-On Windows, make a shortcut to `camtux.exe --toggle-record` (for example on the desktop)
-and give it a key in its Properties (Shortcut key).
 
 ## Keyboard shortcuts
 
@@ -182,12 +191,13 @@ and give it a key in its Properties (Shortcut key).
 | ← / → , Home / End | Frame step, start / end |
 | S | Split selected clip (or all clips) at the playhead |
 | Del / Shift+Del | Delete / ripple delete |
-| Ctrl+X | Ripple-cut the selected range |
+| Ctrl+X | Cut the clip; a selected range is cut out and the gap closed |
 | Ctrl+C / Ctrl+V / Ctrl+D | Copy / paste at playhead / duplicate |
 | M, [ , ] | Add marker, previous / next marker |
 | F | Freeze frame (3 s) |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+wheel | Zoom the timeline |
+| Ctrl+Shift+F9 | Start / stop recording, in any program |
 | Ctrl+R / Ctrl+I / Ctrl+E | Record / import / export |
 | Ctrl+S / Ctrl+O / Ctrl+N | Save / open / new project |
 
@@ -200,7 +210,11 @@ double-click a point to remove it.
 | Module | Role |
 | --- | --- |
 | `model.rs` | Project, tracks, clips, annotations, zoom keys; split / ripple-cut; undo history |
-| `render.rs` | Compositor (tiny-skia): video frames, text (ab_glyph + fontconfig), shapes, blur, zoom |
+| `render.rs` | Compositor (tiny-skia): video frames, shapes, blur, zoom |
+| `text.rs` | Text: fonts and fallbacks, shaping, right-to-left, wrapping, emoji |
+| `player.rs` | Playback in step: one clock for picture and sound, the sound card |
+| `sound_in.rs` | The sound recorder: a second copy of CamTux that writes a microphone or an output to a file |
+| `system.rs` | What differs per system: screens, the global shortcut, staying awake, tied helper programs |
 | `motion.rs` | Behaviors, animation arrows and easing curves |
 | `library.rs` | Built-in and saved library assets |
 | `studio.rs` | Library, Behaviors, Animations, Cursor and Narration panels |
@@ -216,6 +230,7 @@ double-click a point to remove it.
 | `proc.rs` | Starting helper programs (no console windows on Windows), checksums |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
+| `help.rs` | Help menu, shortcuts window, About |
 | `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
 
 Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos folder) as separate files

@@ -62,30 +62,35 @@ impl Cube {
         Ok(Cube { size, min, max, data })
     }
 
-    #[inline]
-    fn at(&self, r: usize, g: usize, b: usize) -> [f32; 3] {
-        self.data[r + self.size * (g + self.size * b)]
-    }
-
     /// Map an RGB colour (0..1) through the LUT with trilinear interpolation.
+    /// (a million times for each picture that plays: no detours)
+    #[inline]
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
         let n = (self.size - 1) as f32;
         let mut idx = [0usize; 3];
         let mut frac = [0f32; 3];
-        for (i, (ix, fr)) in idx.iter_mut().zip(frac.iter_mut()).enumerate() {
+        for i in 0..3 {
             let v = ((c[i] - self.min[i]) / (self.max[i] - self.min[i]).max(1e-6)).clamp(0.0, 1.0) * n;
-            let f = v.floor().min(n - 1.0);
-            *ix = f as usize;
-            *fr = v - f;
+            let f = (v as usize).min(self.size - 2);
+            idx[i] = f;
+            frac[i] = v - f as f32;
         }
-        let (r, g, b) = (idx[0], idx[1], idx[2]);
-        let (fr, fg, fb) = (frac[0], frac[1], frac[2]);
-        let lerp = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-        let c00 = lerp(self.at(r, g, b), self.at(r + 1, g, b), fr);
-        let c10 = lerp(self.at(r, g + 1, b), self.at(r + 1, g + 1, b), fr);
-        let c01 = lerp(self.at(r, g, b + 1), self.at(r + 1, g, b + 1), fr);
-        let c11 = lerp(self.at(r, g + 1, b + 1), self.at(r + 1, g + 1, b + 1), fr);
-        lerp(lerp(c00, c10, fg), lerp(c01, c11, fg), fb)
+        let (dg, db) = (self.size, self.size * self.size);
+        let o = idx[0] + idx[1] * dg + idx[2] * db;
+        let [fr, fg, fb] = frac;
+        let near = &self.data[o..o + dg + 2];
+        let far = &self.data[o + db..o + db + dg + 2];
+        let mut out = [0f32; 3];
+        for (k, out) in out.iter_mut().enumerate() {
+            let side = |d: &[[f32; 3]]| {
+                let a = d[0][k] + (d[1][k] - d[0][k]) * fr;
+                let b = d[dg][k] + (d[dg + 1][k] - d[dg][k]) * fr;
+                a + (b - a) * fg
+            };
+            let (a, b) = (side(near), side(far));
+            *out = a + (b - a) * fb;
+        }
+        out
     }
 }
 

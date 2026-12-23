@@ -24,7 +24,8 @@ else
 fi
 
 if [ "$uninstall" = 1 ]; then
-  rm -f "$bin/camtux" "$share/applications/camtux.desktop"
+  rm -f "$bin/camtux" "$share/applications/camtux.desktop" "$share/mime/packages/camtux.xml"
+  command -v update-mime-database >/dev/null && update-mime-database "$share/mime" 2>/dev/null || true
   for size in 64 128 256 512 1024; do rm -f "$share/icons/hicolor/${size}x${size}/apps/camtux.png"; done
   echo "CamTux removed (your recordings and projects are kept)."
   exit 0
@@ -40,6 +41,11 @@ sed -i "s|^Exec=camtux|Exec=$bin/camtux|" "$share/applications/camtux.desktop"
 for size in 64 128 256 512 1024; do
   install -Dm644 "icons/camtux-$size.png" "$share/icons/hicolor/${size}x${size}/apps/camtux.png"
 done
+# .camtux projects open with CamTux
+if [ -f camtux-mime.xml ]; then
+  install -Dm644 camtux-mime.xml "$share/mime/packages/camtux.xml"
+  command -v update-mime-database >/dev/null && update-mime-database "$share/mime" 2>/dev/null || true
+fi
 touch "$share/icons/hicolor" 2>/dev/null || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$share/applications" 2>/dev/null || true
 echo "CamTux installed to $bin/camtux. Start it from your app menu or run 'camtux'."

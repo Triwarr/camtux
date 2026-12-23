@@ -283,7 +283,7 @@ pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str, replace: boo
     let json = serde_json::to_string_pretty(&a).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.part");
     std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    crate::proc::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -308,7 +308,8 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
     let dur = a.duration();
     let nlayers = a.clips.iter().map(|(l, _)| l.saturating_add(1)).max().unwrap_or(0).min(MAX_LAYERS);
     let mut tracks = vec![];
-    let mut from = 0usize;
+    // above everything visible there
+    let mut from = p.top_visible(t0, dur);
     for _ in 0..nlayers {
         let ti = loop {
             if from >= p.tracks.len() {
@@ -323,6 +324,22 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
         tracks.push(ti);
         from = ti + 1;
     }
+    // backgrounds cover the canvas whatever its shape; everything else keeps
+    // together, at the place the group has on the canvas
+    let size = |c: &Clip| match &c.content {
+        ClipContent::Shape(s) => (s.w * c.xform.scale, s.h * c.xform.scale),
+        _ => (0.0, 0.0),
+    };
+    let (cw, ch) = (a.canvas.0.max(1) as f32, a.canvas.1.max(1) as f32);
+    let wide = |c: &Clip| size(c).0 >= cw * 0.95;
+    let high = |c: &Clip| size(c).1 >= ch * 0.95;
+    let group: Vec<&Clip> = a.clips.iter().map(|(_, c)| c).filter(|c| !wide(c) && !high(c)).collect();
+    let mid = |v: &dyn Fn(&Clip) -> f32, d: f32| {
+        let (lo, hi) = group.iter().map(|c| v(c)).fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+        if lo <= hi { (lo + hi) / 2.0 } else { d / 2.0 }
+    };
+    let (gx, gy) = (mid(&|c| c.xform.cx, cw), mid(&|c| c.xform.cy, ch));
+    let place = move |x: f32, y: f32| (gx * sx + (x - gx) * s, gy * sy + (y - gy) * s);
     let mut ids = vec![];
     for (layer, c) in &a.clips {
         if *layer >= nlayers {
@@ -331,18 +348,24 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
         let mut c = c.clone();
         c.id = p.new_id();
         c.start += t0;
-        c.xform.cx *= sx;
-        c.xform.cy *= sy;
-        c.xform.scale *= s;
-        if let Some(e) = &mut c.end_xform {
-            e.cx *= sx;
-            e.cy *= sy;
-            e.scale *= s;
+        let (fw, fh) = (wide(&c), high(&c));
+        if let ClipContent::Shape(sh) = &mut c.content {
+            if fw {
+                sh.w *= sx / s;
+            }
+            if fh {
+                sh.h *= sy / s;
+            }
         }
+        for x in std::iter::once(&mut c.xform).chain(c.end_xform.as_mut()) {
+            (x.cx, x.cy) = if fw || fh { (x.cx * sx, x.cy * sy) } else { place(x.cx, x.cy) };
+            x.scale *= s;
+        }
+        c.link = 0;
         for an in &mut c.anims {
             an.id = p.new_id();
-            an.to.dx *= sx;
-            an.to.dy *= sy;
+            an.to.dx *= s;
+            an.to.dy *= s;
         }
         if let ClipContent::Media { media_id } = &mut c.content
             && let Some(n) = remap.get(media_id)

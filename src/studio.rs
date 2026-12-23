@@ -20,8 +20,11 @@ pub struct Narration {
     /// Timeline time when playback started, and the wall clock then.
     pub start: f64,
     pub began: std::time::Instant,
-    /// When the microphone's first sample really arrived.
-    pub first: crate::record::FirstSample,
+    /// When the microphone's first sample really arrived, and what became of
+    /// it.
+    pub heard: crate::record::Monitor,
+    /// Nothing plays meanwhile (it began at the end of the timeline).
+    pub alone: bool,
 }
 
 impl Drop for Narration {
@@ -75,7 +78,7 @@ impl App {
         let cols = ((avail + 6.0) / 136.0).floor().max(2.0);
         let tw = ((avail - 6.0 * (cols - 1.0)) / cols - 0.5).clamp(60.0, 160.0);
         let tile = vec2(tw, tw * 9.0 / 16.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(tile.x, tile.y + 17.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(tile.x, tile.y + 17.0), Sense::click_and_drag());
         let img_rect = egui::Rect::from_min_size(rect.min, tile);
         let now = ui.input(|i| i.time);
         if self.trans_prev.is_none() {
@@ -153,7 +156,7 @@ impl App {
             v.extend(library::load_user());
             self.lib_assets = Some(v);
         }
-        ui.label(RichText::new("Ready-made animated titles, lower thirds and more. Hover to preview, double-click to add at the playhead.").weak().small());
+        ui.label(RichText::new("Ready-made animated titles, lower thirds and more. Hover to preview, drag to the timeline, or double-click to add at the playhead.").weak().small());
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("🔍");
@@ -203,9 +206,20 @@ impl App {
                     }
                 }
             });
+        } else {
+            // (the row is always there: when it came with the first click the
+            // tiles jumped away under the second)
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled(false, egui::Button::new("Add at playhead"));
+                ui.label(RichText::new("Click an item first").weak().small());
+            });
         }
         ui.add_space(6.0);
         let q = self.lib_search.trim().to_lowercase();
+        if !q.is_empty() && !assets.iter().any(|a| self.lib_cat.as_ref().is_none_or(|c| *c == a.category) && a.name.to_lowercase().contains(&q)) {
+            nothing_found(ui, &mut self.lib_search);
+        }
         let mut budget = 4;
         for cat in &cats {
             if self.lib_cat.as_ref().is_some_and(|c| c != cat) {
@@ -226,13 +240,14 @@ impl App {
                     let sel = self.lib_pick.as_ref() == Some(&key);
                     let a2 = a.clone();
                     let r = self.studio_tile(ui, &key, &a.name, sel, &mut budget, (dur * 0.5).min(1.6), (dur + 0.6).min(7.0), &move || library_demo(&a2));
+                    crate::timeline::drag_tile(&r, &a.name, || crate::timeline::DragNew::Asset(Box::new(a.clone())));
                     if r.clicked() {
                         self.lib_pick = Some(key.clone());
                     }
                     if r.double_clicked() {
                         self.add_asset(a);
                     }
-                    r.on_hover_text(format!("{} — double-click to add at the playhead", a.name));
+                    r.on_hover_text(format!("{} — drag to the timeline, or double-click to add at the playhead", a.name));
                 }
             });
         }
@@ -264,16 +279,24 @@ impl App {
     }
 
     fn add_asset(&mut self, a: &Asset) {
-        let t = self.playhead;
+        self.add_asset_at(a, self.playhead);
+    }
+
+    pub fn add_asset_at(&mut self, a: &Asset, t: f64) {
         let ids = library::insert(&mut self.project, a, t);
         self.selected = ids.last().copied();
+        // (its own videos and sounds need a thumbnail and waveform)
+        let new: Vec<MediaItem> = self.project.media.iter().filter(|m| !self.asked_assets.contains(&(m.id, m.path.clone()))).cloned().collect();
+        for m in new {
+            self.spawn_assets(m);
+        }
         self.status = format!("Added {}", a.name);
     }
 
     // ------------------------------------------------------------ behaviors
 
     pub fn behaviors_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Behaviors animate a clip as it arrives (In), while it's on screen (During) and as it leaves (Out). Hover to preview, double-click to apply to the selected clip.").weak().small());
+        ui.label(RichText::new("Behaviors animate a clip as it arrives (In), while it's on screen (During) and as it leaves (Out). Hover to preview, click to apply to the selected clip.").weak().small());
         ui.add_space(4.0);
         let has_sel = self.selected_visual().is_some();
         let current = self.selected_visual().and_then(|c| c.behavior);
@@ -303,7 +326,7 @@ impl App {
         egui::Grid::new("beh").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             changed |= stage_combo(ui, "In", "beh-in", &mut b.in_style);
             ui.label("In time");
-            changed |= ui.add(egui::Slider::new(&mut b.in_dur, 0.0..=3.0).suffix(" s")).changed();
+            changed |= ui.add(crate::theme::slider(&mut b.in_dur, 0.0..=3.0).suffix(" s")).changed();
             ui.end_row();
             ui.label("During");
             egui::ComboBox::from_id_salt("beh-during").selected_text(b.during.label()).show_ui(ui, |ui| {
@@ -313,14 +336,14 @@ impl App {
             });
             ui.end_row();
             ui.label("Loop time");
-            changed |= ui.add(egui::Slider::new(&mut b.loop_secs, 0.2..=6.0).suffix(" s")).changed();
+            changed |= ui.add(crate::theme::slider(&mut b.loop_secs, 0.2..=6.0).suffix(" s")).changed();
             ui.end_row();
             changed |= stage_combo(ui, "Out", "beh-out", &mut b.out_style);
             ui.label("Out time");
-            changed |= ui.add(egui::Slider::new(&mut b.out_dur, 0.0..=3.0).suffix(" s")).changed();
+            changed |= ui.add(crate::theme::slider(&mut b.out_dur, 0.0..=3.0).suffix(" s")).changed();
             ui.end_row();
             ui.label("Intensity");
-            changed |= ui.add(egui::Slider::new(&mut b.intensity, 0.25..=2.0)).changed();
+            changed |= ui.add(crate::theme::slider(&mut b.intensity, 0.25..=2.0)).changed();
             ui.end_row();
             if is_text {
                 ui.label("Letters");
@@ -328,7 +351,7 @@ impl App {
                 ui.end_row();
                 if b.letters {
                     ui.label("Letter delay");
-                    changed |= ui.add(egui::Slider::new(&mut b.stagger, 0.01..=0.3).suffix(" s")).changed();
+                    changed |= ui.add(crate::theme::slider(&mut b.stagger, 0.01..=0.3).suffix(" s")).changed();
                     ui.end_row();
                 }
             }
@@ -376,7 +399,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Length");
-            ui.add(egui::Slider::new(&mut self.anim_dur, 0.1..=5.0).suffix(" s"));
+            ui.add(crate::theme::slider(&mut self.anim_dur, 0.1..=5.0).suffix(" s"));
         });
         ui.horizontal(|ui| {
             ui.label("Easing");
@@ -406,7 +429,7 @@ impl App {
         ui.label(RichText::new("Zoom in automatically wherever the cursor settles in a screen recording (X11 and Windows recordings carry a cursor log).").weak().small());
         if ui.add_enabled(cursor_clip, egui::Button::new("✨ Add smart focus to the selected recording")).clicked() {
             let n = self.smart_focus();
-            self.status = if n == 0 { "No spots to zoom into were found".into() } else { format!("Added {n} zooms (see Effects › Zoom-n-pan)") };
+            self.status = if n == 0 { "No spots to zoom into were found".into() } else { format!("Added {n} zoom{} (see Effects › Zoom-n-pan)", if n == 1 { "" } else { "s" }) };
         }
         // the selected clip's arrows
         let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned() else {
@@ -427,16 +450,16 @@ impl App {
             if ui.selectable_label(sel, RichText::new(head).color(if sel { ACCENT } else { crate::theme::TEXT })).clicked() {
                 self.sel_anim = if sel { None } else { Some(a.id) };
                 if !sel {
-                    self.playhead = c.start + a.start + a.duration;
+                    self.seek(c.start + a.start + a.duration);
                 }
             }
             if sel {
                 egui::Grid::new(("anim", a.id)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     ui.label("Starts");
-                    changed |= ui.add(egui::DragValue::new(&mut a.start).speed(0.02).range(0.0..=c.duration).suffix(" s")).changed();
+                    changed |= ui.add(crate::theme::num(&mut a.start).speed(0.02).range(0.0..=c.duration).suffix(" s")).changed();
                     ui.end_row();
                     ui.label("Length");
-                    changed |= ui.add(egui::DragValue::new(&mut a.duration).speed(0.02).range(0.0..=c.duration).suffix(" s")).changed();
+                    changed |= ui.add(crate::theme::num(&mut a.duration).speed(0.02).range(0.0..=c.duration).suffix(" s")).changed();
                     ui.end_row();
                     ui.label("Easing");
                     egui::ComboBox::from_id_salt(("ae", a.id)).selected_text(a.ease.label()).show_ui(ui, |ui| {
@@ -447,23 +470,23 @@ impl App {
                     ui.end_row();
                     let mut sc = a.to.scale * 100.0;
                     ui.label("End scale");
-                    if ui.add(egui::DragValue::new(&mut sc).speed(1.0).range(1.0..=2000.0).suffix(" %")).changed() {
+                    if ui.add(crate::theme::num(&mut sc).speed(1.0).range(1.0..=2000.0).suffix(" %")).changed() {
                         a.to.scale = sc / 100.0;
                         changed = true;
                     }
                     ui.end_row();
                     ui.label("End move");
                     ui.horizontal(|ui| {
-                        changed |= ui.add(egui::DragValue::new(&mut a.to.dx).speed(1.0).prefix("x ")).changed();
-                        changed |= ui.add(egui::DragValue::new(&mut a.to.dy).speed(1.0).prefix("y ")).changed();
+                        changed |= ui.add(crate::theme::num(&mut a.to.dx).speed(1.0).prefix("x ")).changed();
+                        changed |= ui.add(crate::theme::num(&mut a.to.dy).speed(1.0).prefix("y ")).changed();
                     });
                     ui.end_row();
                     ui.label("End angle");
-                    changed |= ui.add(egui::DragValue::new(&mut a.to.rot).speed(0.5).suffix("°")).changed();
+                    changed |= ui.add(crate::theme::num(&mut a.to.rot).speed(0.5).suffix("°")).changed();
                     ui.end_row();
                     let mut op = a.to.opacity * 100.0;
                     ui.label("End opacity");
-                    if ui.add(egui::Slider::new(&mut op, 0.0..=100.0).suffix(" %")).changed() {
+                    if ui.add(crate::theme::slider(&mut op, 0.0..=100.0).suffix(" %")).changed() {
                         a.to.opacity = op / 100.0;
                         changed = true;
                     }
@@ -492,14 +515,27 @@ impl App {
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let ph = self.playhead;
         let (dur, ease) = (self.anim_dur as f64, self.anim_ease);
+        // (nothing selected: nothing changes, not even the undo history)
+        if self.selected.is_none_or(|i| self.project.clip(i).is_none()) {
+            self.status = "Select a clip on the timeline first".into();
+            return;
+        }
+        if self.selected.is_some_and(|i| self.project.is_locked(i)) {
+            self.status = "That clip's track is locked".into();
+            return;
+        }
         let id = self.project.new_id();
         let size = self.selected.and_then(|i| self.project.clip(i)).map(|c| crate::render::content_size(&self.project, c, &mut self.text));
         let Some(c) = self.selected.and_then(|i| self.project.clip_mut(i)) else {
             self.status = "Select a clip on the timeline first".into();
             return;
         };
-        let lt = (ph - c.start).clamp(0.0, (c.duration - 0.05).max(0.0));
-        let prev = crate::motion::anim_state(&c.anims, lt);
+        // (with the playhead elsewhere: from the clip's beginning)
+        let lt = if ph < c.start || ph > c.end() - 0.05 { 0.0 } else { ph - c.start };
+        let ph = c.start + lt;
+        // (one that is still running then gets to finish)
+        let begun: Vec<Anim> = c.anims.iter().filter(|a| a.start <= lt).cloned().collect();
+        let prev = crate::motion::anim_state(&begun, f64::MAX);
         let base = c.base_xform_at(ph);
         let fit = size.map(|(sw, sh)| (w / sw.max(1.0)).min(h / sh.max(1.0))).unwrap_or(1.0);
         let to = k.target(prev, base, fit, (w, h));
@@ -515,7 +551,7 @@ impl App {
         let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned() else { return 0 };
         let Some(m) = c.media_id().and_then(|m| self.project.media(m)).cloned() else { return 0 };
         let Some(path) = &m.cursor_log else { return 0 };
-        let log = crate::media::load_cursor_log(path);
+        let log = crate::media::cursor_log_cached(path);
         if log.samples.is_empty() {
             return 0;
         }
@@ -587,7 +623,7 @@ impl App {
             ui.label(RichText::new("This clip has no cursor data. Record with CamTux on X11 or Windows to use cursor effects. (Wayland's screen-sharing portal doesn't tell apps where the cursor is, so it's drawn into the video there.)").weak());
             return;
         };
-        let layer = *self.cursor_layer_cache.entry(m.id).or_insert_with(|| crate::media::load_cursor_log(&log_path).layer);
+        let layer = *self.cursor_layer_cache.entry(m.id).or_insert_with(|| crate::media::cursor_log_cached(&log_path).layer);
         let mut fx = c.cursor;
         let before = fx;
         section(ui, "Cursor");
@@ -595,12 +631,12 @@ impl App {
             egui::Grid::new("cur").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label("Size");
                 let mut pct = fx.cursor_scale * 100.0;
-                if ui.add(egui::Slider::new(&mut pct, 50.0..=400.0).suffix(" %")).changed() {
+                if ui.add(crate::theme::slider(&mut pct, 50.0..=400.0).suffix(" %")).changed() {
                     fx.cursor_scale = pct / 100.0;
                 }
                 ui.end_row();
                 ui.label("Smoothing");
-                ui.add(egui::Slider::new(&mut fx.smoothing, 0.0..=1.0).suffix(" s"));
+                ui.add(crate::theme::slider(&mut fx.smoothing, 0.0..=1.0).suffix(" s"));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut fx.shadow, "Drop shadow");
@@ -613,14 +649,14 @@ impl App {
             ui.label(RichText::new("The cursor is part of this video. Record with \"Editable cursor\" on to resize, hide or smooth it.").weak().small());
             ui.horizontal(|ui| {
                 ui.label("Effect smoothing");
-                ui.add(egui::Slider::new(&mut fx.smoothing, 0.0..=1.0).suffix(" s"));
+                ui.add(crate::theme::slider(&mut fx.smoothing, 0.0..=1.0).suffix(" s"));
             });
         }
         section(ui, "Highlight");
         ui.horizontal(|ui| {
             ui.checkbox(&mut fx.highlight, "Highlight");
             ui.color_edit_button_srgba_unmultiplied(&mut fx.color);
-            ui.add(egui::DragValue::new(&mut fx.radius).range(5.0..=200.0).prefix("size "));
+            ui.add(crate::theme::num(&mut fx.radius).range(5.0..=200.0).prefix("size "));
         });
         ui.checkbox(&mut fx.glow, "Glow (uses the highlight colour)");
         section(ui, "Spotlight");
@@ -628,11 +664,11 @@ impl App {
         if fx.spotlight {
             ui.horizontal(|ui| {
                 ui.label("Dim");
-                ui.add(egui::Slider::new(&mut fx.spot_dim, 0.1..=1.0));
+                ui.add(crate::theme::slider(&mut fx.spot_dim, 0.1..=1.0));
             });
             ui.horizontal(|ui| {
                 ui.label("Radius");
-                ui.add(egui::Slider::new(&mut fx.spot_radius, 40.0..=600.0));
+                ui.add(crate::theme::slider(&mut fx.spot_radius, 40.0..=600.0));
             });
         }
         section(ui, "Magnify");
@@ -640,11 +676,11 @@ impl App {
         if fx.magnify {
             ui.horizontal(|ui| {
                 ui.label("Zoom");
-                ui.add(egui::Slider::new(&mut fx.mag_zoom, 1.2..=5.0).suffix("×"));
+                ui.add(crate::theme::slider(&mut fx.mag_zoom, 1.2..=5.0).suffix("×"));
             });
             ui.horizontal(|ui| {
                 ui.label("Lens size");
-                ui.add(egui::Slider::new(&mut fx.mag_radius, 40.0..=400.0));
+                ui.add(crate::theme::slider(&mut fx.mag_radius, 40.0..=400.0));
             });
         }
         section(ui, "Clicks");
@@ -662,14 +698,18 @@ impl App {
             ui.color_edit_button_srgba_unmultiplied(&mut fx.click_color);
             ui.end_row();
             ui.label("Sound");
-            ui.horizontal(|ui| {
+            ui.vertical(|ui| {
                 ui.checkbox(&mut fx.click_sound, "Click sound");
                 if fx.click_sound {
-                    ui.add(egui::Slider::new(&mut fx.click_volume, 0.1..=2.0).show_value(false));
+                    ui.add(crate::theme::slider(&mut fx.click_volume, 0.1..=2.0).show_value(false));
                 }
             });
             ui.end_row();
         });
+        ui.add_space(6.0);
+        if ui.link("Zoom in where you clicked: Smart focus, in Animations →").clicked() {
+            self.left_tab = crate::app::LeftTab::Animations;
+        }
         if fx != before
             && let Some(cm) = self.project.clip_mut(c.id)
         {
@@ -697,7 +737,7 @@ impl App {
                     if ui.selectable_label(self.narr_mic.is_none(), "Default microphone").clicked() {
                         self.narr_mic = None;
                     }
-                    for (n, d) in self.mics.clone() {
+                    for (n, d) in self.mics.iter().filter(|m| m.0 != "default").cloned().collect::<Vec<_>>() {
                         if ui.selectable_label(self.narr_mic.as_ref() == Some(&n), d).clicked() {
                             self.narr_mic = Some(n);
                         }
@@ -709,9 +749,11 @@ impl App {
         ui.add_space(8.0);
         if let Some(n) = &self.narration {
             let el = n.began.elapsed().as_secs_f64();
-            ui.label(RichText::new(format!("● Recording  {}", fmt_time(el))).color(crate::theme::REC).strong());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if ui.add(crate::theme::record("■  Stop narration".into())).clicked() {
+            // (where Start was)
+            let stop = ui.add(crate::theme::record("■  Stop narration".into())).clicked();
+            ui.label(RichText::new(format!("● Recording  {}", fmt_time(el))).color(crate::theme::REC).strong());
+            if stop {
                 self.stop_narration();
             }
         } else if ui.add(crate::theme::record("●  Start narration".into())).clicked() {
@@ -720,20 +762,21 @@ impl App {
     }
 
     pub fn start_narration(&mut self) {
+        if self.recording_busy() {
+            self.status = "Finish the recording first".into();
+            return;
+        }
         let dir = self.rec_settings.out_root.join("narration");
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let path = dir.join(format!("narration-{stamp}.wav"));
+        let path = dir.join(format!("narration-{}.wav", crate::system::stamp()));
         match crate::record::start_narration(self.narr_mic.as_deref(), &path) {
-            Ok((child, first)) => {
+            Ok((child, heard)) => {
                 self.stop_playback();
+                // (at the very end nothing plays: this is said after it)
+                let alone = self.playhead >= self.project.duration() - 0.05;
                 let start = self.playhead;
-                self.narration = Some(Narration { child: Some(child), path, start, began: std::time::Instant::now(), first });
-                if self.narr_mute {
-                    let clock = std::time::Instant::now();
-                    self.preview.play(std::sync::Arc::new(self.project.clone()), self.playhead, clock, self.preview_width);
-                    self.playing = Some((clock, self.playhead));
-                } else {
-                    self.toggle_play();
+                self.narration = Some(Narration { child: Some(child), path, start, began: std::time::Instant::now(), heard, alone });
+                if !alone {
+                    self.play_from_here(!self.narr_mute);
                 }
                 self.status = "Recording narration…".into();
             }
@@ -741,27 +784,54 @@ impl App {
         }
     }
 
+    /// The narration's recorder ended by itself.
+    pub fn narration_broke(&mut self) {
+        let Some(n) = &self.narration else { return };
+        let why = n.heard.said();
+        let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+        if n.heard.first.lock().is_ok_and(|f| f.is_some()) {
+            self.stop_narration();
+            self.add_error(format!("The microphone stopped by itself{why}: the narration up to there was kept."));
+        } else {
+            // there never was a sound
+            let path = n.path.clone();
+            self.stop_playback();
+            self.narration = None;
+            let _ = std::fs::remove_file(path);
+            self.status.clear();
+            self.add_error(format!("The microphone can't be recorded{why}. Connect one, or choose another one above Start narration."));
+        }
+    }
+
     pub fn stop_narration(&mut self) {
         let Some(mut n) = self.narration.take() else { return };
         self.stop_playback();
-        if let Some(c) = n.child.take() {
-            crate::record::stop_narration(c);
+        let child = n.child.take();
+        let changed = n.heard.switched(n.began);
+        if !changed.is_empty() {
+            self.add_error(format!("The narration was recorded, but the microphone changed on the way:\n\n{}", changed.join("\n")));
         }
-        if !n.path.exists() {
-            self.error = Some("The narration wasn't saved (no microphone?).".into());
-            return;
-        }
+        self.remember_settings();
         // the voice starts when the first sample arrived, not when the
         // recorder was started (device open time)
-        let lag = n.first.lock().ok().and_then(|g| *g).map(|f| f.saturating_duration_since(n.began).as_secs_f64()).unwrap_or(0.0);
-        let place = n.start + lag.min(2.0);
-        // a new track named Narration, the clip at the start time
-        let ti = self.project.add_track();
-        self.project.tracks[ti].name = "Narration".into();
+        let first = n.heard.first.lock().ok().and_then(|g| *g).unwrap_or(n.began);
+        let lag = if n.alone { 0.0 } else { first.saturating_duration_since(n.began).as_secs_f64().min(2.0) };
+        // (or it was already running while playback got ready: leave that out)
+        let skip = if n.alone { 0.0 } else { n.began.saturating_duration_since(first).as_secs_f64() };
+        let place = n.start + lag;
+        // on the track named Narration where there is room, else a new one
+        let len = n.began.elapsed().as_secs_f64() + 2.0;
+        let ti = self.project.tracks.iter().position(|t| t.name == "Narration" && !t.locked && !t.muted && t.fits(place, len, None)).unwrap_or_else(|| {
+            let ti = self.project.add_track();
+            self.project.tracks[ti].name = "Narration".into();
+            ti
+        });
+        // (the track and its clip are one step to undo)
+        self.hold_step = true;
         let tid = self.project.tracks[ti].id;
-        self.import_one(n.path.clone(), Some(crate::app::Placement { track_id: tid, start: place, role: crate::app::Role::Normal }));
+        self.import_one(n.path.clone(), Some(crate::app::Placement { track_id: tid, start: place, skip, role: crate::app::Role::Normal, batch: None, link: 0 }), child.map(|c| Box::new(move || crate::record::stop_narration(c)) as Box<dyn FnOnce() + Send>));
         self.playhead = n.start;
-        self.status = "Narration added".into();
+        self.status = "Adding the narration…".into();
     }
 }
 
@@ -796,7 +866,10 @@ fn callout_demo(style: BoxStyle) -> Project {
 impl App {
     pub fn callout_styles(&mut self, ui: &mut egui::Ui) {
         section(ui, "Callout shapes");
-        let sel_text = self.selected.and_then(|id| self.project.clip(id)).is_some_and(|c| matches!(c.content, ClipContent::Text(_)));
+        // (only a text that is on screen: one somewhere else would change
+        // without anybody seeing it)
+        let ph = self.playhead;
+        let sel_text = self.selected.and_then(|id| self.project.clip(id)).is_some_and(|c| c.active_at(ph) && matches!(&c.content, ClipContent::Text(t) if !t.caption));
         ui.label(RichText::new(if sel_text { "Click to give the selected text this shape." } else { "Click to add at the playhead." }).weak().small());
         let mut budget = 4;
         let avail = ui.available_width();
@@ -808,7 +881,7 @@ impl App {
                 let r = self.studio_tile(ui, &key, st.label(), false, &mut budget, 1.0, 1.0, &move || callout_demo(st));
                 if r.clicked() {
                     let preset = callout_preset(st);
-                    match self.selected.and_then(|id| self.project.clip_mut(id)) {
+                    match self.selected.filter(|_| sel_text).and_then(|id| self.project.clip_mut(id)) {
                         Some(Clip { content: ClipContent::Text(t), .. }) => {
                             t.style = st;
                             t.background = preset.background;
@@ -949,6 +1022,16 @@ impl App {
 /// Remove smart focus's own zoom keys in `[c0, c1]`; hand-placed keys stay.
 pub fn drop_auto_zooms(zooms: &mut Vec<ZoomKey>, c0: f64, c1: f64) {
     zooms.retain(|z| !z.auto || z.time < c0 || z.time > c1);
+}
+
+/// What to say instead of an empty list.
+pub fn nothing_found(ui: &mut egui::Ui, search: &mut String) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("Nothing here is called \"{}\".", search.trim())).weak());
+        if ui.button("Clear the search").clicked() {
+            search.clear();
+        }
+    });
 }
 
 fn stage_combo(ui: &mut egui::Ui, label: &str, id: &str, s: &mut Stage) -> bool {

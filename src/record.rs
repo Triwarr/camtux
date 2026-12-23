@@ -35,7 +35,8 @@ mod win;
 #[cfg(windows)]
 pub use win::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RecordSettings {
     pub fps: u32,
     pub record_screen: bool,
@@ -47,8 +48,8 @@ pub struct RecordSettings {
     pub countdown: u32,
     pub minimize: bool,
     pub out_root: PathBuf,
-    /// X11 only: (x, y, w, h) instead of the whole screen.
-    pub area: Option<(u32, u32, u32, u32)>,
+    /// Which part of the desktop.
+    pub region: Region,
     /// X11: record the cursor as its own layer (resize, hide, smooth later).
     pub cursor_layer: bool,
 }
@@ -67,21 +68,196 @@ impl Default for RecordSettings {
             out_root: dirs::video_dir()
                 .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
                 .join("CamTux"),
-            area: None,
+            region: Region::Screen(0),
             cursor_layer: true,
         }
     }
 }
 
+/// What is recorded of the desktop: (x, y, w, h) in pixels where it's an area.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Region {
+    /// One screen (0: the main one).
+    Screen(usize),
+    /// Every screen together.
+    All,
+    Area(i32, i32, u32, u32),
+}
+
+impl Region {
+    /// Where that is now (None: the whole desktop). A screen that isn't
+    /// there any more gives the main one.
+    pub fn area(self) -> Option<(i32, i32, u32, u32)> {
+        match self {
+            Region::All => None,
+            Region::Area(x, y, w, h) => Some((x, y, w, h)),
+            Region::Screen(n) => {
+                let s = crate::system::screens();
+                s.get(n).or(s.iter().find(|s| s.primary)).or(s.first()).map(|s| s.area)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Source {
+    Screen,
+    Camera,
+    Microphone,
+    System,
+}
+
+impl Source {
+    pub const ALL: [Source; 4] = [Source::Screen, Source::Camera, Source::Microphone, Source::System];
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Screen => "Screen",
+            Source::Camera => "Camera",
+            Source::Microphone => "Microphone",
+            Source::System => "System audio",
+        }
+    }
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Source::Screen => ("screen", "mp4"),
+            Source::Camera => ("webcam", "mp4"),
+            Source::Microphone => ("microphone", "wav"),
+            Source::System => ("system-audio", "wav"),
+        }
+    }
+    /// What a file of a recording is, by its name ("screen-2.mp4").
+    pub fn of(path: &Path) -> Option<Source> {
+        let stem = path.file_stem()?.to_string_lossy().to_string();
+        let ext = path.extension()?.to_string_lossy().to_string();
+        Source::ALL.into_iter().find(|s| {
+            let (n, e) = s.file();
+            ext == e && stem.strip_prefix(n).is_some_and(|r| r.is_empty() || r.strip_prefix('-').is_some_and(|d| d.parse::<u32>().is_ok()))
+        })
+    }
+    fn sound(self) -> bool {
+        matches!(self, Source::Microphone | Source::System)
+    }
+}
+
+/// One recorded file.
+#[derive(Clone, Debug)]
+pub struct Take {
+    pub source: Source,
+    pub file: PathBuf,
+    /// Seconds it began after the first one.
+    pub offset: f64,
+    /// Its clock against the computer's: 1.0001 is a sound card that runs a
+    /// little fast (a third of a second in an hour).
+    pub speed: f64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RecordedFiles {
-    /// Seconds each file started after the first one (for A/V alignment).
-    pub offsets: Vec<(PathBuf, f64)>,
     pub dir: PathBuf,
-    pub screen: Option<PathBuf>,
-    pub mic: Option<PathBuf>,
-    pub system: Option<PathBuf>,
-    pub webcam: Option<PathBuf>,
+    pub takes: Vec<Take>,
+    /// What went wrong on the way.
+    pub troubles: Vec<String>,
+}
+
+impl RecordedFiles {
+    #[cfg(test)]
+    pub fn file(&self, s: Source) -> Option<PathBuf> {
+        self.takes.iter().find(|t| t.source == s).map(|t| t.file.clone())
+    }
+}
+
+/// The mark in a recording's folder until it is on a timeline: one that is
+/// still there later belongs to a recording that CamTux never finished.
+const UNFINISHED: &str = "unfinished";
+
+pub fn mark_finished(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(UNFINISHED));
+    let _ = std::fs::remove_file(dir.join(TIMES));
+}
+
+/// When each file of a recording began, noted while it runs: after a crash
+/// this is all there is to line them up by.
+const TIMES: &str = "times.json";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Times {
+    /// Seconds after the first of them began, by file name.
+    files: std::collections::BTreeMap<String, f64>,
+    /// When the cursor log's clock began, likewise (None: the log is on the
+    /// video's clock already).
+    cursor: Option<f64>,
+}
+
+impl Times {
+    fn read(dir: &Path) -> Times {
+        std::fs::read_to_string(dir.join(TIMES)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    fn write(&self, dir: &Path) {
+        let (f, tmp) = (dir.join(TIMES), dir.join("times.part"));
+        if serde_json::to_string(self).is_ok_and(|s| std::fs::write(&tmp, s).is_ok()) {
+            let _ = crate::proc::rename(&tmp, &f);
+        }
+    }
+}
+
+/// Put the cursor log on the clock of each video of the screen (there is
+/// more than one when the recorder had to be started again). `began`: when
+/// the log's clock began, in the same time as the takes' offsets.
+fn cursor_for_each(dir: &Path, takes: &[Take], began: f64) {
+    let log = dir.join("cursor.json");
+    if !log.is_file() {
+        return;
+    }
+    let screens = || takes.iter().filter(|t| t.source == Source::Screen);
+    for t in screens() {
+        let Some(own) = crate::media::cursor_log_for(&t.file).filter(|p| *p != log) else { continue };
+        if std::fs::copy(&log, &own).is_ok() {
+            shift_cursor_log(&own, (t.offset - began) as f32);
+        }
+    }
+    if let Some(t) = screens().find(|t| crate::media::cursor_log_for(&t.file).is_some_and(|p| p == log)) {
+        shift_cursor_log(&log, (t.offset - began) as f32);
+    }
+}
+
+/// `a` - `b` in seconds, whichever came first.
+fn between(a: Instant, b: Instant) -> f64 {
+    a.saturating_duration_since(b).as_secs_f64() - b.saturating_duration_since(a).as_secs_f64()
+}
+
+/// Recordings that were never finished (a crash, a power cut), newest first,
+/// and whether there is one that is still being written to: just after a
+/// crash that is settled in a few seconds, so look again then.
+pub fn unfinished(root: &Path) -> (Vec<RecordedFiles>, bool) {
+    let Ok(rd) = std::fs::read_dir(root) else { return (vec![], false) };
+    let mut busy = false;
+    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|d| d.join(UNFINISHED).is_file()).collect();
+    dirs.sort();
+    dirs.reverse();
+    let found = dirs
+        .into_iter()
+        .filter_map(|d| {
+            // (one that another CamTux is making right now is still growing)
+            let files: Vec<PathBuf> = std::fs::read_dir(&d).ok()?.flatten().map(|e| e.path()).filter(|p| Source::of(p).is_some()).collect();
+            let growing = files.iter().any(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() < 4));
+            busy |= growing;
+            if growing {
+                return None;
+            }
+            let times = Times::read(&d);
+            let mut takes: Vec<Take> = files.into_iter().filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() > 1024)).filter_map(|f| Some(Take { source: Source::of(&f)?, offset: f.file_name().and_then(|n| times.files.get(n.to_string_lossy().as_ref())).copied().unwrap_or(0.0).max(0.0), file: f, speed: 1.0 })).collect();
+            takes.sort_by(|a, b| a.offset.total_cmp(&b.offset).then(a.file.cmp(&b.file)));
+            if takes.is_empty() {
+                return None;
+            }
+            if let Some(began) = times.cursor {
+                cursor_for_each(&d, &takes, began);
+                Times { cursor: None, ..times }.write(&d);
+            }
+            Some(RecordedFiles { dir: d, takes, troubles: vec![] })
+        })
+        .collect();
+    (found, busy)
 }
 
 #[cfg(target_os = "linux")]
@@ -97,7 +273,7 @@ pub fn is_wayland() -> bool {
 /// (name, description) of capture sources, excluding monitors.
 /// Run `pactl` with untranslated labels but UTF-8 intact (`C.UTF-8`),
 /// falling back to plain `C` where that locale doesn't exist.
-fn pactl(args: &[&str]) -> std::io::Result<std::process::Output> {
+pub fn pactl(args: &[&str]) -> std::io::Result<std::process::Output> {
     let run = |loc: &str| crate::proc::command("pactl").env("LC_ALL", loc).args(args).output();
     match run("C.UTF-8") {
         Ok(o) if o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("locale") => Ok(o),
@@ -188,23 +364,49 @@ enum Stop {
     Wait,
 }
 
+/// Makes the command that records a source into a file.
+type Make = Box<dyn Fn(&Path) -> Command + Send>;
+
 struct Proc {
-    name: &'static str,
+    /// (None: a stage in between, without a file of its own)
+    source: Option<Source>,
     child: Child,
     stop: Stop,
     started: Instant,
     file: Option<PathBuf>,
-    first_sample: Option<FirstSample>,
+    monitor: Option<Monitor>,
+    /// How to start it again when it stops by itself.
+    again: Option<Make>,
+    /// It ended before the recording did.
+    over: bool,
+    /// Which attempt in a row this is, after one that stopped by itself.
+    tries: u32,
+}
+
+/// A recorder that stopped, to be started again.
+struct Retry {
+    source: Source,
+    make: Make,
+    at: Instant,
+    tries: u32,
 }
 
 impl Proc {
-    fn new(name: &'static str, mut child: Child, stop: Stop, file: Option<PathBuf>) -> Self {
-        let first_sample = file.as_ref().map(|_| watch_first_sample(&mut child));
-        Proc { name, child, stop, started: Instant::now(), file, first_sample }
+    fn new(source: Option<Source>, mut child: Child, stop: Stop, file: Option<PathBuf>, again: Option<Make>) -> Self {
+        let monitor = file.as_ref().map(|_| Monitor::of(&mut child));
+        Proc { source, child, stop, started: Instant::now(), file, monitor, again, over: false, tries: 0 }
     }
     /// When this stream's first sample arrived (falls back to spawn time).
     fn start_time(&self) -> Instant {
-        self.first_sample.as_ref().and_then(|f| f.lock().ok().and_then(|g| *g)).unwrap_or(self.started)
+        self.monitor.as_ref().and_then(|m| m.first.lock().ok().and_then(|g| *g)).unwrap_or(self.started)
+    }
+    /// (one that was started again) From when on it recorded.
+    fn back(&self, s: Source, began: Instant) -> String {
+        format!("{} went on at {}: the moment in between is missing.", s.label(), fmt_secs(self.start_time().saturating_duration_since(began).as_secs()))
+    }
+    /// The last thing it said that wasn't progress.
+    fn said(&self) -> String {
+        self.monitor.as_ref().map(|m| m.said()).unwrap_or_default()
     }
 }
 
@@ -219,6 +421,108 @@ pub struct Recording {
     pub started: Instant,
     pub files: RecordedFiles,
     pub warnings: Vec<String>,
+    _awake: crate::system::Awake,
+    looked: Instant,
+    retries: Vec<Retry>,
+    /// What isn't being recorded just now, and since when.
+    pub lost: Vec<(Source, String)>,
+    /// When [`Times`] were written, and for how many files.
+    noted: Option<(Instant, usize)>,
+}
+
+/// How a running recording is doing.
+#[derive(Default)]
+pub struct News {
+    /// To tell the user now.
+    pub troubles: Vec<String>,
+    /// It has to stop.
+    pub over: bool,
+}
+
+/// ffmpeg's complaint without its technical dressing: the first line, minus
+/// "[in#0 @ 0x55…]".
+fn plain(said: &str) -> String {
+    let l = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let l = if l.starts_with('[') { l.split_once("] ").map(|x| x.1).unwrap_or(l) } else { l };
+    l.trim_end_matches('.').to_string()
+}
+
+/// Free space a recording needs to begin, and at which it stops, so that
+/// what there is can still be finished properly.
+const ROOM_TO_START: u64 = 500 << 20;
+const ROOM_TO_GO_ON: u64 = 200 << 20;
+
+/// A source to record.
+struct Plan {
+    source: Source,
+    make: Make,
+}
+
+/// A new folder for a recording, named after the moment.
+fn new_dir(settings: &RecordSettings) -> Result<PathBuf> {
+    if let Some(free) = crate::system::free_space(&settings.out_root)
+        && free < ROOM_TO_START
+    {
+        anyhow::bail!("There is almost no space left where recordings are saved ({}): {} MB. Make some room, or choose another folder.", settings.out_root.display(), free >> 20);
+    }
+    let name = format!("recording-{}", crate::system::stamp());
+    let dir = (0..100).map(|n| settings.out_root.join(if n == 0 { name.clone() } else { format!("{name}-{n}") })).find(|d| !d.exists()).unwrap_or_else(|| settings.out_root.join(&name));
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let _ = std::fs::write(dir.join(UNFINISHED), "This recording isn't on a timeline yet. CamTux offers to add it when it starts.\n");
+    Ok(dir)
+}
+
+/// Start the sources, on top of those that run already. The ones that can't
+/// start are left out, with a warning; the screen has to work.
+fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: Vec<Plan>, mut warnings: Vec<String>) -> Result<Recording> {
+    for p in plans {
+        let (stem, ext) = p.source.file();
+        let f = dir.join(format!("{stem}.{ext}"));
+        match crate::system::spawn_tied((p.make)(&f)) {
+            Ok(c) => procs.push(Proc::new(Some(p.source), c, Stop::Quit, Some(f), Some(p.make))),
+            Err(e) if p.source == Source::Screen => {
+                let _ = std::fs::remove_dir_all(&dir);
+                anyhow::bail!("ffmpeg could not be started: {e}");
+            }
+            Err(e) => warnings.push(format!("{} could not be started ({e}).", p.source.label())),
+        }
+    }
+    let nothing = |w: &[String]| {
+        let _ = std::fs::remove_dir_all(&dir);
+        if w.is_empty() { anyhow::anyhow!("Nothing to record: switch on the screen, a microphone, system audio or a camera.") } else { anyhow::anyhow!("None of the chosen sources could be opened.\n\n{}", w.join("\n")) }
+    };
+    if procs.is_empty() {
+        return Err(nothing(&warnings));
+    }
+    let fatal = check_started(&mut procs, &mut warnings);
+    let mut rec = Recording {
+        procs,
+        #[cfg(target_os = "linux")]
+        portal_stop: None,
+        #[cfg(target_os = "linux")]
+        _fd: None,
+        cursor: None,
+        started: Instant::now(),
+        files: RecordedFiles { dir: dir.clone(), ..Default::default() },
+        warnings,
+        _awake: crate::system::Awake::new("Recording"),
+        looked: Instant::now(),
+        retries: vec![],
+        lost: vec![],
+        noted: None,
+    };
+    let _ = settings;
+    if let Some(f) = fatal {
+        let _ = rec.stop_inner();
+        let _ = std::fs::remove_dir_all(&dir);
+        anyhow::bail!("{f}");
+    }
+    if rec.procs.is_empty() {
+        let w = std::mem::take(&mut rec.warnings);
+        let _ = rec.stop_inner();
+        return Err(nothing(&w));
+    }
+    Ok(rec)
 }
 
 /// ffmpeg for recording: reports its progress on stderr so we can tell when
@@ -253,51 +557,169 @@ fn hybrid_mp4() -> bool {
 
 pub type FirstSample = Arc<std::sync::Mutex<Option<Instant>>>;
 
-/// Estimate the wall-clock moment of a recorder's first sample: each
-/// progress report says how much media has been written (`out_time_us`) at
-/// the moment it is printed, so `now - out_time` is the start time plus a
-/// small reporting delay. The smallest estimate is the most accurate one.
-fn watch_first_sample(child: &mut Child) -> FirstSample {
-    let first: FirstSample = Arc::new(std::sync::Mutex::new(None));
-    if let Some(err) = child.stderr.take() {
-        let f = first.clone();
+/// Seconds after which the start is known as well as it will be. (Looking on
+/// for longer, a sound card that runs a little fast would seem to have
+/// started earlier and earlier.)
+const SETTLED: f64 = 5.0;
+
+/// When a recorder's first sample arrived, and how its clock runs: each
+/// progress report says how much media has been written at the moment it is
+/// printed, so `now - written` is the start plus a small reporting delay. The
+/// smallest estimate is the most accurate one.
+#[derive(Default)]
+struct Clock {
+    first: Option<Instant>,
+    lately: std::collections::VecDeque<(f64, Instant)>,
+    /// Seconds recorded so far, and how much later than expected.
+    drift: (f64, f64),
+}
+
+impl Clock {
+    fn report(&mut self, secs: f64, now: Instant) {
+        let Some(est) = now.checked_sub(Duration::from_secs_f64(secs)) else { return };
+        if self.first.is_none_or(|old| secs < SETTLED && est < old) {
+            self.first = Some(est);
+        }
+        let start = self.first.unwrap_or(est);
+        self.lately.push_back((secs, est));
+        while self.lately.front().is_some_and(|f| f.0 < secs - SETTLED) {
+            self.lately.pop_front();
+        }
+        if let Some(best) = self.lately.iter().map(|l| l.1).min() {
+            self.drift = (secs, best.saturating_duration_since(start).as_secs_f64() - start.saturating_duration_since(best).as_secs_f64());
+        }
+    }
+
+    /// See [`Take::speed`].
+    fn speed(&self) -> f64 {
+        let (secs, late) = self.drift;
+        if secs < 60.0 || late.abs() < 0.015 || late.abs() > secs * 0.005 {
+            return 1.0;
+        }
+        secs / (secs + late)
+    }
+}
+
+/// Follows a recorder through what it writes to stderr.
+pub struct Monitor {
+    pub first: FirstSample,
+    clock: Arc<std::sync::Mutex<Clock>>,
+    said: Arc<std::sync::Mutex<String>>,
+    /// Another microphone took over: when, and which.
+    switched: Arc<std::sync::Mutex<Vec<(Instant, String)>>>,
+}
+
+impl Monitor {
+    fn of(child: &mut Child) -> Monitor {
+        let m = Monitor { first: Default::default(), clock: Default::default(), said: Default::default(), switched: Default::default() };
+        let Some(err) = child.stderr.take() else { return m };
+        let (first, clock, said, switched) = (m.first.clone(), m.clock.clone(), m.said.clone(), m.switched.clone());
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::BufReader::new(err).lines() {
                 let Ok(line) = line else { break };
-                let Some(v) = line.strip_prefix("out_time_us=") else { continue };
-                let Ok(us) = v.trim().parse::<u64>() else { continue };
+                let Some((key, v)) = line.split_once('=').filter(|(k, _)| !k.contains(' ')) else {
+                    if !line.trim().is_empty()
+                        && let Ok(mut s) = said.lock()
+                    {
+                        // (the last few lines)
+                        let keep: Vec<&str> = s.lines().rev().take(2).collect();
+                        let keep: String = keep.into_iter().rev().map(|l| format!("{l}\n")).collect();
+                        *s = format!("{keep}{line}\n");
+                    }
+                    continue;
+                };
+                if key == "switched"
+                    && let Ok(mut s) = switched.lock()
+                {
+                    s.push((Instant::now(), v.trim().to_string()));
+                }
+                let (true, Ok(us)) = (key == "out_time_us", v.trim().parse::<u64>()) else { continue };
                 if us == 0 {
                     continue;
                 }
-                let Some(est) = Instant::now().checked_sub(Duration::from_micros(us)) else { continue };
-                if let Ok(mut g) = f.lock()
-                    && g.map(|old| est < old).unwrap_or(true) {
-                        *g = Some(est);
-                    }
+                let (Ok(mut c), Ok(mut f)) = (clock.lock(), first.lock()) else { break };
+                c.report(us as f64 / 1e6, Instant::now());
+                *f = c.first;
             }
         });
+        m
     }
-    first
+
+    fn speed(&self) -> f64 {
+        self.clock.lock().map(|c| c.speed()).unwrap_or(1.0)
+    }
+
+    /// The last thing it said that wasn't progress.
+    pub fn said(&self) -> String {
+        self.said.lock().map(|s| plain(&s)).unwrap_or_default()
+    }
+
+    /// The changes of microphone since the last time, in words.
+    pub fn switched(&self, began: Instant) -> Vec<String> {
+        let all = self.switched.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        all.into_iter().map(|(t, name)| format!("From {} on another microphone was used: {name}.", fmt_secs(t.saturating_duration_since(began).as_secs()))).collect()
+    }
 }
 
-#[cfg(target_os = "linux")]
-fn audio_cmd(source: &str, out: &Path) -> Command {
-    let mut c = ff();
-    c.args(["-f", "pulse", "-i", source, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"]).arg(out);
+/// When a recorder's first sample arrived (see [`Monitor`]).
+#[cfg(test)]
+fn watch_first_sample(child: &mut Child) -> FirstSample {
+    Monitor::of(child).first
+}
+
+/// The command that records a sound: this program again (see `sound_in`).
+fn audio_cmd(kind: &str, device: &str, out: &Path) -> Command {
+    #[cfg(target_os = "linux")]
+    if !crate::sound_in::have_parec() {
+        let mut c = ff();
+        let source = if kind == "system" { monitor_source(Some(device).filter(|d| *d != "default")) } else { device.to_string() };
+        // (in small pieces: by itself PulseAudio may hand out two seconds at
+        // once, and then nobody knows when they were heard)
+        c.args(["-f", "pulse", "-fragment_size", "9600", "-i", &source, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"]).arg(out);
+        return c;
+    }
+    // (also when an update has replaced the file on the disk)
+    #[cfg(target_os = "linux")]
+    let exe = PathBuf::from("/proc/self/exe");
+    #[cfg(windows)]
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("camtux.exe"));
+    let mut c = crate::proc::command(exe);
+    if cfg!(test) {
+        // the tests are a program of their own
+        c.args(["--exact", "record::take_tests::the_sound_recorder", "--nocapture"]).env("CAMTUX_SOUND", format!("{kind}\n{device}\n{}", out.display()));
+    } else {
+        c.args(["--capture-audio", kind, device]).arg(out);
+    }
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     c
 }
 
-#[cfg(target_os = "linux")]
+/// `camtux --capture-audio <mic|system> <device|default> <out.wav>`: record
+/// until "q" (or end of input) on stdin. Returns the exit code.
+pub fn capture_audio_main(kind: &str, device: &str, out: &Path) -> i32 {
+    #[cfg(windows)]
+    let done = win::capture_audio(kind, device, out);
+    #[cfg(target_os = "linux")]
+    let done = crate::sound_in::capture(kind, device, out);
+    match done {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    }
+}
+
 /// Voice narration: record a microphone (None = the default one) to a WAV
 /// file. Stop with [`stop_narration`].
-pub fn start_narration(mic: Option<&str>, out: &Path) -> Result<(std::process::Child, FirstSample)> {
+pub fn start_narration(mic: Option<&str>, out: &Path) -> Result<(std::process::Child, Monitor)> {
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let mut child = audio_cmd(mic.unwrap_or("default"), out).spawn().context("could not start ffmpeg for the microphone")?;
-    let first = watch_first_sample(&mut child);
-    Ok((child, first))
+    let mut child = crate::system::spawn_tied(audio_cmd("mic", mic.unwrap_or("default"), out)).context("could not start the microphone recorder")?;
+    let m = Monitor::of(&mut child);
+    Ok((child, m))
 }
 
 /// Ask a narration recorder to finish its file, then wait for it (≤ 5 s).
@@ -338,7 +760,7 @@ fn xfixes_cursor_images() -> bool {
 /// image, ~60 times a second, into `path` as a [`crate::media::CursorLog`].
 fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool, t0: Instant) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        use crate::media::{CursorImage, CursorLog, CursorSample};
+        use crate::media::{CursorImage, CursorSample};
         use x11rb::protocol::xfixes::ConnectionExt as _;
         use x11rb::protocol::xproto::ConnectionExt;
         let Ok((conn, screen)) = x11rb::connect(None) else { return };
@@ -346,7 +768,16 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
             let _ = conn.xfixes_query_version(4, 0).map(|c| c.reply());
         }
         let root = conn.setup().roots[screen].root;
-        let mut log = CursorLog { layer, ..Default::default() };
+        let mut keeper = CursorKeeper::new(path, layer);
+        // every click, also one that is over before the next look
+        let mut clicked = 0u8;
+        {
+            use x11rb::protocol::xinput::{ConnectionExt as _, Device, EventMask, XIEventMask};
+            if conn.xinput_xi_query_version(2, 2).ok().and_then(|c| c.reply().ok()).is_some() {
+                let _ = conn.xinput_xi_select_events(root, &[EventMask { deviceid: Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_BUTTON_PRESS] }]);
+                let _ = x11rb::connection::Connection::flush(&conn);
+            }
+        }
         let mut serial = 0u32;
         // fetch a cursor image only when the cursor changes (XFixes tells us)
         let mut changed = layer;
@@ -364,9 +795,17 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 changed = true;
             }
             while let Ok(Some(ev)) = x11rb::connection::Connection::poll_for_event(&conn) {
-                if let x11rb::protocol::Event::XfixesCursorNotify(n) = ev {
-                    serial = n.cursor_serial;
-                    changed = true;
+                match ev {
+                    x11rb::protocol::Event::XfixesCursorNotify(n) => {
+                        serial = n.cursor_serial;
+                        changed = true;
+                    }
+                    x11rb::protocol::Event::XinputRawButtonPress(b) => match b.detail {
+                        1 => clicked |= 1,
+                        3 => clicked |= 2,
+                        _ => {}
+                    },
+                    _ => {}
                 }
             }
             if layer
@@ -377,14 +816,14 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 changed = false;
                 last_fetch = Instant::now();
                 serial = img.cursor_serial;
-                if !log.images.iter().any(|i| i.serial == serial)
-                    && log.images.len() < 256
+                if !keeper.log.images.iter().any(|i| i.serial == serial)
+                    && keeper.log.images.len() < 256
                     && img.width <= 512
                     && img.height <= 512
                     && image_px + img.cursor_image.len() <= MAX_IMAGE_PX
                 {
                     image_px += img.cursor_image.len();
-                    log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
+                    keeper.log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
                 }
             }
             if let Ok(cookie) = conn.query_pointer(root)
@@ -397,46 +836,105 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                 }
                 let t = t0.elapsed().as_secs_f32();
                 let m = u16::from(r.mask);
-                let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1);
+                let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1) | std::mem::take(&mut clicked);
                 let p = CursorSample(t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1, buttons, serial);
-                if keep_sample(&log, &p) {
-                    log.samples.push(p);
-                }
+                keeper.add(p);
             }
+            keeper.save_now_and_then();
             std::thread::sleep(Duration::from_millis(16));
         }
-        write_cursor_log(&path, &log);
+        keeper.finish();
     })
 }
 
-/// Give the recorders a moment, then drop the optional sources that failed
-/// to start (bad device, missing pulse support, …) with a warning. A
-/// failing screen capture is fatal: its message is returned.
-fn check_started(procs: &mut Vec<Proc>, files: &mut RecordedFiles, warnings: &mut Vec<String>) -> Option<String> {
-    std::thread::sleep(Duration::from_millis(600));
+/// Wait until all recorders really record (or have failed), then leave out
+/// the optional ones that couldn't start, with a warning. A failing screen
+/// recorder is fatal: its message is returned.
+fn check_started(procs: &mut Vec<Proc>, warnings: &mut Vec<String>) -> Option<String> {
+    let t0 = Instant::now();
+    let going = |p: &mut Proc| p.monitor.as_ref().is_none_or(|m| m.first.lock().is_ok_and(|f| f.is_some())) || p.child.try_wait().is_ok_and(|s| s.is_some());
+    while t0.elapsed() < Duration::from_millis(2500) && !(t0.elapsed() > Duration::from_millis(250) && procs.iter_mut().all(going)) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let mut fatal = None;
     procs.retain_mut(|p| match p.child.try_wait() {
-        Ok(Some(st)) => {
-            match p.name {
-                "mic" => {
-                    files.mic = None;
-                    warnings.push("Microphone could not be opened; recording without it.".to_string());
+        Ok(Some(_)) => {
+            // (what it said last arrives a moment after it ended)
+            std::thread::sleep(Duration::from_millis(50));
+            let why = p.said();
+            let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+            match p.source {
+                Some(s) if s != Source::Screen => {
+                    let hint = match s {
+                        Source::Microphone if cfg!(windows) => " If Windows keeps it from CamTux: Settings › Privacy & security › Microphone, and switch on \"Let desktop apps access your microphone\".",
+                        Source::Camera => " Is another program using it?",
+                        _ => "",
+                    };
+                    warnings.push(format!("{} can't be recorded{why}.{hint}", s.label()));
+                    if let Some(f) = &p.file {
+                        let _ = std::fs::remove_file(f);
+                    }
                 }
-                "system" => {
-                    files.system = None;
-                    warnings.push("System audio could not be captured; recording without it.".to_string());
-                }
-                "webcam" => {
-                    files.webcam = None;
-                    warnings.push("Camera could not be opened; recording without it.".to_string());
-                }
-                name => fatal = Some(format!("The {name} recorder stopped immediately ({st}).")),
+                _ => fatal = Some(format!("The screen can't be recorded{why}.")),
             }
             false
         }
         _ => true,
     });
     fatal
+}
+
+/// Collects a cursor log, and saves it every few seconds: a crash must not
+/// take the pointer away.
+struct CursorKeeper {
+    path: PathBuf,
+    log: crate::media::CursorLog,
+    /// The last sample that said nothing new (the pointer rests).
+    resting: Option<crate::media::CursorSample>,
+    saved: Instant,
+    news: bool,
+    saver: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CursorKeeper {
+    fn new(path: PathBuf, layer: bool) -> Self {
+        Self { path, log: crate::media::CursorLog { layer, ..Default::default() }, resting: None, saved: Instant::now(), news: false, saver: None }
+    }
+
+    fn add(&mut self, p: crate::media::CursorSample) {
+        if !keep_sample(&self.log, &p) {
+            self.resting = Some(p);
+            return;
+        }
+        // it rested until just now: without this it would seem to have crept
+        // to its new place all that time
+        if let (Some(r), Some(l)) = (self.resting.take(), self.log.samples.last())
+            && r.0 - l.0 > 0.03
+            && (r.1, r.2, r.3, r.4) == (l.1, l.2, l.3, l.4)
+        {
+            self.log.samples.push(r);
+        }
+        self.log.samples.push(p);
+        self.news = true;
+    }
+
+    /// (every 5 s; less often when the log is long)
+    fn save_now_and_then(&mut self) {
+        let every = Duration::from_secs(5 + self.log.samples.len() as u64 / 10_000);
+        if !self.news || self.saved.elapsed() < every || self.saver.as_ref().is_some_and(|s| !s.is_finished()) {
+            return;
+        }
+        (self.saved, self.news) = (Instant::now(), false);
+        let (log, path) = (self.log.clone(), self.path.clone());
+        self.saver = Some(std::thread::spawn(move || write_cursor_log(&path, &log)));
+    }
+
+    fn finish(mut self) {
+        if let Some(s) = self.saver.take() {
+            let _ = s.join();
+        }
+        write_cursor_log(&self.path, &self.log);
+    }
 }
 
 /// Whether a new cursor sample is worth keeping. Keeps the log readable
@@ -456,7 +954,7 @@ fn keep_sample(log: &crate::media::CursorLog, p: &crate::media::CursorSample) ->
 fn write_cursor_log(path: &Path, log: &crate::media::CursorLog) {
     let tmp = path.with_extension("json.part");
     if std::fs::write(&tmp, serde_json::to_string(log).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+        let _ = crate::proc::rename(&tmp, path);
     }
 }
 
@@ -471,7 +969,7 @@ const MAX_IMAGE_PX: usize = 600_000;
 /// Move a cursor log's samples `lead` seconds earlier, so they line up with
 /// a video whose first frame arrived `lead` seconds after logging began.
 fn shift_cursor_log(path: &Path, lead: f32) {
-    if lead <= 0.0 {
+    if lead == 0.0 {
         return;
     }
     let mut log = crate::media::load_cursor_log(path);
@@ -484,7 +982,7 @@ fn shift_cursor_log(path: &Path, lead: f32) {
     // the log may be the only copy of the cursor: never leave it half-written
     let Ok(json) = serde_json::to_string(&log) else { return };
     let tmp = path.with_extension("json.part");
-    if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+    if std::fs::write(&tmp, json).is_ok() && crate::proc::rename(&tmp, path).is_ok() {
         return;
     }
     let _ = std::fs::remove_file(&tmp);
@@ -559,28 +1057,27 @@ fn open_portal() -> Result<PortalStream> {
 /// Start everything. Blocks while the Wayland portal dialog is open, so call
 /// from a worker thread.
 pub fn start(settings: &RecordSettings) -> Result<Recording> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let dir = settings.out_root.join(format!("recording-{stamp}"));
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let mut files = RecordedFiles { dir: dir.clone(), ..Default::default() };
+    let dir = new_dir(settings)?;
     let mut procs: Vec<Proc> = vec![];
+    let mut plans: Vec<Plan> = vec![];
     let mut portal_stop = None;
     let mut keep_fd = None;
     let mut cursor = None;
     let fps = settings.fps.clamp(5, 120);
 
     if settings.record_screen {
-        let screen = dir.join("screen.mp4");
         if is_wayland() {
-            if !crate::export::which("gst-launch-1.0") {
+            let screen = dir.join("screen.mp4");
+            let plugin = || crate::proc::command("gst-inspect-1.0").arg("pipewiresrc").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            if !crate::export::which("gst-launch-1.0") || !plugin() {
+                let _ = std::fs::remove_dir_all(&dir);
                 anyhow::bail!(
                     "Wayland recording needs GStreamer with the PipeWire plugin.\nOn CachyOS/Arch: sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire"
                 );
             }
-            let (fd, node, size, stop) = open_portal()?;
+            let (fd, node, size, stop) = open_portal().inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&dir);
+            })?;
             let (w, h) = size.map(|(w, h)| (w.max(2) as u32, h.max(2) as u32)).unwrap_or((1920, 1080));
             let (w, h) = (w & !1, h & !1);
             let raw = fd.as_raw_fd();
@@ -588,7 +1085,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             gst.args(["-q", "-e", "pipewiresrc"])
                 .arg(format!("fd={raw}"))
                 .arg(format!("path={node}"))
-                .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert", "!", "videoscale", "!", "videorate", "!"])
+                .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert", "!", "videoscale", "add-borders=true", "!", "videorate", "!"])
                 .arg(format!("video/x-raw,format=I420,width={w},height={h},framerate={fps}/1"))
                 .args(["!", "fdsink", "fd=1", "sync=false"])
                 .stdin(Stdio::null())
@@ -603,25 +1100,26 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
                     Ok(())
                 });
             }
-            let mut gchild = gst.spawn().context("could not start gst-launch-1.0")?;
+            let mut gchild = crate::system::spawn_tied(gst).context("could not start gst-launch-1.0")?;
             let pipe = gchild.stdout.take().unwrap();
             let mut enc = ff();
             enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)"])
+                .args(["-flush_packets", "1", "-movflags", mp4_flags()])
                 .arg(&screen)
                 .stdin(Stdio::from(pipe));
-            let echild = enc.spawn().context("could not start ffmpeg")?;
-            procs.push(Proc::new("screen-capture", gchild, Stop::Interrupt, None));
-            procs.push(Proc::new("screen-encode", echild, Stop::Wait, Some(screen.clone())));
+            let echild = crate::system::spawn_tied(enc).context("could not start ffmpeg")?;
+            procs.push(Proc::new(None, gchild, Stop::Interrupt, None, None));
+            procs.push(Proc::new(Some(Source::Screen), echild, Stop::Wait, Some(screen.clone()), None));
             portal_stop = Some(stop);
             keep_fd = Some(fd);
         } else {
             let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
             let (sw, sh) = x11_screen_size().unwrap_or((1920, 1080));
-            let (x, y, w, h) = match settings.area {
+            let (x, y, w, h) = match settings.region.area() {
                 Some((x, y, w, h)) => {
-                    let x = x.min(sw.saturating_sub(16));
-                    let y = y.min(sh.saturating_sub(16));
+                    let x = (x.max(0) as u32).min(sw.saturating_sub(16));
+                    let y = (y.max(0) as u32).min(sh.saturating_sub(16));
                     (x, y, w.clamp(16, sw.saturating_sub(x).max(16)), h.clamp(16, sh.saturating_sub(y).max(16)))
                 }
                 None => (0, 0, sw, sh),
@@ -629,68 +1127,60 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             // with an editable cursor layer the video has no cursor and
             // CamTux draws the logged one (resizable, hideable, smoothable)
             let layer = settings.cursor_layer && xfixes_cursor_images();
-            let mut c = ff();
-            c.args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
-                .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
-                .args(["-i", &format!("{display}+{x},{y}")])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
-                .arg(&screen);
-            procs.push(Proc::new("screen", c.spawn().context("could not start ffmpeg")?, Stop::Quit, Some(screen.clone())));
+            let make = move |out: &Path| {
+                let mut c = ff();
+                c.args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
+                    .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
+                    .args(["-i", &format!("{display}+{x},{y}")])
+                    .args(SCREEN_ENCODER)
+                    .args(["-flush_packets", "1", "-movflags", mp4_flags()])
+                    .arg(out);
+                c
+            };
+            plans.push(Plan { source: Source::Screen, make: Box::new(make) });
             let stop = Arc::new(AtomicBool::new(false));
             let t0 = Instant::now();
             let cpath = dir.join("cursor.json");
             cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), layer, t0), t0, cpath));
         }
-        files.screen = Some(screen);
     }
-
-    let mut early_warnings: Vec<String> = vec![];
-    if let Some(src) = &settings.mic {
-        let p = dir.join("microphone.wav");
-        if let Ok(c) = audio_cmd(src, &p).spawn() {
-            procs.push(Proc::new("mic", c, Stop::Quit, Some(p.clone())));
-            files.mic = Some(p);
-        }
+    if let Some(src) = settings.mic.clone() {
+        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
     }
     if settings.system_audio {
-        let mon = monitor_source(settings.system_device.as_deref());
-        let p = dir.join("system-audio.wav");
-        match audio_cmd(&mon, &p).spawn() {
-            Ok(c) => {
-                procs.push(Proc::new("system", c, Stop::Quit, Some(p.clone())));
-                files.system = Some(p);
+        let dev = settings.system_device.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into());
+        plans.push(Plan { source: Source::System, make: Box::new(move |out| audio_cmd("system", &dev, out)) });
+    }
+    if let Some(dev) = settings.webcam.clone() {
+        let make = move |out: &Path| {
+            let mut c = ff();
+            c.args(["-f", "v4l2", "-i", &dev]).args(CAMERA_ENCODER).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
+            c
+        };
+        plans.push(Plan { source: Source::Camera, make: Box::new(make) });
+    }
+    let mut rec = match begin(settings, dir, procs, plans, vec![]) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some((stop, ..)) = cursor {
+                stop.store(true, Ordering::Relaxed);
             }
-            Err(e) => early_warnings.push(format!("System audio could not be started ({e}); recording without it.")),
+            return Err(e);
         }
-    }
-    if let Some(dev) = &settings.webcam {
-        let p = dir.join("webcam.mp4");
-        let mut c = ff();
-        c.args(["-f", "v4l2", "-i", dev])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", mp4_flags(), "-force_key_frames", "expr:gte(t,n_forced)"])
-            .arg(&p);
-        if let Ok(ch) = c.spawn() {
-            procs.push(Proc::new("webcam", ch, Stop::Quit, Some(p.clone())));
-            files.webcam = Some(p);
-        }
-    }
-    if procs.is_empty() {
-        anyhow::bail!("Nothing to record: enable the screen, a microphone, system audio or a webcam");
-    }
-
-    let mut warnings = early_warnings;
-    let fatal = check_started(&mut procs, &mut files, &mut warnings);
-    let mut rec = Recording { procs, portal_stop, _fd: keep_fd, cursor, started: Instant::now(), files, warnings };
-    if let Some(f) = fatal {
-        let _ = rec.stop_inner();
-        anyhow::bail!("{f} Check that ffmpeg is installed with x11grab/libx264 support.");
-    }
-    if rec.procs.is_empty() {
-        let _ = rec.stop_inner();
-        anyhow::bail!("None of the selected sources could be opened.\n{}", rec.warnings.join("\n"));
-    }
+    };
+    rec.portal_stop = portal_stop;
+    rec._fd = keep_fd;
+    rec.cursor = cursor;
     Ok(rec)
 }
+
+/// How the screen is written: quickly, and with colours every player shows
+/// the same way.
+const SCREEN_ENCODER: [&str; 20] = [
+    "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-force_key_frames", "expr:gte(t,n_forced)", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+    "-color_range", "tv",
+];
+const CAMERA_ENCODER: [&str; 12] = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)"];
 
 impl Drop for Recording {
     /// Never leave recorders running: if a Recording is dropped without
@@ -700,6 +1190,46 @@ impl Drop for Recording {
             let _ = self.stop_inner();
         }
     }
+}
+
+fn fmt_secs(s: u64) -> String {
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// Width, height, RGBA, and the part of the desktop it shows.
+pub type DesktopPicture = (usize, usize, Vec<u8>, (i32, i32, u32, u32));
+
+/// A small picture of the whole desktop, to choose an area on.
+pub fn picture_of_desktop() -> Result<DesktopPicture, String> {
+    let s = crate::system::screens();
+    let x0 = s.iter().map(|s| s.area.0).min().unwrap_or(0);
+    let y0 = s.iter().map(|s| s.area.1).min().unwrap_or(0);
+    let x1 = s.iter().map(|s| s.area.0 + s.area.2 as i32).max().unwrap_or(0);
+    let y1 = s.iter().map(|s| s.area.1 + s.area.3 as i32).max().unwrap_or(0);
+    let (dw, dh) = ((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
+    if dw < 16 || dh < 16 {
+        return Err("The screens couldn't be found".into());
+    }
+    let (w, h) = (960usize, ((960.0 * dh as f64 / dw as f64) as usize).clamp(16, 4000));
+    let mut c = crate::media::ffmpeg();
+    let size = format!("{dw}x{dh}");
+    if cfg!(windows) {
+        c.args(["-f", "gdigrab", "-offset_x", &x0.to_string(), "-offset_y", &y0.to_string(), "-video_size", &size, "-i", "desktop"]);
+    } else {
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        c.args(["-f", "x11grab", "-video_size", &size, "-i", &format!("{display}+{x0},{y0}")]);
+    }
+    c.args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+    let o = crate::media::output_within(c, Duration::from_secs(10)).map_err(|e| format!("No picture of the screen: {e}"))?;
+    if o.stdout.len() != w * h * 4 {
+        return Err("No picture of the screen could be taken".into());
+    }
+    Ok((w, h, o.stdout, (x0, y0, dw, dh)))
+}
+
+/// Find out now what recording will need to know, not when it starts.
+pub fn warm_up() {
+    std::thread::spawn(hybrid_mp4);
 }
 
 /// Rewrite a fragmented recording as a regular, seekable MP4. The fragmented
@@ -721,14 +1251,151 @@ fn finalize_mp4(path: &Path) {
         .map(|s| s.success())
         .unwrap_or(false);
     if ok {
-        let _ = std::fs::rename(&tmp, path);
+        let _ = crate::proc::rename(&tmp, path);
     } else {
         let _ = std::fs::remove_file(&tmp);
     }
 }
 
 impl Recording {
+    /// When what is being recorded began: the first picture or sound.
+    pub fn began(&self) -> Instant {
+        let first = |p: &Proc| p.monitor.as_ref().and_then(|m| m.first.lock().ok().and_then(|f| *f));
+        self.procs.iter().filter_map(first).min().unwrap_or(self.started)
+    }
+
+    /// Look after the recorders (about once a second): one that stopped by
+    /// itself is started again, in a new file.
+    pub fn watch(&mut self) -> News {
+        let mut news = News::default();
+        let began = self.began();
+        let at = fmt_secs(began.elapsed().as_secs());
+        let mut fresh = vec![];
+        for p in self.procs.iter_mut().filter(|p| !p.over) {
+            if !matches!(p.child.try_wait(), Ok(Some(_))) {
+                continue;
+            }
+            p.over = true;
+            let Some(source) = p.source.filter(|_| p.again.is_some()) else {
+                // (sharing was ended in the desktop's own menu)
+                news.over = true;
+                continue;
+            };
+            let why = p.said();
+            let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+            // one that ran for a while starts counting anew
+            let tries = if p.started.elapsed() < Duration::from_secs(4) { p.tries + 1 } else { 1 };
+            if p.tries == 0 {
+                news.troubles.push(format!("{} stopped at {at}{why}. CamTux starts it again; a moment is missing there.", source.label()));
+                self.files.troubles.push(format!("{} stopped at {at}{why}.", source.label()));
+                self.lost.push((source, at.clone()));
+            }
+            if source == Source::Screen && tries >= 4 {
+                let t = format!("{} kept stopping{why}: the recording ended at {at}.", source.label());
+                self.files.troubles.push(t.clone());
+                news.troubles.push(t);
+                news.over = true;
+                continue;
+            }
+            // a microphone or headset that went away may be back in a moment,
+            // or in ten minutes
+            let wait = if source.sound() { (tries as u64 - 1).min(2) } else { [0, 1, 2, 4, 8][(tries as usize - 1).min(4)] };
+            if let Some(make) = p.again.take() {
+                self.retries.push(Retry { source, make, at: Instant::now() + Duration::from_secs(wait), tries });
+            }
+        }
+        for p in self.procs.iter_mut().filter(|p| !p.over && p.tries > 0 && p.started.elapsed() >= Duration::from_secs(4)) {
+            p.tries = 0;
+            if let Some(s) = p.source {
+                self.files.troubles.push(p.back(s, began));
+            }
+        }
+        for p in self.procs.iter().filter(|p| !p.over) {
+            if p.monitor.as_ref().is_some_and(|m| m.first.lock().is_ok_and(|f| f.is_some())) {
+                self.lost.retain(|l| Some(l.0) != p.source);
+            }
+            if let Some(m) = &p.monitor {
+                self.files.troubles.extend(m.switched(began));
+            }
+        }
+        let due: Vec<Retry> = {
+            let (due, later) = self.retries.drain(..).partition(|r| r.at <= Instant::now());
+            self.retries = later;
+            due
+        };
+        for r in due {
+            // (every attempt has a file name of its own: one that fails may
+            // not even make its file)
+            let (stem, ext) = r.source.file();
+            let n = 2 + self.procs.iter().filter(|p| p.source == Some(r.source)).count().saturating_sub(1);
+            let f = self.files.dir.join(format!("{stem}-{n}.{ext}"));
+            match crate::system::spawn_tied((r.make)(&f)) {
+                Ok(c) => {
+                    let mut p = Proc::new(Some(r.source), c, Stop::Quit, Some(f), Some(r.make));
+                    p.tries = r.tries;
+                    fresh.push(p);
+                }
+                Err(_) => self.retries.push(Retry { at: Instant::now() + Duration::from_secs(4), tries: r.tries + 1, ..r }),
+            }
+        }
+        self.procs.extend(fresh);
+        if self.procs.iter().all(|p| p.over) && self.retries.is_empty() {
+            news.over = true;
+        }
+        self.note_times();
+        if self.looked.elapsed() >= Duration::from_secs(5) {
+            self.looked = Instant::now();
+            if crate::system::free_space(&self.files.dir).is_some_and(|f| f < ROOM_TO_GO_ON) {
+                let t = format!("The disk is full: the recording was stopped at {at}.");
+                self.files.troubles.push(t.clone());
+                news.troubles.push(t);
+                news.over = true;
+            }
+        }
+        news
+    }
+
+    /// Write down when each file began (see [`Times`]).
+    fn note_times(&mut self) {
+        let n = self.procs.iter().filter(|p| p.file.is_some()).count();
+        // (the first seconds make it more precise)
+        let every = if self.started.elapsed() < Duration::from_secs(12) { 2 } else { 60 };
+        if self.noted.is_some_and(|(t, m)| m == n && t.elapsed() < Duration::from_secs(every)) {
+            return;
+        }
+        self.noted = Some((Instant::now(), n));
+        let recorded = || self.procs.iter().filter(|p| p.file.is_some());
+        let Some(first) = recorded().map(|p| p.start_time()).min() else { return };
+        let name = |p: &Proc| p.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string());
+        Times {
+            files: recorded().filter_map(|p| Some((name(p)?, between(p.start_time(), first)))).collect(),
+            cursor: self.cursor.as_ref().map(|c| between(c.2, first)),
+        }
+        .write(&self.files.dir);
+    }
+
+    /// Stop, and keep nothing of it.
+    pub fn discard(mut self) {
+        let dir = self.files.dir.clone();
+        let _ = self.stop_inner();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn stop_inner(&mut self) -> RecordedFiles {
+        let began = self.began();
+        for p in self.procs.iter().filter(|p| p.tries > 0 && !p.over) {
+            if p.monitor.as_ref().is_some_and(|m| m.first.lock().is_ok_and(|f| f.is_some()))
+                && let Some(s) = p.source
+            {
+                self.lost.retain(|l| l.0 != s);
+                self.files.troubles.push(p.back(s, began));
+            }
+        }
+        // (one that is just being tried once more isn't back)
+        self.retries.clear();
+        for (s, _) in std::mem::take(&mut self.lost) {
+            self.files.troubles.push(format!("{} didn't come back: its end is missing.", s.label()));
+        }
         for p in &mut self.procs {
             match p.stop {
                 Stop::Quit => {
@@ -768,41 +1435,41 @@ impl Recording {
         // align streams by when their first sample arrived
         let recorded: Vec<&Proc> = self.procs.iter().filter(|p| p.file.is_some()).collect();
         let first = recorded.iter().map(|p| p.start_time()).min();
-        let mut offsets = vec![];
+        let mut takes = vec![];
         for p in recorded {
-            if let (Some(f), Some(first)) = (&p.file, first) {
-                offsets.push((f.clone(), p.start_time().duration_since(first).as_secs_f64()));
+            if let (Some(f), Some(first), Some(source)) = (&p.file, first, p.source) {
+                let speed = p.monitor.as_ref().filter(|_| source.sound()).map(|m| m.speed()).unwrap_or(1.0);
+                takes.push(Take { source, file: f.clone(), offset: p.start_time().duration_since(first).as_secs_f64(), speed });
             }
         }
-        let screen_start = self.procs.iter().find(|p| p.name == "screen").map(|p| p.start_time());
         self.procs.clear();
-        for f in [&self.files.screen, &self.files.webcam].into_iter().flatten() {
-            if !finished.contains(f) {
-                finalize_mp4(f);
+        for t in &takes {
+            if t.file.extension().is_some_and(|e| e == "mp4") && !finished.contains(&t.file) {
+                finalize_mp4(&t.file);
             }
         }
-        self.files.offsets = offsets;
-        if let Some((stop, h, t0, cpath)) = self.cursor.take() {
+        if let Some((stop, h, t0, _)) = self.cursor.take() {
             stop.store(true, Ordering::Relaxed);
             let _ = h.join();
             // the log's clock started before the video's first frame: put
             // its samples on the video's clock
-            if let Some(ss) = screen_start {
-                shift_cursor_log(&cpath, ss.saturating_duration_since(t0).as_secs_f32());
+            if let Some(first) = first {
+                cursor_for_each(&self.files.dir, &takes, between(t0, first));
             }
+        }
+        // (from here on the log is right, should the program end now)
+        if self.files.dir.join(UNFINISHED).is_file() {
+            let name = |t: &Take| t.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            Times { files: takes.iter().map(|t| (name(t), t.offset)).collect(), cursor: None }.write(&self.files.dir);
         }
         #[cfg(target_os = "linux")]
         if let Some(s) = self.portal_stop.take() {
             let _ = s.send(());
         }
-        // fragmented writes need a moment to flush
-        let mut f = self.files.clone();
-        let ok = |p: &Option<PathBuf>| p.clone().filter(|p| std::fs::metadata(p).map(|m| m.len() > 1024).unwrap_or(false));
-        f.screen = ok(&f.screen);
-        f.mic = ok(&f.mic);
-        f.system = ok(&f.system);
-        f.webcam = ok(&f.webcam);
-        f
+        // (one that stopped before its first picture is no use)
+        takes.retain(|t| if t.source.sound() { std::fs::metadata(&t.file).is_ok_and(|m| m.len() > 1024) } else { crate::media::probe(&t.file, 0).is_ok() });
+        self.files.takes = takes;
+        self.files.clone()
     }
 
     pub fn stop(mut self) -> RecordedFiles {
@@ -851,7 +1518,7 @@ pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let mut buf = Vec::new();
-                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&stream, 64), &mut buf);
+                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&stream, 1 << 20), &mut buf);
                 let msg = String::from_utf8_lossy(&buf).trim().to_string();
                 if msg.is_empty() {
                     continue;
@@ -916,7 +1583,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(3));
         let f = r.stop();
         eprintln!("{f:?}");
-        let screen = f.screen.expect("screen file");
+        let screen = f.file(super::Source::Screen).expect("screen file");
         let m = crate::media::probe(&screen, 1).unwrap();
         eprintln!("duration {} {}x{}", m.duration, m.width, m.height);
         assert!(m.duration > 2.0);
@@ -946,5 +1613,155 @@ mod sync_tests {
         super::shift_cursor_log(&p, 0.3);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod take_tests {
+    use super::*;
+
+    /// Not a test by itself: what `audio_cmd` starts while testing.
+    #[test]
+    fn the_sound_recorder() {
+        if let Ok(s) = std::env::var("CAMTUX_SOUND") {
+            let v: Vec<&str> = s.lines().collect();
+            std::process::exit(capture_audio_main(v[0], v[1], Path::new(v[2])));
+        }
+    }
+
+    #[test]
+    fn files_say_what_they_are() {
+        let of = |f: &str| Source::of(Path::new(f));
+        assert_eq!(of("/a/screen.mp4"), Some(Source::Screen));
+        assert_eq!(of("/a/system-audio-3.wav"), Some(Source::System));
+        assert_eq!((of("/a/screen-old.mp4"), of("/a/screen.wav"), of("/a/x.mp4")), (None, None, None));
+        let m = |p: &str| crate::model::MediaItem { id: 1, path: p.into(), kind: crate::model::MediaKind::Video, duration: 1.0, width: 1, height: 1, has_audio: false, cursor_log: None, cursor_layer: false }.name();
+        assert_eq!(m("/v/recording-2026-12-22_14-05-31/screen.mp4"), "Screen 12-22 14:05");
+        assert_eq!(m("/v/recording-1766400000/screen.mp4"), "screen.mp4");
+        assert_eq!(m("/v/holiday.mp4"), "holiday.mp4");
+    }
+
+    /// A sound card that runs a little fast: its start doesn't move, and its
+    /// speed is found.
+    #[test]
+    fn sound_card_clocks_are_measured() {
+        for (real, name) in [(1.0001, "fast"), (0.99995, "slow"), (1.0, "right")] {
+            let t0 = Instant::now();
+            let mut c = Clock::default();
+            for i in 1..36_000 {
+                let t = i as f64 / 10.0;
+                // (reports come up to 90 ms late)
+                let late = 0.01 + (i * 37 % 80) as f64 / 1000.0;
+                c.report(t * real, t0 + Duration::from_secs_f64(t + late));
+            }
+            let first = c.first.unwrap().saturating_duration_since(t0).as_secs_f64();
+            assert!(first < 0.02, "{name}: starts at {first}");
+            assert!((c.speed() - real).abs() < 1e-5, "{name}: {} for {real}", c.speed());
+        }
+    }
+
+    /// The recorder of the screen stops in the middle: it goes on in a new
+    /// file, at the right moment. (Needs a screen: runs where there is one.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recorder_that_stops_is_started_again() {
+        if std::env::var_os("DISPLAY").is_none() || is_wayland() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("camtux-again-{}", std::process::id()));
+        let s = RecordSettings { mic: Some("no-such-device".into()), system_audio: false, fps: 15, region: Region::Area(0, 0, 320, 240), out_root: root.clone(), ..Default::default() };
+        let mut r = start(&s).unwrap();
+        assert!(r.warnings.iter().any(|w| w.contains("Microphone can't be recorded")), "{:?}", r.warnings);
+        assert_eq!(unfinished(&root).0.len(), 0, "one that is running isn't a leftover");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(r.watch().troubles.is_empty());
+        r.procs[0].child.kill().unwrap();
+        let _ = r.procs[0].child.wait();
+        std::thread::sleep(Duration::from_millis(500));
+        let news = r.watch();
+        assert!(news.troubles[0].contains("Screen stopped at 0:0") && !news.over, "{:?}", news.troubles);
+        std::thread::sleep(Duration::from_millis(5500));
+        r.watch();
+        std::thread::sleep(Duration::from_millis(500));
+        // what a crash would leave behind now
+        let left = root.with_extension("left");
+        let to = left.join("recording-x");
+        std::fs::create_dir_all(&to).unwrap();
+        for e in std::fs::read_dir(&r.files.dir).unwrap().flatten() {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+        assert!(unfinished(&left).1, "it is still being written to");
+        let f = r.stop();
+        std::thread::sleep(Duration::from_millis(4200));
+        let (l, busy) = unfinished(&left);
+        assert!(!busy && l.len() == 1 && l[0].takes.len() == 2, "{l:?}");
+        for r in [&f, &l[0]] {
+            assert!((r.takes[1].offset - f.takes[1].offset).abs() < 0.1, "{l:?} {f:?}");
+            // each piece has the pointer, at its own time
+            let logs: Vec<_> = r.takes.iter().map(|t| crate::media::load_cursor_log(&crate::media::probe(&t.file, 1).unwrap().cursor_log.expect("a cursor log"))).collect();
+            assert!(logs.iter().all(|l| l.layer && !l.samples.is_empty() && !l.images.is_empty()), "{:?}", logs.iter().map(|l| (l.layer, l.samples.len(), l.images.len())).collect::<Vec<_>>());
+            let apart = (logs[0].samples[0].0 - logs[1].samples[0].0) as f64;
+            assert!((apart - (r.takes[1].offset - r.takes[0].offset)).abs() < 0.05, "{apart} {:?}", r.takes);
+        }
+        let _ = std::fs::remove_dir_all(&left);
+        assert_eq!(f.takes.len(), 2, "{f:?}");
+        let secs: Vec<f64> = f.takes.iter().map(|t| crate::media::probe(&t.file, 1).unwrap().duration).collect();
+        eprintln!("pieces of {secs:?} s, the second at {}", f.takes[1].offset);
+        assert!(f.takes[1].offset > secs[0] && f.takes[1].offset < secs[0] + 2.0);
+        assert!(secs[1] > 1.5);
+        let colours = crate::media::ffprobe().args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=color_space", "-of", "csv=p=0"]).arg(&f.takes[1].file).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&colours.stdout).trim(), "bt709");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A microphone that goes away and comes back: attempts in between leave
+    /// nothing behind, and what comes after is at the right place.
+    #[test]
+    fn a_microphone_comes_back() {
+        let root = std::env::temp_dir().join(format!("camtux-mic-{}", std::process::id()));
+        let s = RecordSettings { out_root: root.clone(), ..Default::default() };
+        let dir = new_dir(&s).unwrap();
+        let n = std::cell::Cell::new(0);
+        let make = move |out: &Path| {
+            n.set(n.get() + 1);
+            let mut c = ff();
+            match n.get() {
+                1 => c.args(["-re", "-f", "lavfi", "-i", "sine=d=4.5"]),
+                2 | 3 => c.args(["-f", "lavfi", "-i", "nothing_like_this"]),
+                _ => c.args(["-re", "-f", "lavfi", "-i", "sine=d=60"]),
+            };
+            c.arg(out);
+            c
+        };
+        let mut r = begin(&s, dir, vec![], vec![Plan { source: Source::Microphone, make: Box::new(make) }], vec![]).unwrap();
+        let t0 = Instant::now();
+        let mut told = vec![];
+        while t0.elapsed().as_secs_f64() < 14.5 {
+            let news = r.watch();
+            assert!(!news.over);
+            told.extend(news.troubles);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(told.len() == 1 && told[0].contains("Microphone stopped at 0:0"), "{told:?}");
+        let f = r.stop();
+        assert_eq!(f.takes.len(), 2, "{f:?}");
+        assert!(f.takes[1].offset > 7.0 && f.takes[1].offset < 10.0, "{f:?}");
+        assert!(f.troubles.len() == 2 && f.troubles[1].contains("went on at 0:0"), "{:?}", f.troubles);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pointer that rests stays where it is until it moves.
+    #[test]
+    fn a_resting_pointer_does_not_creep() {
+        use crate::media::CursorSample as S;
+        let mut k = CursorKeeper::new(PathBuf::from("/nowhere/cursor.json"), true);
+        for i in 0..200 {
+            let t = i as f32 * 0.016;
+            let x = if i < 150 { 100.0 } else { 500.0 };
+            k.add(S(t, x, 50.0, 0, 0));
+        }
+        assert_eq!(k.log.at(149.0 * 0.016 - 0.001).unwrap().0, 100.0);
+        assert_eq!(k.log.at(2.5).unwrap().0, 500.0);
+        assert!(k.log.samples.len() <= 4);
     }
 }
