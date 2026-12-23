@@ -33,7 +33,5 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-cliclick c:452,352 w:800; discard; cliclick c:343,78 w:1500; shot x1 0.5; cliclick c:400,594 w:4500 c:150,250 w:300 ; osascript -e 'tell application "System Events" to key code 49'; shot x2 2
-cliclick m:600,300 w:500 m:700,600 w:500 m:300,300; sleep 8; hot; shot x3 4; info
-d=$(latest); echo V; von "$d/screen.mp4" 200:100:80:180; echo M; aon "$d/microphone.wav"; echo S; aon "$d/system-audio.wav"
-ffmpeg -v error -y -ss 5 -i "$d/screen.mp4" -frames:v 1 $OUT/frame.jpg
+cliclick c:680,136; sleep 1; cliclick c:72,78; shot ac1 1.5
+P=$(pgrep -x camtux | head -1); ps -o pid,stat,%cpu,time,command -p $P; sample $P 2 -file $OUT/sample.txt >/dev/null 2>&1; head -90 $OUT/sample.txt | cut -c1-170
