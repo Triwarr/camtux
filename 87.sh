@@ -25,7 +25,4 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-U(){ open -n -a CamTux --env CAMTUX_REC_TEST=1 --env CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest "$@"; }
-cliclick c:1125,590; shot ug1 1.5; code 53; shot ug2 1; cliclick c:861,590; shot ug3 1; cliclick c:571,95; shot ug4 1; cliclick c:640,278; shot ug5 1.5
-cliclick c:956,590; sleep 1; key q "command down"; sleep 2; procs; find ~/Library/Application\ Support/camtux -name "*.json" | head; cat ~/Library/Application\ Support/camtux/update*.json 2>/dev/null
-U ~/demo/demo.camtux; shot ug6 7; cliclick c:571,95 w:800 c:640,278; shot ug7 1.5
+code 49; shot v6 2
