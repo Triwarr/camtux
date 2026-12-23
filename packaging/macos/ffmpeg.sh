@@ -29,7 +29,7 @@ if [ "$1" = sources ]; then
   echo "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e  lame.tgz" | (sha256sum -c 2>/dev/null || shasum -a 256 -c)
   mkdir lame && tar xzf lame.tgz -C lame --strip-components 1 && rm lame.tgz
   echo "lame 3.100 https://sourceforge.net/projects/lame/files/lame/3.100/" >> SOURCES.txt
-  (cd zimg && git submodule -q update --init --depth 1 && ./autogen.sh)
+  (cd zimg && git submodule -q update --init --depth 1 && touch install-sh ltmain.sh && ./autogen.sh)
   # (lame's own are too old to know Apple's chips)
   cp "$(find zimg -name config.sub | head -1)" "$(find zimg -name config.guess | head -1)" lame/
   cat SOURCES.txt
