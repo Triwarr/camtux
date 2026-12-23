@@ -21,6 +21,9 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 
 ![The CamTux editor: tool rail and panels on the left, preview in the centre, properties on the right, timeline along the bottom](docs/screenshot.png)
 
+> **New to CamTux?** The [**user guide**](docs/guide/README.md) answers the most common questions, and shows
+> step by step, with pictures, how to do things.
+
 ## Highlights
 
 - **Record** the screen on Linux (Wayland or X11), Windows or a Mac, together with the microphone,
@@ -65,6 +68,10 @@ Later or Skip this version). **Help > Look for updates** does it on demand, and 
 startup check can be switched off there. **Help > What's new** shows the changelog. The check asks
 GitHub for the latest version number; nothing about you or your projects is sent. In a terminal:
 `camtux --update`.
+
+**Something wrong?** *Help › Report a problem or idea* opens a new issue with your version and kind of computer filled in,
+and *Help › Save log for a report* makes a text file with how long things took: no file names, nothing from your
+projects. CamTux never sends anything by itself.
 
 ## Screenshots
 
@@ -149,6 +156,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 **Export**
 - Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF, at 100/75/50/25 % size
 - Audio: MP3, M4A, OGG, FLAC, WAV
+- **A whole project in one file**: *File › Save a copy with all media* puts the project and every video, sound and picture
+  in one `.camtux` file, as a backup or to take to another computer (a zip file inside; an ordinary project file stays small)
 - Whole timeline or the selected range; optional loudness normalisation (−14 / −16 / −23 LUFS)
 - Quick editing of large videos: small preview copies are made in the background, and the exact
   picture is shown when the playhead rests
@@ -250,6 +259,8 @@ double-click a point to remove it.
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
 | `help.rs` | Help menu, shortcuts window, About |
+| `links.rs`, `log.rs` | Opening web pages, problem reports; the log with timings and the kind of computer |
+| `pack.rs` | A project with all its media in one file: packing, unpacking |
 | `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
 
 Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos folder) as separate files

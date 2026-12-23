@@ -1,0 +1,33 @@
+[User guide](../README.md) › [Getting started](README.md)
+
+# What is where
+
+<img src="../images/window.png" alt="The CamTux window with numbers">
+
+| | | |
+|---|---|---|
+| **1** | **Tools** | Everything you can add: media, texts, transitions, effects, sound |
+| **2** | **Panel** | What belongs to the chosen tool |
+| **3** | **Canvas** | Your video. Click something in it to select it, drag it to move it |
+| **4** | **Properties** | Everything about the selected clip: size, colour, speed, volume |
+| **5** | **Timeline** | What plays when. Time goes from left to right; what is on a higher track is drawn on top |
+| **6** | **Record** | Make a new recording |
+| **7** | **Export** | Make a video or sound file of it |
+
+## The timeline
+
+
+<img src="../images/timeline.png" alt="The timeline with numbers">
+
+| | |
+|---|---|
+| **1** | **Zoom** in and out. Quicker: **Ctrl+mouse wheel** |
+| **2** | **Fit** shows the whole project |
+| **3** | **+ Track** adds a track |
+| **4** | The **playhead** shows which moment you see. Click in the row of times to put it somewhere |
+| **5** | Each track has buttons for its **sound**, whether it is **visible**, and to **lock** it |
+
+Right-click almost anything to see what you can do with it.
+
+---
+← [Your first video in 5 minutes](../1-start/first-video.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Record your screen](../2-record/screen.md) →

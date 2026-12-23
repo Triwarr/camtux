@@ -1,0 +1,29 @@
+[User guide](../README.md) › [Make it clear](README.md)
+
+# Texts and speech bubbles
+
+1. Put the playhead where the text should appear.
+2. Click **Annotate** on the left, and choose one: a **Text callout**, a **Title**, a **Typewriter text**, or one of the **Callout shapes** below.
+
+
+<img src="../images/annotate.png" alt="The Annotations panel" width="291">
+
+3. Type your text in **Properties** (1).
+
+
+<img src="../images/text.png" alt="A text on the canvas and in Properties">
+
+4. Drag it to its place on the canvas (2). A corner makes it bigger or smaller (3).
+5. How long it stays is the length of its clip on the timeline: drag the edges.
+
+Font, colour and background are further down in **Properties**. With a speech bubble, **Tail** says where it points.
+
+## Ready-made titles
+
+**Library** on the left has titles, name bars and end screens that move. Double-click one to put it at the playhead, then change its text in **Properties**.
+
+
+<img src="../images/library.png" alt="The Library panel" width="291">
+
+---
+← [Upright, square or 4K](../3-edit/project-size.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Arrows, highlights and blur](../4-explain/arrows-blur.md) →

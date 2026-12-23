@@ -27,6 +27,10 @@ Projects
 - An ordinary project file stays small: it only holds what you did, not the media
 - A zip file with a project and its media in it can be opened, too
 
+Smaller things
+- Esc closes the project settings
+- The Cursor panel no longer runs out of its side
+
 Help and reports
 - *User guide* and *Report a problem or idea* did nothing on some Linux desktops. CamTux now tries
   every way to open your browser, and if there is none it gives you the address

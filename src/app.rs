@@ -2700,6 +2700,10 @@ impl App {
             (self.show_shortcuts, self.show_about) = (false, false);
             return;
         }
+        if self.project_dialog && !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.project_dialog = false;
+            return;
+        }
         if self.updater.shown() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.updater.hide();
         }
