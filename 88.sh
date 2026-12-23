@@ -66,11 +66,5 @@ for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-cat > ~/scroll.swift <<'W'
-import CoreGraphics
-import Foundation
-let a=CommandLine.arguments; let p=CGPoint(x:Double(a[1])!,y:Double(a[2])!)
-CGWarpMouseCursorPosition(p); CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left)!.post(tap:.cghidEventTap); usleep(100000)
-for _ in 0..<Int(a[4])! { CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:Int32(a[3])!,wheel2:0,wheel3:0)!.post(tap:.cghidEventTap); usleep(20000) }
-W
-swiftc -O ~/scroll.swift -o ~/scroll 2>&1 | grep error; ~/scroll 36 250 -20 20; shot az1 1
+listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
+cliclick c:412,355 w:1000; for i in 1 2; do listen 16 cs$i; sleep 1.5; cliclick c:498,355; sleep 16; cliclick c:412,355 w:500; done
