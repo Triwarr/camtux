@@ -428,6 +428,10 @@ pub struct App {
     /// The window was brought back, and should be in front by then.
     #[cfg(target_os = "macos")]
     front_by: Option<Instant>,
+    /// macOS is asking about the microphone or the camera; then the
+    /// recording begins.
+    #[cfg(target_os = "macos")]
+    mac_asks: Option<Receiver<()>>,
     /// The window title as last set.
     title: String,
 
@@ -678,6 +682,8 @@ impl App {
             restore_window: false,
             #[cfg(target_os = "macos")]
             front_by: None,
+            #[cfg(target_os = "macos")]
+            mac_asks: None,
             title: String::new(),
             export_dialog: None,
             export_job: None,
@@ -1975,6 +1981,26 @@ impl App {
         if self.recording_busy() {
             return;
         }
+        // macOS asks its questions first, while CamTux is still to be seen
+        #[cfg(target_os = "macos")]
+        {
+            use crate::mac::{Ask, may, undecided};
+            if self.mac_asks.is_some() {
+                return;
+            }
+            let ask: Vec<Ask> = [(self.rec_settings.mic.is_some(), Ask::Microphone), (self.rec_settings.webcam.is_some(), Ask::Camera)].into_iter().filter(|x| x.0 && undecided(x.1)).map(|x| x.1).collect();
+            if !ask.is_empty() {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    for a in ask {
+                        let _ = may(a);
+                    }
+                    let _ = tx.send(());
+                });
+                self.mac_asks = Some(rx);
+                return;
+            }
+        }
         self.rec_dialog = false;
         self.stop_playback();
         self.remember_settings();
@@ -2088,6 +2114,16 @@ impl App {
             #[cfg(target_os = "macos")]
             {
                 self.front_by = Some(Instant::now() + std::time::Duration::from_secs(2));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(rx) = &self.mac_asks {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                _ => {
+                    self.mac_asks = None;
+                    self.begin_recording();
+                }
             }
         }
         // (a window that is still on its way out of the Dock can't be focused)

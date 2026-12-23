@@ -190,6 +190,14 @@ pub enum Ask {
     Camera,
 }
 
+/// Does macOS still have to ask about it?
+pub fn undecided(what: Ask) -> bool {
+    let kind = NSString::from_str(if what == Ask::Microphone { "soun" } else { "vide" });
+    // SAFETY: a documented query.
+    let status: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: &*kind] };
+    status == 0
+}
+
 /// May CamTux use the microphone (the camera)? If that hasn't been settled,
 /// macOS asks, and this waits for the answer.
 pub fn may(what: Ask) -> bool {
