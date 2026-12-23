@@ -16,5 +16,17 @@ st(){ open -n -a CamTux --env DYLD_INSERT_LIBRARIES=$HOME/tools/fake.dylib ${ENV
 # ex FMTX FMTY PATH : export to a format
 ex(){ echo "$3" > /tmp/panel.txt; key e "command down"; sleep 0.8; cliclick c:$1,$2 w:200; }
 wt(){ for i in $(seq 1 ${2:-120}); do pgrep -x ffmpeg >/dev/null || { sleep 1; pgrep -x ffmpeg >/dev/null || break; }; sleep 0.5; done; }
-st ~/demo/demo.camtux; mkdir -p ~/ex
-ex 774 427 $HOME/ex/a.mp4; shot ee0 0; cliclick c:836,687; shot ee1 0.5; shot ee2 2; time wt; shot ee3 1; ls -la ~/ex; cat /tmp/panel.log; uptime
+cat > /tmp/gb.py <<'P'
+import subprocess
+subprocess.run(['screencapture','-x','-R','752,540,16,240','/tmp/gb.png'])
+b=subprocess.run(['ffmpeg','-v','error','-i','/tmp/gb.png','-f','rawvideo','-pix_fmt','rgb24','-'],capture_output=True).stdout
+h=240; w=len(b)//3//h; r=[y for y in range(h) if (lambda p:p[1]>150 and p[0]<110 and p[2]>120)(b[(y*w+6)*3:(y*w+6)*3+3])]
+print(540+(r[0]+r[-1])//2 if r else 0)
+P
+gb(){ python3 /tmp/gb.py; }
+wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
+code 53; sleep 1
+for f in ~/ex/s.*; do echo "== $f: $(T 8 afinfo $f 2>&1 | grep -E "estimated duration|Error|failed" | head -1)"; rm -rf /tmp/ql; mkdir /tmp/ql; T 15 qlmanage -t -s 300 -o /tmp/ql $f >/dev/null 2>&1; ls /tmp/ql; echo "opens with: $(T 5 osascript -l JavaScript -e "ObjC.import('AppKit'); var u=\$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.fileURLWithPath('$f')); u.js ? u.path.js : 'NOTHING'")"; done
+echo "camtux: $(osascript -l JavaScript -e "ObjC.import('AppKit'); var u=\$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.fileURLWithPath('$HOME/demo/demo.camtux')); u.path.js")"
+mdls -name kMDItemKind -name kMDItemContentType ~/demo/demo.camtux
+T 8 osascript -e 'tell application "Finder" to get kind of (POSIX file "'$HOME'/demo/demo.camtux" as alias)'
