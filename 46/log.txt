@@ -1,0 +1,39 @@
+ 9:55  up 57 mins, 1 user, load averages: 3.84 8.22 8.89
+REC screen 640x360 7.53 s
+REC brightness 0..238
+REC pointer: 1 samples, first Some((-1.3071163, 500.0, 420.0))
+REC System audio 7.88 s, starts 0.133, beeps at [2.737, 6.657]
+REC Microphone 8.00 s, starts 0.000, beeps at [2.737, 6.657]
+ok
+test record::mac::tests::parts_of_a_screen_are_in_its_own_pixels ... ok
+test record::sync_tests::cursor_log_moves_onto_the_video_clock ... ok
+test record::take_tests::a_microphone_comes_back ... ok
+test record::take_tests::a_resting_pointer_does_not_creep ... ok
+test record::take_tests::files_say_what_they_are ... ok
+test record::take_tests::sound_card_clocks_are_measured ... ok
+test record::take_tests::the_sound_recorder ... ok
+test record::tests::first_sample_is_measured ... first sample after 0.718 s
+ok
+test sound_in::tests::capture_loop_keeps_real_time ... 
+thread 'sound_in::tests::capture_loop_keeps_real_time' (363341) panicked at src/sound_in.rs:645:9:
+1.6902708333333334 s for 1.25 s of real time
+FAILED
+test sound_in::tests::wav_header_is_valid ... ok
+
+failures:
+
+failures:
+    player::tests::everything_plays_in_step
+    player::tests::the_sound_card_plays_in_step
+    sound_in::tests::capture_loop_keeps_real_time
+
+test result: FAILED. 15 passed; 3 failed; 0 ignored; 0 measured; 138 filtered out; finished in 71.84s
+
+ 9:57  up 59 mins, 1 user, load averages: 4.70 7.38 8.50
+sort: Broken pipe
+runner           75243 209.2  0.3 34232000  41024   ??  R     9:51AM   4:07.47 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -prot
+root               966  37.3  0.2 35490960  34412   ??  R<    9:00AM   5:20.11 /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T/provjobd2441
+runner             551  17.8  0.3 34037784  41660   ??  Ss    8:59AM   0:10.31 /System/Applications/Weather.app/Contents/PlugIns/WeatherWidg
+root               154   9.7  0.1 33710068  13004   ??  Ss    8:58AM   0:07.43 /usr/libexec/runningboardd
+root               122   6.6  0.1 33705972  15108   ??  Ss    8:58AM   0:30.52 /usr/libexec/opendirectoryd
+exit 0
