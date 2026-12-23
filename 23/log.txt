@@ -1,0 +1,6 @@
+== arm64: vorbis
+== arm64: lame
+== arm64: zimg
+== arm64: dav1d
+== arm64: ffmpeg
+exit 0
