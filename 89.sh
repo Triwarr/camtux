@@ -25,5 +25,9 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-cliclick c:887,577; sleep 1; me upd 6; key l; mee upd; key k; shot ui0 0.5
-cliclick c:571,95; shot ui1 1; cliclick c:640,278 w:1200 c:796,577; shot ui2 1.5; cliclick c:830,555; shot ui3 3; shot ui4 6; procs; T 6 osascript -e 'tell application "System Events" to get frontmost of process "camtux"'; ls -la /Applications | grep -i camtux; stat -f %Sm /Applications/CamTux.app/Contents/MacOS/camtux; ls -d $TMPDIR/camtux* 2>/dev/null
+qn
+st ~/demo/demo.camtux; cliclick c:960,900; key l; sleep 1.5; key k; key s; sleep 0.5; echo ~/ex/q.mp4 >/tmp/panel.txt; key e "command down"; sleep 1; cliclick c:836,687; sleep 5; T 6 osascript -e 'tell application "CamTux" to quit'; shot xq1 1.5; cliclick c:984,565; shot xq2 1.5; cliclick c:906,555; for i in 1 2 3 4 5; do sleep 1; echo "t$i $(procs | wc -l)"; done; procs; ls -la ~/ex | grep -E "q.mp4|part"
+pkill -f test-feed.py; sleep 1; (nohup python3 $REPO/packaging/test-feed.py $REPO/dist 8765 bad >/dev/null 2>&1 &); sleep 3; rm -f ~/Library/Application\ Support/camtux/updates.json
+open -n -a CamTux --env CAMTUX_REC_TEST=1 --env CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest; shot xb0 6; cliclick c:784,590; shot xb1 6; pkill -f test-feed.py; ls -la /Applications | grep -i camtux; mount | grep -i camtux-upd
+key q "command down"; sleep 2; procs
+open -n -a CamTux --env CAMTUX_REC_TEST=1 --env CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest; shot xb2 6; cliclick c:571,95 w:800 c:640,278; shot xb3 3
