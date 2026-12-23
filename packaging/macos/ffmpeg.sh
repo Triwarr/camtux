@@ -55,7 +55,9 @@ build() {
   local CM=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR="$ARCH" -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_PREFIX_PATH="$P" -DCMAKE_FIND_FRAMEWORK=NEVER)
 
   echo "== $ARCH: x264"
-  (mkdir "$B/x264" && cd "$B/x264" && CC="clang" "$SRC/x264/configure" --prefix="$P" --host=$HOST --enable-static --enable-pic --disable-cli --disable-opencl --extra-cflags="$FL" --extra-asflags="$FL" --extra-ldflags="$FL" && make -s -j"$JOBS" && make -s install) > "$B/x264.log" 2>&1 || { tail -40 "$B/x264.log"; exit 1; }
+  # (on Intel the assembler is nasm, which doesn't know clang's options)
+  local AS=(); [ "$ARCH" = arm64 ] && AS=(--extra-asflags="$FL")
+  (mkdir "$B/x264" && cd "$B/x264" && CC="clang" "$SRC/x264/configure" --prefix="$P" --host=$HOST --enable-static --enable-pic --disable-cli --disable-opencl --extra-cflags="$FL" "${AS[@]+"${AS[@]}"}" --extra-ldflags="$FL" && make -s -j"$JOBS" && make -s install) > "$B/x264.log" 2>&1 || { tail -40 "$B/x264.log"; exit 1; }
   echo "== $ARCH: libvpx"
   local VT=x86_64-darwin23-gcc; [ "$ARCH" = arm64 ] && VT=arm64-darwin23-gcc
   (mkdir "$B/vpx" && cd "$B/vpx" && CC="clang" CXX="clang++" "$SRC/libvpx/configure" --target=$VT --prefix="$P" --enable-static --disable-shared --enable-pic --disable-examples --disable-tools --disable-docs --disable-unit-tests --enable-vp9-highbitdepth --extra-cflags="$FL" --extra-cxxflags="$FL" && make -s -j"$JOBS" && make -s install) > "$B/vpx.log" 2>&1 || { tail -40 "$B/vpx.log"; exit 1; }
