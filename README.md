@@ -62,7 +62,7 @@ please [report](https://github.com/Triwarr/camtux/issues) what doesn't work.
 
 **Updates:** CamTux looks for a newer release when it starts and offers to install it (Update,
 Later or Skip this version). **Help > Download the latest version** does it on demand, and the
-startup check can be switched off there. The check asks GitHub for the latest version number;
+startup check can be switched off there. **Help > What's new** shows the changelog. The check asks GitHub for the latest version number;
 nothing about you or your projects is sent. In a terminal: `camtux --update`.
 
 ## Screenshots

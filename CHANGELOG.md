@@ -9,6 +9,9 @@ what comes out of the sound card.
 **CamTux for the Mac** (beta): recording, editing and exporting on macOS 14.2 or newer, on Apple
 silicon and Intel. It is new, so please report what doesn't work.
 
+**The changelog in CamTux**: the update window has a button for it, and so has the Help menu. It
+shows what changed in every version.
+
 Playback
 - Picture and sound start together, when both are ready, and go by one clock. Before, the clock
   ran while the video and sound were still being opened: a black start, no sound at first, and
@@ -72,6 +75,11 @@ Windows
 Help
 - A new Help menu: a shortcuts window with keys you can read at a glance, the guide, reporting a
   problem, updates, and About
+
+Tidiness
+- Nothing goes on running when CamTux has closed, however it closed. With ffmpeg 8.1 a helper
+  could stay behind and keep a processor busy
+- The icons look the same on every system
 
 ## 0.10.1 — 2026-12-22
 
