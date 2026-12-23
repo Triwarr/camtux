@@ -62,11 +62,8 @@ for t in d['tracks']:
     if p.endswith('.mp4'): scr+=tl
     else: snd.setdefault(os.path.basename(p),[]).extend(tl)
 print('picture',[round(x,2) for x in scr])
-for n,l in snd.items():
+for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-cliclick c:331,459
-for dev in "Apple Virtual Sound Device" "BlackHole 2ch" "Apple Virtual Sound Device"; do n=$((n+1)); echo "#### $dev"
-begin '{"countdown":0,"minimize":true}'; SwitchAudioSource -t output -s "$dev" >/dev/null; sleep 2; hot; sleep 15; hot; sleep 4; savep sy$n; shot aw$n 0; brief 1; syncrep ~/sy$n.camtux 100:60:60:180
-done; SwitchAudioSource -t output -s "BlackHole 2ch"
+cliclick c:36,246; shot ba1 1; ~/scroll 215 280 -20 15; shot ba2 1; ~/scroll 215 280 -20 15; shot ba3 1; ~/scroll 215 280 20 40
