@@ -1,0 +1,4 @@
+sys|kTCCServiceScreenCapture|2|4
+usr|kTCCServiceMicrophone|2|2
+same run, not restarted:
+exit 0

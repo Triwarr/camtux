@@ -1,5 +1,0 @@
-cleared
-usr|kTCCServiceMicrophone|2|2
-19089   ??  S      0:00.92 /Applications/CamTux.app/Contents/MacOS/camtux
---left
-exit 0
