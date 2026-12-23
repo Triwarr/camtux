@@ -34,5 +34,4 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cliclick kp:esc w:500; pkill -x camtux; sleep 1; open -a CamTux; sleep 4; shot ae0 0; area; cliclick c:552,309; shot ae1 8; cliclick c:762,738; sleep 3; cliclick m:560,400 w:500 c:560,243; shot ae2 1.5
-hot; shot ae3 3
+cliclick c:670,314 w:2000; shot aj1 0; ls -la ~/*.camtux; cp ~/t1.camtux $OUT/
