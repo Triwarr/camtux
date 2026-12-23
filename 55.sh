@@ -11,7 +11,10 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
 qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
-grep -A70 "Call graph" /tmp/dock.txt | sed -n 26,70p | sed 's/^[ +]*//' | cut -c1-150
-pgrep -lx camtux; pgrep -lf openAndSave; grep -A60 "Call graph" /tmp/os.txt | sed -n 26,60p | sed 's/^[ +]*//' | cut -c1-150
-P=$(pgrep -x camtux); T 25 sudo sample $P 2 -file /tmp/ct.txt | tail -3; grep -A70 "Call graph" /tmp/ct.txt | sed 's/^[ +]*//' | cut -c1-150| head -70
-shot z 0
+# st [file…]: start CamTux with the stand-in for the file panels
+st(){ open -n -a CamTux --env DYLD_INSERT_LIBRARIES=$HOME/tools/fake.dylib ${ENVS} "$@"; sleep 6; }
+# ex FMTX FMTY PATH : export to a format
+ex(){ echo "$3" > /tmp/panel.txt; key e "command down"; sleep 0.8; cliclick c:$1,$2 w:200; }
+wt(){ for i in $(seq 1 ${2:-120}); do pgrep -x ffmpeg >/dev/null || { sleep 1; pgrep -x ffmpeg >/dev/null || break; }; sleep 0.5; done; }
+st ~/demo/demo.camtux; mkdir -p ~/ex
+ex 774 427 $HOME/ex/a.mp4; shot ee0 0; cliclick c:836,687; shot ee1 0.5; shot ee2 2; time wt; shot ee3 1; ls -la ~/ex; cat /tmp/panel.log; uptime
