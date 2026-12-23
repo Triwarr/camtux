@@ -1,5 +1,0 @@
-dceeb17 WIP: tests on a Mac
-cargo 0
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 5m 31s
-installed
-exit 0
