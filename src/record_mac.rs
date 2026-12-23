@@ -234,6 +234,71 @@ mod tests {
         assert!(parse_cameras("nothing").is_empty());
     }
 
+    /// The screen, the microphone and what the Mac plays, all at once
+    /// (CAMTUX_REC_TEST: needs the permissions, and a virtual sound card that
+    /// feeds what is played back in as a microphone).
+    #[test]
+    fn everything_is_recorded_in_step() {
+        if std::env::var_os("CAMTUX_REC_TEST").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("camtux-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 0.2 s of a tone after 0.3 s
+        let beep = dir.join("beep.wav");
+        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,0.3,0.5),0.5*sin(2*PI*880*t),0)':s=48000:d=0.8"]).arg(&beep).status().unwrap().success());
+        let s = RecordSettings { mic: Some("default".into()), system_audio: true, countdown: 0, fps: 30, region: Region::Area(100, 80, 640, 360), out_root: dir.clone(), ..Default::default() };
+        let t0 = Instant::now();
+        let mut r = start(&s).expect("start");
+        eprintln!("REC started in {:.2} s, warnings {:?}", t0.elapsed().as_secs_f64(), r.warnings);
+        for wait in [1.0, 1.7] {
+            std::thread::sleep(Duration::from_secs_f64(wait));
+            let _ = crate::proc::command("afplay").arg(&beep).status();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let news = r.watch();
+        assert!(news.troubles.is_empty() && !news.over, "{:?}", news.troubles);
+        let f = r.stop();
+        eprintln!("REC {:?} {:?}", f.takes, f.troubles);
+        let screen = crate::media::probe(&f.file(Source::Screen).expect("the screen"), 1).unwrap();
+        eprintln!("REC screen {}x{} {:.2} s", screen.width, screen.height, screen.duration);
+        assert_eq!((screen.width, screen.height), (640, 360));
+        assert!(screen.duration > 4.0);
+        let (_, _, px) = crate::media::grab_frame(&f.file(Source::Screen).unwrap(), 1.0, 640, 360).unwrap();
+        let (lo, hi) = px.as_chunks::<4>().0.iter().fold((255, 0), |(l, h), p| (p[1].min(l), p[1].max(h)));
+        eprintln!("REC brightness {lo}..{hi}");
+        assert!(hi > 20, "the picture is black: no permission?");
+        let log = crate::media::load_cursor_log(&screen.cursor_log.clone().expect("a pointer log"));
+        eprintln!("REC pointer: {} samples, first {:?}", log.samples.len(), log.samples.first().map(|s| (s.0, s.1, s.2)));
+        assert!(!log.samples.is_empty());
+        // both sounds have both beeps, at the same moments
+        let mut heard = vec![];
+        for src in [Source::System, Source::Microphone] {
+            let Some(t) = f.takes.iter().find(|t| t.source == src) else {
+                eprintln!("REC no {}", src.label());
+                continue;
+            };
+            let m = crate::media::probe(&t.file, 1).unwrap();
+            let o = crate::media::ffmpeg().arg("-i").arg(&t.file).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
+            let (mut on, mut quiet) = (vec![], 48000);
+            for (i, b) in o.stdout.as_chunks::<4>().0.iter().enumerate() {
+                quiet += 1;
+                if f32::from_le_bytes(*b).abs() > 0.05 {
+                    if quiet > 4800 {
+                        on.push(t.offset + i as f64 / 48000.0);
+                    }
+                    quiet = 0;
+                }
+            }
+            eprintln!("REC {} {:.2} s, starts {:.3}, beeps at {on:.3?}", src.label(), m.duration, t.offset);
+            heard.push(on);
+        }
+        assert_eq!(heard.len(), 2, "a sound is missing");
+        assert!(heard.iter().all(|h| h.len() == 2), "{heard:?}");
+        assert!(heard[0].iter().zip(&heard[1]).all(|(a, b)| (a - b).abs() < 0.08), "{heard:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parts_of_a_screen_are_in_its_own_pixels() {
         let s = |area, primary| Screen { name: String::new(), area, primary };

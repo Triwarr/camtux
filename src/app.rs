@@ -711,6 +711,12 @@ impl App {
         });
         app.tools_rx = Some(rx);
         app.open_files(open);
+        // (from its disk image, or the hidden copy macOS makes of a download,
+        // it can't keep its permissions nor update itself)
+        #[cfg(target_os = "macos")]
+        if crate::mac::app_bundle().is_some_and(|a| a.starts_with("/Volumes") || a.components().any(|c| c.as_os_str() == "AppTranslocation")) {
+            app.add_error("CamTux isn't in your Applications folder yet. Close it, drag CamTux to Applications, and start it from there: otherwise macOS forgets that CamTux may record the screen.".into());
+        }
         app
     }
 
