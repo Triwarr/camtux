@@ -1,4 +1,0 @@
-45:50: syntax error: A “}” can’t go after this number. (-2740)
-45:49: syntax error: A “}” can’t go after this number. (-2740)
-45:49: syntax error: A “}” can’t go after this number. (-2740)
-exit 1
