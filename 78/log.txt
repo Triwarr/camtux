@@ -1,2 +1,0 @@
--rwxr-xr-x  1 runner  staff  27568 Dec 23 10:52 /Users/runner/scr
-exit 0
