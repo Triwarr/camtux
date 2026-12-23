@@ -34,4 +34,18 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cliclick c:470,588 w:500 c:433,589 w:500; shot am1 0.3; date; cliclick c:400,711; shot am2 1; shot am3 3; uptime; left | cut -c1-120
+# conf '{"countdown":0}' : change record settings, only while CamTux is closed
+conf() { python3 - "$1" <<'P'
+import json,sys,os
+f=os.path.expanduser('~/Library/Application Support/camtux/settings.json'); d=json.load(open(f)); d['record'].update(json.loads(sys.argv[1])); json.dump(d,open(f,'w'))
+P
+}
+begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
+brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
+key() { osascript -e "tell application \"System Events\" to key code $1"; }
+begin '{"countdown":5,"minimize":false}'
+hot; sleep 1; key 53; shot ar1 1; sleep 5; pgrep -f "Capture screen" >/dev/null && echo "ESC (osascript) DID NOT cancel" || echo "Esc cancelled"
+hot; sleep 1; cliclick kp:esc; shot ar2 1; sleep 5; pgrep -f "Capture screen" >/dev/null && { echo "cliclick esc did not cancel"; hot; sleep 5; } || echo "cliclick esc cancelled"
+begin '{"countdown":3,"minimize":false}'
+cliclick c:343,78 w:1500 c:400,594 w:5000; open -a TextEdit; sleep 1.5; cliclick -e 100 m:200,200 w:400 m:400,300 w:400 c:300,250 w:400 m:500,400 w:500; shot ar3 0; open -a CamTux; sleep 1.5; shot ar4 0; cliclick c:357,78; shot ar5 5; brief 1; left | cut -c1-90
+d=$(latest); ffmpeg -v error -y -i $d/screen.mp4 -vf "select='eq(mod(n,20),0)',crop=720:520:0:0,scale=480:-1,tile=4x5" -frames:v 1 $OUT/tiles.jpg; cat $d/cursor.json | head -c 700
