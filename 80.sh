@@ -25,11 +25,4 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-cliclick c:904,568; shot play 8; T 5 osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'; T 8 osascript -e 'tell application "QuickTime Player" to get name of every window'; T 5 osascript -e 'tell application "QuickTime Player" to quit'; pgrep -x "QuickTime Player" && pkill -x "QuickTime Player"
-# AVFoundation playability of exports
-cat > ~/tools/av.swift <<'X'
-import AVFoundation
-for p in CommandLine.arguments.dropFirst() { let a = AVURLAsset(url: URL(fileURLWithPath: p)); let s = DispatchSemaphore(value: 0)
- Task { let ok = (try? await a.load(.isPlayable)) ?? false; let d = (try? await a.load(.duration).seconds) ?? -1; print(p.split(separator: "/").last!, "playable", ok, d); s.signal() }; s.wait() }
-X
-cd ~/tools; T 90 swiftc av.swift -o av 2>&1 | grep error; T 30 ./av ~/ex/*.*
+P=$(pgrep -x camtux | head -1); T 25 sudo sample $P 2 -file /tmp/ct.txt >/dev/null 2>&1; grep -A80 "Call graph" /tmp/ct.txt | sed 's/^[ +!:|]*//' | cut -c1-130| grep -iE "about|icon|XPC|menu|sleep" | head -20; sleep 20; pgrep -x camtux; shot ab3 0
