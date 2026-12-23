@@ -1,0 +1,73 @@
+[1m[92m   Compiling[0m probe v0.1.0 (/Users/runner/probe)
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 0.84s
+1798025303340 host
+1798025306399 default_output_device
+1798025309651 default_output_config
+1798025312801 description
+Ok("BlackHole 2ch")
+1798025315901 build
+1798025319085 play
+1798025322111 end
+1798025325268 after
+Wed Dec 23 11:28:45 UTC 2026
+Filtering the log data using "subsystem == "com.apple.TCC" AND composedMessage CONTAINS "AUTHREQ_CTX" AND composedMessage CONTAINS "Microphone""
+Timestamp               Ty Process[PID:TID]
+2026-12-23 11:28:26.417 Df tccd[425:b56bb] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1778.224, function=<private>, service=kTCCServiceMicrophone, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-23 11:28:35.920 Df tccd[425:b56bb] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1778.227, function=<private>, service=kTCCServiceMicrophone, preflight=no, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-23 11:28:45.303 Df tccd[425:b56bb] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1778.228, function=<private>, service=kTCCServiceMicrophone, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-23 11:28:45.443 Df tccd[425:b56bb] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1778.231, function=<private>, service=kTCCServiceMicrophone, preflight=no, query=1, client_dict=(null), daemon_dict=<private>
+/Users/runner/work/_temp/in/113.sh: line 5: 49916 Terminated: 15          log stream --style compact --predicate 'subsystem=="com.apple.TCC" AND eventMessage CONTAINS "AUTHREQ_CTX" AND eventMessage CONTAINS "Microphone"' > ~/tcc.log 2>&1
+fn configure_stream_format_and_buffer(
+    audio_unit: &mut AudioUnit,
+    config: StreamConfig,
+    sample_format: SampleFormat,
+    scope: Scope,
+    element: Element,
+    device_id: AudioDeviceID,
+) -> Result<(), Error> {
+    // Set the stream format using stream-specific scope/element
+    // - Input streams: scope=Output, element=Input (configuring output format of input element)
+    // - Output streams: scope=Input, element=Output (configuring input format of output element)
+    let asbd = asbd_from_config(config, sample_format);
+    audio_unit.set_property(kAudioUnitProperty_StreamFormat, scope, element, Some(&asbd))?;
+
+    // Configure device buffer size if requested
+    if let BufferSize::Fixed(buffer_size) = config.buffer_size {
+        // Pre-validate against the hardware range so callers get a human-readable error.
+        if let Ok(SupportedBufferSize::Range { min, max }) =
+            get_io_buffer_frame_size_range(device_id)
+        {
+            if !(min..=max).contains(&buffer_size) {
+                return Err(Error::with_message(
+                    ErrorKind::UnsupportedConfig,
+                    format!(
+                        "Buffer size {buffer_size} is not in the supported range {min}..={max}"
+                    ),
+                ));
+            }
+        }
+        // IMPORTANT: Buffer frame size is a DEVICE-LEVEL property, not stream-specific.
+        // Unlike stream format above, we ALWAYS use Scope::Global + Element::Output
+        // for device properties, regardless of whether this is an input or output stream.
+        // This is consistent with other device properties like:
+        // - kAudioOutputUnitProperty_CurrentDevice
+        // - kAudioDevicePropertyBufferFrameSizeRange
+        // The Element::Output here doesn't mean "output stream only" - it's the
+        // canonical element used for device-wide properties in Core Audio.
+        audio_unit.set_property(
+            kAudioDevicePropertyBufferFrameSize,
+            Scope::Global,
+            Element::Output,
+            Some(&buffer_size),
+        )?;
+    }
+
+    Ok(())
+}
+/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/coreaudio-rs-0.14.2/src/audio_unit/macos_helpers.rs:15:    kAudioOutputUnitProperty_CurrentDevice, kAudioOutputUnitProperty_EnableIO,
+/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/coreaudio-rs-0.14.2/src/audio_unit/macos_helpers.rs:121:            kAudioOutputUnitProperty_EnableIO,
+/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/coreaudio-rs-0.14.2/src/audio_unit/macos_helpers.rs:130:            kAudioOutputUnitProperty_EnableIO,
+/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/coreaudio-rs-0.14.2/src/audio_unit/mod.rs:27:    AudioUnit as InnerAudioUnit, AudioUnitGetProperty, AudioUnitInitialize, AudioUnitSetProperty,
+/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/coreaudio-rs-0.14.2/src/audio_unit/mod.rs:226:            try_os_status!(AudioUnitInitialize(self.instance));
+/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/coreaudio-rs-0.14.2/src/audio_unit/mod.rs:236:    /// AudioUnitInitialize to reinitialize it.
+exit 0
