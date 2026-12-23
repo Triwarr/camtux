@@ -1300,7 +1300,7 @@ fn font_picker(ui: &mut egui::Ui, family: &mut String) {
     let find_id = ui.scope_id().with("find a font");
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("font").width(130.0).height(320.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).selected_text(usual.unwrap_or(&base).to_string());
+            let combo = egui::ComboBox::from_id_salt("font").width(96.0).truncate().height(320.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).selected_text(usual.unwrap_or(&base).to_string());
             combo.show_ui(ui, |ui| {
                 let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
                 let r = ui.add(egui::TextEdit::singleline(&mut find).hint_text("Search").desired_width(200.0));
