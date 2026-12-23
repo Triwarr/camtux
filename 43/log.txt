@@ -1,0 +1,5 @@
+jump: gaps 0.000 s
+output audio device set to "Null Audio Device"
+output audio device set to "BlackHole 2ch"
+outp: gaps 0.000 s
+exit 0
