@@ -1,0 +1,11 @@
+133:EXTRALIBS=-lc++ 
+103c103
+< build arm64
+---
+> #build arm64
+== x86_64: x264
+Found NASM version 2.16.03 compiled on Dec 23 2026
+Minimum version is nasm-2.13
+If you really want to compile without asm, configure with --disable-asm.
+ff done 1
+exit 0
