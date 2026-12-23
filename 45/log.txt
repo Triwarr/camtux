@@ -1,0 +1,6 @@
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 3m 36s
+[1m[92m  Executable[0m unittests src/main.rs (target/release/deps/camtux-cfa9a662da67286b)
+target/release/deps/camtux-cfa9a662da67286b
+ 9:54  up 56 mins, 1 user, load averages: 10.26 10.34 9.63
+packaging/macos/desk-server.sh: line 32: 79160 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$(cat "in/$n.limit" 2>/dev/null || echo 120)" bash "$RUNNER_TEMP/in/$n.sh"
+exit 142
