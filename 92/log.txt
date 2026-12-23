@@ -1,0 +1,13 @@
+total 4208
+drwxr-xr-x   3 runner  staff       96 Dec 23 11:28 .
+drwxr-xr-x  29 runner  staff      928 Dec 23 11:28 ..
+-rw-r--r--   1 runner  staff  1226796 Dec 23 11:28 narration-2026-12-23_11-28-28.wav
+muted take from 3 s, stopped with the shortcut
+narration-2026-12-23_11-28-28.wav
+narration-2026-12-23_11-28-42.wav
+ 5514   ??  S      0:07.02 /Applications/CamTux.app/Contents/MacOS/camtux
+ 8105   ??  S      0:00.10 ffmpeg -hide_banner -loglevel error -nostdin -threads
+ 8144   ??  S      0:00.28 ffmpeg -hide_banner -loglevel error -nostdin -noaccur
+--left
+11:28  up  1:46, 1 user, load averages: 2.21 2.27 2.27
+exit 0
