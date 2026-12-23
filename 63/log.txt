@@ -1,9 +1,0 @@
-t1        0
-t2        0
-t3        0
-t4        0
-total 0
-drwx------   2 runner  staff    64 Dec 23 11:19 .
-drwxr-xr-x  42 runner  staff  1344 Dec 23 11:10 ..
-
-exit 0
