@@ -1,0 +1,10 @@
+camtux, false, true
+[0 17]
+Apple, CamTux
+[0 18]
+40:44: execution error: System Events got an error: Can’t get list 1 of process "Dock". Invalid index. (-1719)
+[1 19]
+[0 20]
+[0 21]
+Wed Dec 23 10:48:21 UTC 2026
+exit 1
