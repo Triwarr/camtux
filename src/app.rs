@@ -3250,7 +3250,7 @@ impl App {
             let mut open = true;
             egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
                 let room = (ctx.content_rect().height() - 110.0).max(200.0);
-                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| self.record_dialog_ui(ui));
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| self.record_dialog_ui(ui));
             });
             if !open {
                 self.rec_dialog = false;
