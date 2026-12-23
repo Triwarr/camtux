@@ -1073,7 +1073,10 @@ pub mod tests {
             }
         };
         check("sound card", Player::new(), 0.08);
-        check("ffplay", Player::with(|s| if s.is_none() { *s = ffplay() }), 0.6);
+        // (the Mac package has no ffplay)
+        if crate::media::tool_available("ffplay") {
+            check("ffplay", Player::with(|s| if s.is_none() { *s = ffplay() }), 0.6);
+        }
         assert!(bad.is_empty(), "not heard on time: {bad:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }

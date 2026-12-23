@@ -627,6 +627,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
+        let began = Instant::now();
         std::thread::spawn(move || {
             // 0.25 s of sound, then nothing (nothing playing) for 1 s
             for _ in 0..5 {
@@ -639,10 +640,12 @@ mod tests {
         });
         let mut progress = Vec::new();
         record_loop(&rx, &stop, &mut wav, Some(Duration::from_millis(150)), &mut progress).unwrap();
+        // (a busy test machine takes longer over the sleeps)
+        let real = began.elapsed().as_secs_f64();
         wav.update_header().unwrap();
         drop(wav);
         let secs = (std::fs::metadata(&p).unwrap().len() - 44) as f64 / (48000.0 * 4.0);
-        assert!((secs - 1.25).abs() < 0.2, "{secs} s for 1.25 s of real time");
+        assert!((secs - real).abs() < 0.2, "{secs} s for {real} s of real time");
         let text = String::from_utf8(progress).unwrap();
         assert!(text.lines().any(|l| l.starts_with("out_time_us=")), "{text}");
         let m = crate::media::probe(&p, 1).unwrap();
