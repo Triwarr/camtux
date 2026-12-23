@@ -10,9 +10,7 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 # me name secs [x y w h] : start measuring; mee name: wait
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
-T 8 osascript -e 'tell application "System Events" to tell process "camtux" to set size of window 1 to {960,600}'
-code 115; sleep 1; me small 12 700 180 64 36; code 49; mee small; code 49
-T 8 osascript -e 'tell application "System Events" to tell process "camtux" to set size of window 1 to {1440,930}'; sleep 1
-key q "command down"; shot q1 1.5; code 53; shot q2 1
-cliclick c:256,54; shot q3 1.5;  code 53; sleep 0.5
-T 10 osascript -e 'tell application "CamTux" to quit' 2>&1; shot q4 1.5
+qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
+qn
+open ~/demo/demo.camtux; sleep 6
+key e "command down"; shot e1 1.5; cliclick kp:esc; shot e2 1; cliclick c:1620,95; shot e3 1.5
