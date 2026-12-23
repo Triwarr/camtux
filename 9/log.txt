@@ -1,0 +1,8 @@
+[1m[92m   Compiling[0m emojis v0.6.4
+[1m[92m   Compiling[0m dirs v7.0.0
+[1m[92m   Compiling[0m unicode-bidi v0.3.18
+ls: target/release/camtux: No such file or directory
+ 9:10  up 11 mins, 1 user, load averages: 7.83 10.45 9.35
+5236 cargo build --release
+238
+exit 0
