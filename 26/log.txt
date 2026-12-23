@@ -1,0 +1,26 @@
+check_ldflags -Qunused-arguments
+test_ldflags -Qunused-arguments
+test_ld cc -Qunused-arguments
+test_cc -Qunused-arguments
+BEGIN /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test.c
+    1	int main(void){ return 0; }
+END /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test.c
+clang -D_ISOC11_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$(SRC_PATH)/compat/dispatch_semaphore -DPIC -arch arm64 -mmacosx-version-min=14.0 -I/Users/runner/work/camtux/camtux/work/ffmpeg-work/arm64/include -std=c17 -Werror=partial-availability -fno-common -fomit-frame-pointer -fPIC -pthrea
+clang -arch arm64 -mmacosx-version-min=14.0 -L/Users/runner/work/camtux/camtux/work/ffmpeg-work/arm64/lib -Wl,-dynamic,-search_paths_first -Wl,-no_warn_duplicate_libraries -Qunused-arguments -o /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test /var/folders/kl/lhh6k5f533nfshpqxfw
+ar rc /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test.a @/dev/null
+ar: @/dev/null: No such file or directory
+check_builtin stdbit stdbit.h assert.h static_assert(__STDC_VERSION_STDBIT_H__ >= 202311L, "Compiler lacks stdbit.h")
+test_code ld stdbit.h assert.h static_assert(__STDC_VERSION_STDBIT_H__ >= 202311L, "Compiler lacks stdbit.h") cc
+test_ld cc
+test_cc
+BEGIN /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test.c
+    1	#include <stdbit.h>
+    2	#include <assert.h>
+    3	int main(void) { static_assert(__STDC_VERSION_STDBIT_H__ >= 202311L, "Compiler lacks stdbit.h"); return 0; }
+END /var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test.c
+clang -D_ISOC11_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$(SRC_PATH)/compat/dispatch_semaphore -DPIC -arch arm64 -mmacosx-version-min=14.0 -I/Users/runner/work/camtux/camtux/work/ffmpeg-work/arm64/include -std=c17 -Werror=partial-availability -fno-common -fomit-frame-pointer -fPIC -pthrea
+/var/folders/kl/lhh6k5f533nfshpqxfwsbm7r0000gn/T//ffconf.U70RuobU/test.c:1:10: fatal error: 'stdbit.h' file not found
+    1 | #include <stdbit.h>
+      |          ^~~~~~~~~~
+1 error generated.
+exit 0
