@@ -1,5 +1,0 @@
-sys|kTCCServiceScreenCapture|0|4
-usr|kTCCServiceMicrophone|2|2
-sys|kTCCServiceScreenCapture|0|4
-usr|kTCCServiceMicrophone|2|2
-exit 0
