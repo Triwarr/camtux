@@ -11,7 +11,13 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
 qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
-ls -lat ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | head -20; ls -la ~/Library/Caches/camtux/crash.log
-ps -Ao pid,etime,pcpu,comm | grep -iE "icon|Dock$" 
-for q in $(pgrep -f iconservices); do T 20 sudo sample $q 1 -file /tmp/ic.txt >/dev/null 2>&1; echo "== $q"; grep -A200 "Call graph" /tmp/ic.txt | sed 's/^[ +]*//' | cut -c1-150| head -90; done
-log show --last 5m --predicate 'process == "camtux"' --style compact 2>/dev/null | tail -15 | cut -c1-250
+# st [file…]: start CamTux with the stand-in for the file panels
+st(){ open -n -a CamTux --env DYLD_INSERT_LIBRARIES=$HOME/tools/fake.dylib ${ENVS} "$@"; sleep 6; }
+# ex FMTX FMTY PATH : export to a format
+ex(){ echo "$3" > /tmp/panel.txt; key e "command down"; sleep 0.8; cliclick c:$1,$2 w:200; }
+wt(){ for i in $(seq 1 ${2:-120}); do pgrep -x ffmpeg >/dev/null || { sleep 1; pgrep -x ffmpeg >/dev/null || break; }; sleep 0.5; done; }
+cliclick c:826,568; shot of 4; cliclick c:904,568; shot op 5
+T 5 osascript -e 'tell application "Finder" to get name of every window'; T 6 osascript -e 'tell application "Finder" to close every window'; T 5 osascript -e 'tell application "QuickTime Player" to quit' ; pkill -x "QuickTime Player"
+open -a CamTux; cliclick c:962,568; sleep 1; key q "command down"; sleep 3; procs
+ffmpeg -v error -y -t 10 -i ~/clips/sync.mp4 -c copy ~/clips/s10.mp4; st ~/clips/s10.mp4
+i=0; for f in "774 480 mp3" "831 480 m4a" "889 480 ogg" "949 480 flac" "1008 480 wav" "896 427 gif" "836 427 webm"; do set -- $f; ex $1 $2 $HOME/ex/s.$3; shot fm_$3 0.3; done
