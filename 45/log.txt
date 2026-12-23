@@ -1,2 +1,0 @@
-usr|kTCCServiceMicrophone|2|2
-exit 0
