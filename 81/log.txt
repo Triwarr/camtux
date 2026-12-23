@@ -1,0 +1,13 @@
+== recording-2026-12-23_11-23-02: microphone.wav 
+   microphone.wav 5.194667 
+== recording-2026-12-23_11-23-29: cursor.json screen.mp4 
+   screen.mp4 11.200000 1024,768,30/1,336
+buttons 1 at 3.28 [200.0, 200.0]
+buttons 0 at 3.29 [200.0, 200.0]
+buttons 1 at 5.43 [400.0, 300.0]
+buttons 0 at 5.48 [400.0, 300.0]
+buttons 2 at 6.91 [300.0, 250.0]
+buttons 0 at 6.97 [300.0, 250.0]
+buttons 1 at 9.63 [600.0, 420.0]
+buttons 0 at 9.72 [600.0, 420.0]
+exit 0
