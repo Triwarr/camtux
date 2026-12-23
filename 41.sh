@@ -10,4 +10,6 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 # me name secs [x y w h] : start measuring; mee name: wait
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
-shot qt; T 20 open -a "QuickTime Player" ~/clips/sync.mp4; sleep 5; shot qt1; me qt 16 850 450 64 36; code 49; sleep 5; shot qt2 0;  mee qt;
+cliclick c:906,555; sleep 4; echo "after dont save:"; procs
+cd ~/clips; ffmpeg -v error -y -f lavfi -i "testsrc=s=1280x720:r=30:d=20:decimals=2" -c:v libx264 -preset ultrafast -pix_fmt yuv420p count.mp4
+open -a CamTux ~/clips/count.mp4; sleep 6; cliclick c:960,900; code 115; sleep 1; cliclick c:815,612; for i in 1 2 3 4 5 6; do shot c$i 0.7; done; code 49; shot c7 1
