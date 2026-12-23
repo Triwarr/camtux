@@ -34,4 +34,14 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-hot; sleep 3; shot an1 0; pkill -x "QuickTime Player"; sleep 1; open -a "QuickTime Player" ~/clap.mp4; sleep 4; cliclick c:150,250 w:300; osascript -e 'tell application "System Events" to key code 49'; sleep 2; cliclick m:900,600; shot an2 0; date; uptime; pgrep -f "Capture screen" >/dev/null && echo recording
+# conf '{"countdown":0}' : change record settings, only while CamTux is closed
+conf() { python3 - "$1" <<'P'
+import json,sys,os
+f=os.path.expanduser('~/Library/Application Support/camtux/settings.json'); d=json.load(open(f)); d['record'].update(json.loads(sys.argv[1])); json.dump(d,open(f,'w'))
+P
+}
+begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
+brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
+key() { osascript -e "tell application \"System Events\" to key code $1"; }
+d=$(ls -d ~/Movies/CamTux/*11-16-04); ffmpeg -v error -y -ss 9.5 -i $d/screen.mp4 -frames:v 1 -vf "scale=in_color_matrix=bt709:out_color_matrix=bt709,format=rgb24" $OUT/rec.png
+screencapture -x $OUT/scr.png; ls -la $OUT; system_profiler SPDisplaysDataType | head -30
