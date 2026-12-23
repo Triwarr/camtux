@@ -1,0 +1,13 @@
+--- Apple Virtual (tap)
+picture [1.57, 3.57, 5.57, 7.57, 9.57, 11.57, 13.57]
+system-audio.wav later than picture by ms: [100, 100, 100, 100, 100, 100, 100]
+picture [1.53, 3.57, 5.57, 7.57, 9.57, 11.53, 13.53]
+system-audio.wav later than picture by ms: [118, 85, 85, 85, 85, 118, 118]
+--- BlackHole, control
+ls: /Users/runner/sy4.camtux: No such file or directory
+--- the player itself, from its own movie: which latency do the devices report
+Apple Virtual Sound Device latency 0 safety 100 buffer 512
+Apple Virtual Sound Device latency 0 safety 100 buffer 512
+BlackHole 2ch latency 0 safety 0 buffer 512
+Null Audio Device latency 0 safety 0 buffer 512
+exit 0
