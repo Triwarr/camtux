@@ -1,4 +1,0 @@
--rwxr-xr-x  1 runner  staff  27415832 Dec 23 09:32 work/ffmpeg-work/build-arm64/ffmpeg/ffmpeg
-== x86_64: x264
-== x86_64: libvpx
-exit 0
