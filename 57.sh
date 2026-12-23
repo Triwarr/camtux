@@ -33,6 +33,5 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-pkill -x camtux; cd $REPO && bash packaging/macos/ci-setup.sh > ~/setup.log 2>&1; tail -3 ~/setup.log | cut -c1-200; tcc; SwitchAudioSource -c; SwitchAudioSource -c -t input
-open -a "QuickTime Player" ~/clap.mp4; shot w1 5
-osascript -e 'tell application "QuickTime Player" to get bounds of window 1'
+shot aa1 5; shot aa2 15; pgrep -lf camtux
+cliclick c:762,738; shot aa3 1; shot aa4 3
