@@ -1,0 +1,5 @@
+total 24
+drwxr-xr-x   3 runner  staff     96 Dec 23 10:43 .
+drwxr-xr-x  39 runner  staff   1248 Dec 23 10:42 ..
+-rw-r--r--   1 runner  staff  10064 Dec 23 10:43 recovered.camtux
+exit 0
