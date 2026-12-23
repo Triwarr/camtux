@@ -1,0 +1,4 @@
+45:48: syntax error: A “}” can’t go after this number. (-2740)
+qt: gaps 0.000 s
+/Users/runner/work/_temp/in/35.sh: line 3: 64797 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$@"
+exit 142

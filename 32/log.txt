@@ -1,4 +1,0 @@
-29.582851000
-sy: gaps 0.000 s
-10:53  up  1:25, 1 user, load averages: 7.35 6.12 5.98
-exit 0
