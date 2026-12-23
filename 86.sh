@@ -66,14 +66,5 @@ for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-begin '{"countdown":0,"minimize":true,"record_screen":false,"system_audio":false}'
-hot; sleep 5; shot ax1 0; hot; shot ax2 4; brief 1
-begin '{"countdown":0,"minimize":false,"record_screen":false,"system_audio":false,"mic":null}'
-hot; shot ax3 3
-begin '{"countdown":0,"minimize":true,"record_screen":true,"system_audio":false,"mic":null}'
-pkill -x "QuickTime Player"; pkill -x Preview; open -e "$REPO/README.md"; sleep 2; open -a CamTux; sleep 1
-hot; sleep 3; cliclick -e 60 m:200,200 w:300 c:200,200 w:1000 m:400,300 w:200 c:400,300 w:1000 rc:300,250 w:800; key 53; sleep 1; cliclick -e 60 m:600,420 c:600,420 w:1000; hot; sleep 5
-cliclick c:300,630; shot ax4 1; brief 1; cat $(latest)cursor.json | python3 -c "
-import json,sys; d=json.load(sys.stdin); p=0
-for s in d['samples']:
-  if s[3]!=p: print('buttons',s[3],'at',round(s[0],2),s[1:3]); p=s[3]"
+cliclick c:93,324 w:1500 c:412,355 w:1000
+(ffmpeg -v error -y -f avfoundation -pixel_format bgr0 -framerate 30 -i "Capture screen 0:BlackHole 2ch" -t 15 -vf crop=284:214:401:110 -c:v libx264 -preset ultrafast -crf 16 -c:a pcm_s16le $OUT/play.mkv >/dev/null 2>&1 &) ; sleep 2; cliclick c:498,355; sleep 14; shot bc1 0
