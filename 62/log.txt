@@ -1,6 +1,0 @@
-45395f353baad3cf94af18b9801687d1
--rw-r--r--  1 runner  staff  48 Dec 23 11:18 /Users/runner/ex/.a.mp4.camtux-part.mp4
-45395f353baad3cf94af18b9801687d1
- 9306     1    01:22 /Applications/CamTux.app/Contents/MacOS/camtux
-29:33: execution error: CamTux got an error: User canceled. (-128)
-exit 0
