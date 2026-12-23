@@ -1,0 +1,41 @@
+test record::mac::tests::everything_is_recorded_in_step ... REC started in 2.72 s, warnings []
+REC [Take { source: Screen, file: "/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T/camtux-rec-9514/recording-2026-12-23_10-29-34/screen.mp4", offset: 2.158462056, speed: 1.0 }, Take { source: Microphone, file: "/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T/camtux-rec-9514/recording-2026-12-23_10-29-34/microphone.wav", offset: 0.0, speed: 1.0 }, Take { source: System, file: "/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T/camtux-rec-9514/recording-2026-12-23_10-29-34/system-audio.wav", offset: 0.035208565, speed: 1.0 }] []
+REC screen 640x360 7.73 s
+REC brightness 0..0
+
+thread 'record::mac::tests::everything_is_recorded_in_step' (266171) panicked at src/record_mac.rs:270:9:
+the picture is black: no permission?
+FAILED
+test record::mac::tests::parts_of_a_screen_are_in_its_own_pixels ... ok
+test record::sync_tests::cursor_log_moves_onto_the_video_clock ... ok
+test record::take_tests::a_microphone_comes_back ... ok
+test record::take_tests::a_resting_pointer_does_not_creep ... ok
+test record::take_tests::files_say_what_they_are ... ok
+test record::take_tests::sound_card_clocks_are_measured ... ok
+test record::take_tests::the_sound_recorder ... ok
+test record::tests::first_sample_is_measured ... first sample after 0.653 s
+ok
+test sound_in::tests::capture_loop_keeps_real_time ... 
+thread 'sound_in::tests::capture_loop_keeps_real_time' (269030) panicked at src/sound_in.rs:645:9:
+1.523375 s for 1.25 s of real time
+--
+    record::mac::tests::everything_is_recorded_in_step
+    sound_in::tests::capture_loop_keeps_real_time
+
+test result: FAILED. 14 passed; 4 failed; 0 ignored; 0 measured; 141 filtered out; finished in 133.29s
+
+test player::tests::another_sound_card_takes_over ... 
+thread 'player::tests::another_sound_card_takes_over' (259434) panicked at src/player.rs:1164:9:
+only 13920 samples on the second one
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test player::tests::everything_plays_in_step ... SYNC from 0.9: ready in 235 ms; at 2.000 s: tone 2.000, video 2.048, box 2.048; tone ends 2.984; pictures at most 23 ms late, 17/s
+SYNC from 1.5: ready in 318 ms; at 2.000 s: tone 2.023, video 2.100, box 2.100; tone ends 3.016; pictures at most 56 ms late, 20/s
+SYNC heavy video: box at 2.031 s, 20 pictures/s
+ok
+test player::tests::sound_follows_the_clock ... ok
+--
+    player::tests::another_sound_card_takes_over
+    player::tests::the_sound_card_plays_in_step
+    record::mac::tests::everything_is_recorded_in_step
+exit 0
