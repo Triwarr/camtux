@@ -1,4 +1,0 @@
-44195     1    00:31 /Applications/CamTux.app/Contents/MacOS/camtux
-300.192188
-packaging/macos/desk-server.sh: line 32: 45116 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$(cat "in/$n.limit" 2>/dev/null || echo 120)" bash "$RUNNER_TEMP/in/$n.sh"
-exit 142
