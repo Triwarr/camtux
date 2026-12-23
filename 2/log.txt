@@ -1,0 +1,64 @@
+f74bdb9 WIP: Mac ffmpeg sources
++ HOMEBREW_NO_AUTO_UPDATE=1
++ brew install --cask blackhole-2ch
++ tail -4
+  [4mhttps://docs.brew.sh/Support-Tiers#tier-3[24m
+Please do not file Homebrew issues for problems specific to Tier 3.
+Ask the community on Homebrew Discussions:
+  [4mhttps://github.com/orgs/Homebrew/discussions[24m
++ HOMEBREW_NO_AUTO_UPDATE=1
++ brew install switchaudio-osx cliclick
++ tail -2
+Ask the community on Homebrew Discussions:
+  [4mhttps://github.com/orgs/Homebrew/discussions[24m
++ sudo killall coreaudiod
++ sleep 4
++ SwitchAudioSource -a
+BlackHole 2ch
+Null Audio Device
+BlackHole 2ch
+Null Audio Device
++ SwitchAudioSource -t output -s 'BlackHole 2ch'
+output audio device set to "BlackHole 2ch"
++ SwitchAudioSource -t input -s 'BlackHole 2ch'
+input audio device set to "BlackHole 2ch"
++ SYS='/Library/Application Support/com.apple.TCC/TCC.db'
++ USR='/Users/runner/Library/Application Support/com.apple.TCC/TCC.db'
++ sqlite3 '/Users/runner/Library/Application Support/com.apple.TCC/TCC.db' '.schema access'
++ head -30
+CREATE TABLE access (    service        TEXT        NOT NULL,     client         TEXT        NOT NULL,     client_type    INTEGER     NOT NULL,     auth_value  
++ for s in ScreenCapture Microphone Camera AudioCapture Accessibility PostEvent SystemPolicyAllFiles
++ grant kTCCServiceScreenCapture com.triwarr.camtux 0
++ local 'q=INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identif
++ sudo sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_versio
++ sqlite3 '/Users/runner/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,aut
++ for p in /bin/bash /bin/sh /usr/bin/osascript /opt/homebrew/bin/cliclick /usr/local/bin/cliclick /opt/hca/hosted-compute-agent '"$@"'
++ grant kTCCServiceScreenCapture /bin/bash 1
++ local 'q=INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identif
++ sudo sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_versio
++ sqlite3 '/Users/runner/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,aut
++ for p in /bin/bash /bin/sh /usr/bin/osascript /opt/homebrew/bin/cliclick /usr/local/bin/cliclick /opt/hca/hosted-compute-agent '"$@"'
++ grant kTCCServiceScreenCapture /bin/sh 1
++ local 'q=INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identif
++ sudo sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_versio
++ sqlite3 '/Users/runner/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,aut
++ for p in /bin/bash /bin/sh /usr/bin/osascript /opt/homebrew/bin/cliclick /usr/local/bin/cliclick /opt/hca/hosted-compute-agent '"$@"'
++ grant kTCCServiceScreenCapture /usr/bin/osascript 1
++ local 'q=INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identif
++ sudo sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_versio
++ sqlite3 '/Users/runner/Library/Application Support/com.apple.TCC/TCC.db' 'INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,aut
++ for p in /bin/bash /bin/sh /usr/bin/osascript /opt/homebrew/bin/cliclick /usr/local/bin/cliclick /opt/hca/hosted-compute-agent '"$@"'
++ grant kTCCServiceScreenCapture /opt/homebrew/bin/cliclick 1
+cut: stdout: Broken pipe
+/usr/local/bin/cliclick
+/usr/local/bin/SwitchAudioSource
+/usr/local/bin/cargo
+/usr/local/bin/cmake
+/usr/local/bin/ninja
+BlackHole 2ch
+Null Audio Device
+BlackHole 2ch
+Null Audio Device
+[1m[92m   Compiling[0m bytemuck v1.25.2
+[1m[92m   Compiling[0m yoke-derive v0.8.4
+exit 0
