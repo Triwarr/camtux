@@ -1,2 +1,0 @@
-qt: gaps 0.000 s
-exit 0
