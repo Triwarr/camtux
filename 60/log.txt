@@ -1,0 +1,6 @@
+46315   ??  S      0:01.81 /Applications/CamTux.app/Contents/MacOS/camtux
+47844   ??  S      0:00.06 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-2026-12-23_11-01-43/screen.mp4 -an -sn -vf tpad=stop=-1:stop_mode=clone,fps=30.000000:start_time=0,scale=320:240:flags=bilinear,format=rgba -f rawvideo -
+--left
+A: yellow button, back by the Dock
+B: area button
+exit 0

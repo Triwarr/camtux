@@ -1,3 +1,0 @@
-46315 /Applications/CamTux.app/Contents/MacOS/camtux
-46319 /bin/sh -c trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg camtux-keeper 46315
-exit 0
