@@ -1,0 +1,16 @@
+rt.log:thread 'player::tests::another_sound_card_takes_over' (187455) panicked at src/player.rs:1164:9:
+rt.log:FAILED
+rt.log:test player::tests::everything_plays_in_step ... SYNC from 0.9: ready in 131 ms; at 2.000 s: tone 2.000, video 2.018, box 2.018; tone ends 2.978; pictures at most 34 ms late, 22/s
+rt.log:SYNC from 1.5: ready in 122 ms; at 2.000 s: tone 2.016, video 2.019, box 2.019; tone ends 3.016; pictures at most 29 ms late, 21/s
+rt.log:SYNC heavy video: box at 2.036 s, 28 pictures/s
+rt.log:thread 'player::tests::the_sound_card_plays_in_step' (189481) panicked at src/player.rs:1077:9:
+rt.log:FAILED
+rt.log:REC System audio 7.34 s, starts 0.018, beeps at [2.337, 5.428]
+rt.log:REC Microphone 7.34 s, starts 0.000, beeps at [2.337, 5.428]
+rt.log:thread 'sound_in::tests::capture_loop_keeps_real_time' (192884) panicked at src/sound_in.rs:645:9:
+rt.log:FAILED
+rt.log:test result: FAILED. 15 passed; 3 failed; 0 ignored; 0 measured; 141 filtered out; finished in 70.92s
+full.log:test app::user_tests::the_shortcuts_window_reads_well ... FAILED
+ls: full.done: No such file or directory
+10:29  up 47 mins, 1 user, load averages: 3.93 5.34 4.88
+exit 0
