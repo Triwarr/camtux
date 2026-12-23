@@ -66,4 +66,7 @@ for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-cliclick c:36,363; shot ay1 1; cliclick c:600,560; shot ay2 1
+cliclick c:412,355 w:1000
+(ffmpeg -v error -y -f avfoundation -i ":BlackHole 2ch" -t 15 $OUT/p2.wav >/dev/null 2>&1 &) ; sleep 2; cliclick c:498,355; sleep 14; shot bd1 0
+cliclick c:660,434 w:800; shot bd2 0; (ffmpeg -v error -y -f avfoundation -i ":BlackHole 2ch" -t 6 $OUT/p3.wav >/dev/null 2>&1 &) ; sleep 1.5; cliclick c:498,355; sleep 5.5; shot bd3 0
+uptime
