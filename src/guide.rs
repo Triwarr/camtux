@@ -287,7 +287,7 @@ fn show(ui: &mut egui::Ui, blocks: &[Block], pictures: &mut HashMap<String, egui
                 if let Some(t) = pictures.get(name) {
                     let s = t.resolution_vec2();
                     let w = if *width > 0.0 { *width } else { s.x }.min(ui.available_width());
-                    ui.add(egui::Image::new(&*t).fit_to_exact_size(vec2(w, s.y * w / s.x)).corner_radius(6));
+                    ui.add(egui::Image::new(t).fit_to_exact_size(vec2(w, s.y * w / s.x)).corner_radius(6));
                 }
             }
             Block::Table(rows) => {
