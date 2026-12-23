@@ -25,4 +25,8 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-ls -laR ~/Library/Application\ Support/camtux/autosave ~/Library/Caches/camtux/autosave 2>/dev/null; grep -c panicked ~/Library/Caches/camtux/crash.log
+W(){ for i in 1 2 3 4 5 6 7 8; do sleep 0.5; [ -z "$(procs)" ] && { echo "$1: all gone after $i/2 s"; return; }; done; echo "$1: LEFT"; procs; }
+cliclick c:960,900; key l; sleep 2; key s; key k; sleep 0.5
+cliclick rc:1470,1035 w:1000 c:1440,979; shot dq1 2; cliclick c:936,555; sleep 1.5
+cliclick c:279,54; shot dq2 2.5; T 8 osascript -e 'tell application "CamTux" to quit'; shot dq3 3
+open ~/demo/demo.camtux; shot dq4 3; code 53; sleep 0.5; shot dq5 0
