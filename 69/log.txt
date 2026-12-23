@@ -1,6 +1,0 @@
-Wed Dec 23 11:09:23 UTC 2026
-11:09  up  1:27, 1 user, load averages: 1.83 1.88 2.12
-55783   ??  S      0:03.18 /Applications/CamTux.app/Contents/MacOS/camtux
-62666   ??  S      0:00.06 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protocol_whitelist file,pipe,fd -i /
---left
-exit 0

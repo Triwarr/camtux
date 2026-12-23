@@ -1,0 +1,29 @@
+A: stop after 0.8 s
+== recording-2026-12-23_11-13-55: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 0.300000 1024,768,30/1,9
+   microphone.wav 0.650667 
+   system-audio.wav 0.650667 
+B: at once again, twice in a row
+12 15
+== recording-2026-12-23_11-13-55: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 0.300000 1024,768,30/1,9
+   microphone.wav 0.650667 
+   system-audio.wav 0.650667 
+== recording-2026-12-23_11-14-01: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 3.200000 1024,768,30/1,96
+   microphone.wav 3.520000 
+   system-audio.wav 3.488000 
+== recording-2026-12-23_11-14-12: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 3.233333 1024,768,30/1,97
+   microphone.wav 3.498667 
+   system-audio.wav 3.509333 
+C: double press
+74109   ??  S      0:00.85 /Applications/CamTux.app/Contents/MacOS/camtux
+75521   ??  S      0:00.04 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protoc
+--left
+16
+== recording-2026-12-23_11-14-22: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 0.433333 1024,768,30/1,13
+   microphone.wav 0.693333 
+   system-audio.wav 0.693333 
+exit 0
