@@ -25,4 +25,7 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-P=$(pgrep -x camtux | head -1); T 25 sudo sample $P 2 -file /tmp/ct.txt >/dev/null 2>&1; grep -A80 "Call graph" /tmp/ct.txt | sed 's/^[ +!:|]*//' | cut -c1-130| grep -iE "about|icon|XPC|menu|sleep" | head -20; sleep 20; pgrep -x camtux; shot ab3 0
+open ~/demo/second.camtux; shot v1 2.5; procs
+key s; key l; sleep 1.5; key k; key s; sleep 0.5; key z "command down"; sleep 0.5; shot v2 0; key z "command down, shift down"; sleep 0.5; shot v3 0; qn
+ffmpeg -v error -y -stream_loop 9 -i ~/clips/sync.mp4 -c copy ~/clips/long.mp4; ffprobe -v error -show_entries format=duration -of csv=p=0 ~/clips/long.mp4
+open -a CamTux ~/clips/long.mp4; sleep 8; me long 225 700 300 64 36; code 49; mee long; ps -o rss=,pcpu= -p $(pgrep -x camtux); shot v4 0; code 49
