@@ -1,7 +1,0 @@
-sys|kTCCServiceScreenCapture|2|4
-usr|kTCCServiceMicrophone|0|2
-39247   ??  S      0:01.37 /Applications/CamTux.app/Contents/MacOS/camtux
-39897   ??  S      0:01.90 ffmpeg -hide_banner -loglevel error -nostats -y -progress pipe:2 -stats_period 0.1 -f avfoundation -capture_cursor 1 -framerate 30 -i Capture screen 0:none -vf crop=1024:768:0:0,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv -c:v libx264 -preset veryfast -tune zerolatency -crf 20 -force_key_frames expr:gte(t,n_forced) -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -r 30 -flush_packets 1 -movflags +hybrid_fragmented+frag_keyframe /Users/runner/Movies/CamTux/recording-2026-12-23_10-58-10/screen.mp4
-39898   ??  S      0:00.03 /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio system default /Users/runner/Movies/CamTux/recording-2026-12-23_10-58-10/system-audio.wav
---left
-exit 0
