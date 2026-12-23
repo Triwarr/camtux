@@ -9,7 +9,7 @@ with DSStore.open(sys.argv[1] + "/.DS_Store", "w+") as d:
     d["."]["bwsp"] = {
         "ShowStatusBar": False, "ShowToolbar": False, "ShowTabView": False, "ShowPathbar": False, "ShowSidebar": False,
         "ContainerShowSidebar": False, "PreviewPaneVisibility": False, "SidebarWidth": 0,
-        "WindowBounds": "{{300, 300}, {560, 380}}",
+        "WindowBounds": "{{300, 300}, {560, 440}}",
     }
     d["."]["icvp"] = {
         "viewOptionsVersion": 1, "backgroundType": 0, "backgroundColorRed": 1.0, "backgroundColorGreen": 1.0, "backgroundColorBlue": 1.0,
