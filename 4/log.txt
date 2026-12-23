@@ -1,4 +1,0 @@
-[1m[92m   Compiling[0m core-graphics v0.23.2
-[1m[92m   Compiling[0m idna_adapter v1.2.2
-ls: target/release/camtux: No such file or directory
-exit 1
