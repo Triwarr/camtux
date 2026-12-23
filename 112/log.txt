@@ -1,0 +1,35 @@
+[1m[92m   Compiling[0m probe v0.1.0 (/Users/runner/probe)
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 17.39s
+Wed Dec 23 11:27:40 UTC 2026
+1798025263652 host
+1798025266666 default_output_device
+1798025269933 default_output_config
+1798025272967 description
+Ok("BlackHole 2ch")
+1798025276069 build
+1798025279217 play
+1798025282335 end
+1798025285508 after
+24
+/Users/runner/work/_temp/in/112.sh: line 27: 48676 Terminated: 15          log stream --style compact --predicate 'subsystem=="com.apple.TCC" AND eventMessage CONTAINS "Microphone"' > ~/tcc.log 2>&1
+Filtering the log data using "subsystem == "com.apple.TCC" AND composedMessage CONTAINS "Microphone""
+Timestamp               Ty Process[PID:TID]
+2026-12-23 11:27:46.682 Df tccd[150:b4862] [com.apple.TCC:access] FORWARD: to=com.apple.tccd/501, request: {
+	TCCD_MSG_MESSAGE_OPTION_USAGE_STRING_POLICY_AUTHORIZED_BY_FORWARDER_KEY=false
+	require_purpose=<xpc_null>
+	service="kTCCServiceMicrophone"
+	function="TCCAccessRequest"
+	preflight=true
+	target_token={pid:48740, auid:501, euid:501}
+	TCCD_MSG_ID="1778.220"
+	background_session=false
+}
+2026-12-23 11:27:46.685 Df tccd[425:b4837] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1778.220, function=<private>, service=kTCCServiceMicrophone, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-23 11:27:56.083 Df tccd[150:b4c1f] [com.apple.TCC:access] FORWARD: to=com.apple.tccd/501, request: {
+	TCCD_MSG_MESSAGE_OPTION_USAGE_STRING_POLICY_AUTHORIZED_BY_FORWARDER_KEY=false
+	require_purpose=<xpc_null>
+	service="kTCCServiceMicrophone"
+	function="TCCAccessRequest"
+	preflight=false
+	target_token={pid:48740, auid:501, euid:501}
+exit 0
