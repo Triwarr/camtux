@@ -1,0 +1,17 @@
+2b after Don't save:
+--left
+3: Cmd+Q during recording
+--left
+4: Cmd+Q during countdown
+--left
+== recording-2026-12-23_11-32-24: cursor.json microphone.wav screen.mp4 system-audio.wav 
+   screen.mp4 4.266667 1024,768,30/1,128
+   microphone.wav 4.554667 
+   system-audio.wav 4.522667 
+5: SIGTERM (logout-like) during recording
+--left
+== recording-2026-12-23_11-32-52: microphone.wav screen.mp4 system-audio.wav times.json unfinished 
+   screen.mp4 4.066667 1024,768,30/1,122
+   microphone.wav 4.032000 
+   system-audio.wav 4.362667 
+exit 0
