@@ -1,5 +1,0 @@
-runner             412   0.0  0.2 34240872  27544   ??  S     9:29AM   0:01.77 /System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
-runner           52011   0.0  0.0 34122388    716   ??  S<   10:49AM   0:00.01 grep MacOS/Dock
-36511     1    08:22 /Applications/CamTux.app/Contents/MacOS/camtux
-10:49  up  1:21, 1 user, load averages: 2.97 3.31 5.23
-exit 0
