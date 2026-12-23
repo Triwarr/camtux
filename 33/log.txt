@@ -1,4 +1,0 @@
-base: gaps 0.000 s
-10:54  up  1:26, 1 user, load averages: 5.38 5.76 5.85
-/Users/runner/work/_temp/in/33.sh: line 3: 60780 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$@"
-exit 0
