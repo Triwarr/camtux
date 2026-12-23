@@ -1,0 +1,21 @@
+Wed Dec 23 11:13:05 UTC 2026
+11:13  up  1:30, 1 user, load averages: 2.49 2.43 2.33
+== /Users/runner/Movies/CamTux/recording-2026-12-23_11-09-47/
+total 153712
+drwxr-xr-x   6 runner  staff       192 Dec 23 11:13 .
+drwxr-xr-x  14 runner  staff       448 Dec 23 11:09 ..
+-rw-r--r--   1 runner  staff       230 Dec 23 11:13 cursor.json
+-rw-r--r--   1 runner  staff  38047788 Dec 23 11:13 microphone.wav
+-rw-r--r--   1 runner  staff    941760 Dec 23 11:13 screen.mp4
+-rw-r--r--   1 runner  staff  38049836 Dec 23 11:13 system-audio.wav
+screen.mp4: h264,636,362,60/1,197.866667,11872 
+microphone.wav: pcm_s16le,48000,2,0/0,198.165333,N/A 
+system-audio.wav: pcm_s16le,48000,2,0/0,198.176000,N/A 
+microphone.wav max_volume: -5.4 dB
+system-audio.wav max_volume: -5.4 dB
+1.55
+4
+9.9
+11.9
+13.9
+exit 0

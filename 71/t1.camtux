@@ -1,0 +1,1595 @@
+{
+  "version": 2,
+  "width": 1024,
+  "height": 720,
+  "fps": 30,
+  "background": [
+    0,
+    0,
+    0,
+    255
+  ],
+  "media": [
+    {
+      "id": 5,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-06-25/screen.mp4",
+      "kind": "Video",
+      "duration": 35.6,
+      "width": 1024,
+      "height": 720,
+      "has_audio": false,
+      "cursor_log": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-06-25/cursor.json",
+      "cursor_layer": false
+    },
+    {
+      "id": 8,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-06-25/microphone.wav",
+      "kind": "Audio",
+      "duration": 36.053333,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 11,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-06-25/system-audio.wav",
+      "kind": "Audio",
+      "duration": 36.058792,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 14,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-07-12/screen.mp4",
+      "kind": "Video",
+      "duration": 12.366667,
+      "width": 1024,
+      "height": 720,
+      "has_audio": false,
+      "cursor_log": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-07-12/cursor.json",
+      "cursor_layer": false
+    },
+    {
+      "id": 16,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-07-12/microphone.wav",
+      "kind": "Audio",
+      "duration": 12.608,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 18,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-07-12/system-audio.wav",
+      "kind": "Audio",
+      "duration": 12.597333,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 21,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-08-43/screen.mp4",
+      "kind": "Video",
+      "duration": 2.0,
+      "width": 1024,
+      "height": 720,
+      "has_audio": false,
+      "cursor_log": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-08-43/cursor.json",
+      "cursor_layer": false
+    },
+    {
+      "id": 23,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-08-43/microphone.wav",
+      "kind": "Audio",
+      "duration": 2.314667,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 25,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-08-43/system-audio.wav",
+      "kind": "Audio",
+      "duration": 2.314667,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 28,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-09-47/screen.mp4",
+      "kind": "Video",
+      "duration": 197.866667,
+      "width": 636,
+      "height": 362,
+      "has_audio": false,
+      "cursor_log": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-09-47/cursor.json",
+      "cursor_layer": false
+    },
+    {
+      "id": 30,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-09-47/microphone.wav",
+      "kind": "Audio",
+      "duration": 198.165333,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    },
+    {
+      "id": 32,
+      "path": "/Users/runner/Movies/CamTux/recording-2026-12-23_11-09-47/system-audio.wav",
+      "kind": "Audio",
+      "duration": 198.176,
+      "width": 0,
+      "height": 0,
+      "has_audio": true,
+      "cursor_log": null,
+      "cursor_layer": false
+    }
+  ],
+  "tracks": [
+    {
+      "id": 4,
+      "name": "Screen",
+      "muted": false,
+      "hidden": false,
+      "locked": false,
+      "clips": [
+        {
+          "id": 6,
+          "start": 0.0,
+          "duration": 35.6,
+          "src_in": 0.0,
+          "content": {
+            "Media": {
+              "media_id": 5
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 3,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 15,
+          "start": 35.6,
+          "duration": 12.366667,
+          "src_in": 0.0,
+          "content": {
+            "Media": {
+              "media_id": 14
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 13,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 22,
+          "start": 47.966667,
+          "duration": 2.0,
+          "src_in": 0.0,
+          "content": {
+            "Media": {
+              "media_id": 21
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 20,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 29,
+          "start": 49.966667,
+          "duration": 197.866667,
+          "src_in": 0.0,
+          "content": {
+            "Media": {
+              "media_id": 28
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.6100628,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 27,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Microphone",
+      "muted": false,
+      "hidden": false,
+      "locked": false,
+      "clips": [
+        {
+          "id": 9,
+          "start": 0.0,
+          "duration": 35.596030583,
+          "src_in": 0.45730241699999996,
+          "content": {
+            "Media": {
+              "media_id": 8
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 3,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 17,
+          "start": 35.6,
+          "duration": 12.298662333000001,
+          "src_in": 0.309337667,
+          "content": {
+            "Media": {
+              "media_id": 16
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 13,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 24,
+          "start": 47.966667,
+          "duration": 1.937537666,
+          "src_in": 0.377129334,
+          "content": {
+            "Media": {
+              "media_id": 23
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 20,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 31,
+          "start": 49.966667,
+          "duration": 197.90476862499997,
+          "src_in": 0.286348521043375,
+          "content": {
+            "Media": {
+              "media_id": 30
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 27,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 0.9998697143771598,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "System audio",
+      "muted": false,
+      "hidden": false,
+      "locked": false,
+      "clips": [
+        {
+          "id": 12,
+          "start": 0.0,
+          "duration": 35.595893708,
+          "src_in": 0.462898292,
+          "content": {
+            "Media": {
+              "media_id": 11
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 3,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 19,
+          "start": 35.6,
+          "duration": 12.291312291,
+          "src_in": 0.306020709,
+          "content": {
+            "Media": {
+              "media_id": 18
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 13,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 26,
+          "start": 47.966667,
+          "duration": 1.941697291,
+          "src_in": 0.372969709,
+          "content": {
+            "Media": {
+              "media_id": 25
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 20,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 1.0,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        },
+        {
+          "id": 33,
+          "start": 49.966667,
+          "duration": 197.90823712499997,
+          "src_in": 0.29457150796265463,
+          "content": {
+            "Media": {
+              "media_id": 32
+            }
+          },
+          "xform": {
+            "cx": 512.0,
+            "cy": 360.0,
+            "scale": 1.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "volume": 1.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "trans_in": null,
+          "trans_out": null,
+          "audio_fx": {
+            "noise_reduction": false,
+            "leveling": false,
+            "compressor": false,
+            "mono": false,
+            "bass": 0.0,
+            "treble": 0.0
+          },
+          "cursor": {
+            "highlight": false,
+            "color": [
+              255,
+              220,
+              40,
+              110
+            ],
+            "radius": 34.0,
+            "spotlight": false,
+            "spot_dim": 0.6,
+            "spot_radius": 170.0,
+            "magnify": false,
+            "mag_zoom": 2.0,
+            "mag_radius": 120.0,
+            "glow": false,
+            "left_click": "None",
+            "right_click": "None",
+            "click_color": [
+              255,
+              196,
+              0,
+              240
+            ],
+            "cursor_scale": 1.0,
+            "hide_cursor": false,
+            "shadow": false,
+            "smoothing": 0.0,
+            "click_sound": false,
+            "click_volume": 1.0
+          },
+          "link": 27,
+          "mute_audio": false,
+          "hide_video": false,
+          "envelope": [],
+          "speed": 0.9998645400850814,
+          "look": {
+            "brightness": 0.0,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "crop": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "corner": 0.0,
+            "border": 0.0,
+            "border_color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "shadow": 0.0,
+            "shadow_opacity": 0.6,
+            "chroma": false,
+            "chroma_color": [
+              0,
+              255,
+              0
+            ],
+            "chroma_tolerance": 0.35,
+            "temperature": 0.0,
+            "vignette": 0.0,
+            "blur_fill": false,
+            "lift": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "gamma": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "gain": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "lut": null,
+            "lut_mix": 1.0
+          },
+          "end_xform": null,
+          "behavior": null,
+          "anims": []
+        }
+      ]
+    }
+  ],
+  "zooms": [],
+  "next_id": 34,
+  "markers": [],
+  "app": "0.11.0"
+}
