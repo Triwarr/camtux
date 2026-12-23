@@ -25,8 +25,4 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-code 53; sleep 1
-for f in ~/ex/s.*; do echo "== $f: $(T 8 afinfo $f 2>&1 | grep -E "estimated duration|Error|failed" | head -1)"; rm -rf /tmp/ql; mkdir /tmp/ql; T 15 qlmanage -t -s 300 -o /tmp/ql $f >/dev/null 2>&1; ls /tmp/ql; echo "opens with: $(T 5 osascript -l JavaScript -e "ObjC.import('AppKit'); var u=\$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.fileURLWithPath('$f')); u.js ? u.path.js : 'NOTHING'")"; done
-echo "camtux: $(osascript -l JavaScript -e "ObjC.import('AppKit'); var u=\$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.fileURLWithPath('$HOME/demo/demo.camtux')); u.path.js")"
-mdls -name kMDItemKind -name kMDItemContentType ~/demo/demo.camtux
-T 8 osascript -e 'tell application "Finder" to get kind of (POSIX file "'$HOME'/demo/demo.camtux" as alias)'
+ls -laR ~/Library/Application\ Support/camtux/autosave ~/Library/Caches/camtux/autosave 2>/dev/null; grep -c panicked ~/Library/Caches/camtux/crash.log
