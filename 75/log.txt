@@ -1,0 +1,7 @@
+green: 0, 0, 1920, 1080, false, true
+back: 240, 36, 1440, 928, false, false
+yellow: 240, 36, 1440, 928, true, false
+dock: 240, 36, 1440, 928, false, false
+dbl title: 0, 25, 1920, 970, false, false
+dbl title again: 240, 36, 1440, 928, false, false
+exit 0
