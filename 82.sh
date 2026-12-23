@@ -43,8 +43,27 @@ P
 begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
 brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
 key() { osascript -e "tell application \"System Events\" to key code $1"; }
-pkill -x Preview; open -a "QuickTime Player" ~/clap.mp4; sleep 3; cliclick c:150,250; key 49
-begin '{"countdown":0,"minimize":true}'
-hot; sleep 12; P=$(pgrep -x camtux | head -1); kill -9 $(ps ax -o pid,command | grep "MacOS/camtux$" | grep -v grep | awk '{print $1}'); for i in 1 2 4 6; do sleep 1; echo "after $i"; left | cut -c1-110; done
-brief 1; cat $(latest)unfinished; echo; cat $(latest)times.json; echo
-open -a CamTux; shot au1 5; shot au2 3
+savep() { osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2.5; osascript -e 'tell application "System Events" to keystroke "g" using {command down, shift down}'; sleep 1.5; osascript -e "tell application \"System Events\" to keystroke \"$HOME/$1\""; sleep 1; cliclick kp:return; sleep 1; cliclick c:670,314; sleep 2; }
+syncrep() { python3 - "$1" "$2" <<'P'
+import json,sys,subprocess,re,os
+d=json.load(open(sys.argv[1])); crop=sys.argv[2]; med={m['id']:m for m in d['media']}
+def run(a): return subprocess.run(a,capture_output=True,text=True).stderr
+scr=[]; snd={}
+for t in d['tracks']:
+  for c in t['clips']:
+    k=c['content'].get('Media'); 
+    if not k: continue
+    m=med[k['media_id']]; p=m['path']; sp=c.get('speed',1) or 1
+    if p.endswith('.mp4'): on=[float(x) for x in re.findall(r'black_end:([\d.]+)',run(['ffmpeg','-hide_banner','-i',p,'-vf',f'crop={crop},blackdetect=d=0.05:pix_th=0.3:pic_th=0.9','-an','-f','null','-']))][:-1]
+    else:
+      o=run(['ffmpeg','-hide_banner','-i',p,'-af','silencedetect=n=-30dB:d=0.3','-f','null','-']); dur=c['src_in']+c['duration']*sp
+      on=[float(x) for x in re.findall(r'silence_end: ([\d.]+)',o)]
+    tl=[c['start']+(x-c['src_in'])/sp for x in on if c['src_in']<=x<c['src_in']+c['duration']*sp-0.05]
+    if p.endswith('.mp4'): scr+=tl
+    else: snd.setdefault(os.path.basename(p),[]).extend(tl)
+print('picture',[round(x,2) for x in scr])
+for n,l in ((n,l) for n,l in snd.items() if l):
+  print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
+P
+}
+cliclick c:36,363; shot ay1 1; cliclick c:600,560; shot ay2 1
