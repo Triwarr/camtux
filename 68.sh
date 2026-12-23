@@ -34,5 +34,5 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cat ~/Library/Application\ Support/camtux/settings.json; echo
-cliclick c:400,622; sleep 9; shot ag2 0; cliclick c:762,738; shot ag3 2; shot ag4 2; left; cliclick c:357,78; shot ag5 5; left; info
+cliclick -e 60 dd:443,264 w:200 dm:480,290 w:100 dm:550,320 w:100 dm:591,348 w:200 du:591,348; shot al1 1
+cliclick c:480,453; shot al2 1
