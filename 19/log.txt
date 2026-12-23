@@ -1,5 +1,0 @@
-== arm64: zimg
-== arm64: dav1d
-== arm64: ffmpeg
- 9:22  up 24 mins, 1 user, load averages: 19.40 15.80 12.56
-exit 0
