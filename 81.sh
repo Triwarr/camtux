@@ -43,15 +43,37 @@ P
 begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
 brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
 key() { osascript -e "tell application \"System Events\" to key code $1"; }
-quitc; sleep 1; cliclick c:541,419; sleep 1; left
-python3 - <<'P'
-import struct,zlib,os
-W,H=900,500; cols=[(255,255,255),(218,218,218),(128,128,128),(40,40,40),(255,0,0),(0,255,0),(0,0,255),(232,72,72),(56,189,164)]
-row=lambda c:b'\0'+b''.join(bytes(cols[x*len(cols)//W]) for x in range(W))
-raw=row(0)*H; c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d))
-open(os.path.expanduser('~/patch.png'),'wb').write(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>IIBBBBB',W,H,8,2,0,0,0))+c(b'IDAT',zlib.compress(raw))+c(b'IEND',b''))
+savep() { osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2.5; osascript -e 'tell application "System Events" to keystroke "g" using {command down, shift down}'; sleep 1.5; osascript -e "tell application \"System Events\" to keystroke \"$HOME/$1\""; sleep 1; cliclick kp:return; sleep 1; cliclick c:670,314; sleep 2; }
+syncrep() { python3 - "$1" "$2" <<'P'
+import json,sys,subprocess,re,os
+d=json.load(open(sys.argv[1])); crop=sys.argv[2]; med={m['id']:m for m in d['media']}
+def run(a): return subprocess.run(a,capture_output=True,text=True).stderr
+scr=[]; snd={}
+for t in d['tracks']:
+  for c in t['clips']:
+    k=c['content'].get('Media'); 
+    if not k: continue
+    m=med[k['media_id']]; p=m['path']; sp=c.get('speed',1) or 1
+    if p.endswith('.mp4'): on=[float(x) for x in re.findall(r'black_end:([\d.]+)',run(['ffmpeg','-hide_banner','-i',p,'-vf',f'crop={crop},blackdetect=d=0.05:pix_th=0.3:pic_th=0.9','-an','-f','null','-']))][:-1]
+    else:
+      o=run(['ffmpeg','-hide_banner','-i',p,'-af','silencedetect=n=-30dB:d=0.3','-f','null','-']); dur=c['src_in']+c['duration']*sp
+      on=[float(x) for x in re.findall(r'silence_end: ([\d.]+)',o)]
+    tl=[c['start']+(x-c['src_in'])/sp for x in on if c['src_in']<=x<c['src_in']+c['duration']*sp-0.05]
+    if p.endswith('.mp4'): scr+=tl
+    else: snd.setdefault(os.path.basename(p),[]).extend(tl)
+print('picture',[round(x,2) for x in scr])
+for n,l in ((n,l) for n,l in snd.items() if l):
+  print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
-pkill -x "QuickTime Player"; pkill -x TextEdit; open -a Preview ~/patch.png; shot at1 4; screencapture -x $OUT/scr.png
-ffmpeg -hide_banner -y -f avfoundation -framerate 30 -i "Capture screen 0:none" -frames:v 1 -vf "scale=in_color_matrix=auto:out_color_matrix=bt709,format=rgb24" $OUT/def.png 2>&1 | grep -iE "pixel|Stream|yuv|uyvy|bgr" | head
-for p in bgr0 uyvy422 nv12; do ffmpeg -hide_banner -v error -y -f avfoundation -pixel_format $p -framerate 30 -i "Capture screen 0:none" -frames:v 1 -vf format=rgb24 $OUT/$p.png 2>&1 | head -3; done
-ffmpeg -hide_banner -v error -y -f avfoundation -framerate 30 -i "Capture screen 0:none" -frames:v 1 -vf "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24" $OUT/def709.png
+}
+begin '{"countdown":0,"minimize":true,"record_screen":false,"system_audio":false}'
+hot; sleep 5; shot ax1 0; hot; shot ax2 4; brief 1
+begin '{"countdown":0,"minimize":false,"record_screen":false,"system_audio":false,"mic":null}'
+hot; shot ax3 3
+begin '{"countdown":0,"minimize":true,"record_screen":true,"system_audio":false,"mic":null}'
+pkill -x "QuickTime Player"; pkill -x Preview; open -e "$REPO/README.md"; sleep 2; open -a CamTux; sleep 1
+hot; sleep 3; cliclick -e 60 m:200,200 w:300 c:200,200 w:1000 m:400,300 w:200 c:400,300 w:1000 rc:300,250 w:800; key 53; sleep 1; cliclick -e 60 m:600,420 c:600,420 w:1000; hot; sleep 5
+cliclick c:300,630; shot ax4 1; brief 1; cat $(latest)cursor.json | python3 -c "
+import json,sys; d=json.load(sys.stdin); p=0
+for s in d['samples']:
+  if s[3]!=p: print('buttons',s[3],'at',round(s[0],2),s[1:3]); p=s[3]"
