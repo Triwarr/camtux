@@ -17,4 +17,21 @@ hot() { osascript -e 'tell application "System Events" to key code 19 using {com
 quitc() { osascript -e 'tell application "CamTux" to activate' -e 'delay 0.5' -e 'tell application "System Events" to keystroke "q" using command down'; }
 discard() { cliclick c:470,438 w:800 c:500,450 w:500; }
 beep() { ( afplay ~/beep.wav >/dev/null 2>&1 & ); }
-fresh; screenok; open -a CamTux; sleep 4; discard; cliclick c:343,78 w:1500 c:438,220 w:400 c:560,359 w:500 c:530,427 w:500; shot t0 0.5; cliclick c:400,594; shot t1 2; cliclick c:452,323; shot t2 4.5; shot t3 2; beep; sleep 1; shot t4 1; tcc; left
+mkclap() { [ -f ~/clap.mp4 ] || ffmpeg -v error -y -f lavfi -i "color=black:s=640x360:r=60:d=${1:-600}" -f lavfi -i "aevalsrc='if(lt(mod(t,2),0.2),0.5*sin(2*PI*880*t),0)':s=48000:d=${1:-600}" -vf "drawbox=c=white:t=fill:enable='lt(mod(t,2),0.2)'" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest ~/clap.mp4; }
+# onsets in seconds: of white (crop w:h:x:y) in a video, and of sound in a wav
+von() { ffmpeg -hide_banner -i "$1" -vf "crop=$2,blackdetect=d=0.05:pix_th=0.3:pic_th=0.9" -an -f null - 2>&1 | grep -o 'black_end:[0-9.]*' | cut -d: -f2 | tr '\n' ' '; echo; }
+aon() { ffmpeg -hide_banner -i "$1" -af "silencedetect=n=-30dB:d=0.3" -f null - 2>&1 | grep -o 'silence_end: [0-9.]*' | cut -d' ' -f2 | tr '\n' ' '; echo; }
+starts() { python3 - "$HOME/Library/Application Support/camtux/autosave" <<'P'
+import sys,os,json,glob
+fs=sorted((f for f in glob.glob(sys.argv[1]+'/**/*',recursive=True) if os.path.isfile(f)),key=os.path.getmtime)
+for f in fs[-1:]:
+    try: d=json.load(open(f))
+    except Exception as e: print(f,e); continue
+    p=d.get('project',d); print(os.path.basename(f))
+    m={x.get('id'):x.get('path') or x.get('name') for x in p.get('media',[])} if isinstance(p.get('media'),list) else {}
+    for t in p.get('tracks',[]):
+        for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
+P
+}
+open -e "$REPO/README.md"; sleep 2; open -a CamTux; sleep 1
+cliclick c:343,78 w:1500 c:560,275 w:600; shot y1 0; cliclick c:480,342 w:600; shot y2 0
