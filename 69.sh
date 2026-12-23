@@ -25,6 +25,7 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-D(){ for i in $(seq 1 60); do pgrep -x camtux >/dev/null || break; sleep 1; done; echo "gone after $i s"; }
-D; open ~/demo/demo.camtux; sleep 6; cliclick c:960,900; key l; sleep 2; key k; key s; sleep 1.5; shot u1 0; key s "command down, shift down"; D; ls -la ~/Library/Application\ Support/camtux ~/Library/Caches/camtux | grep -iE "auto|recov|origin|lock"
-open -a CamTux; shot u2 6; procs
+defaults read com.apple.dock recent-apps | grep -E "file-label|_CFURLString\"|bundle" 
+# Dock positions: right-click on the CamTux icon with dot
+shot d0 0
+cliclick rc:1470,1035; shot d1 1.5; cliclick kp:esc; cliclick rc:1606,1035; shot d2 1.5; cliclick kp:esc
