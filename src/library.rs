@@ -288,8 +288,9 @@ pub fn save_user(p: &Project, ids: &[crate::model::Id], name: &str, replace: boo
 }
 
 /// Put `a` into `p` at time `t0`, on tracks from `first_track` upwards that
-/// are free there (new tracks when needed). Returns the new clip ids.
-pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
+/// are free there (new tracks when needed). `on`: the track it was dropped
+/// on; else it goes above everything. Returns the new clip ids.
+pub fn insert(p: &mut Project, a: &Asset, t0: f64, on: Option<usize>) -> Vec<crate::model::Id> {
     let (sx, sy) = (p.width as f32 / a.canvas.0.max(1) as f32, p.height as f32 / a.canvas.1.max(1) as f32);
     let s = sx.min(sy);
     // media: reuse what's already in the project, add the rest
@@ -309,7 +310,7 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64) -> Vec<crate::model::Id> {
     let nlayers = a.clips.iter().map(|(l, _)| l.saturating_add(1)).max().unwrap_or(0).min(MAX_LAYERS);
     let mut tracks = vec![];
     // above everything visible there
-    let mut from = p.top_visible(t0, dur);
+    let mut from = on.unwrap_or_else(|| p.top_visible(t0, dur));
     for _ in 0..nlayers {
         let ti = loop {
             if from >= p.tracks.len() {
@@ -406,7 +407,7 @@ mod tests {
         a.clips.push((usize::MAX, far));
         let mut p = Project::default();
         let t = std::time::Instant::now();
-        let ids = insert(&mut p, &a, 0.0);
+        let ids = insert(&mut p, &a, 0.0, None);
         assert!(t.elapsed().as_secs() < 2);
         assert!(p.tracks.len() <= MAX_LAYERS + 2);
         assert_eq!(ids.len(), 2);
@@ -423,7 +424,7 @@ mod tests {
         let mut r = crate::render::Renderer::new(false);
         for a in &all {
             let mut p = Project { width: 1280, height: 720, ..Default::default() };
-            let ids = insert(&mut p, a, 2.0);
+            let ids = insert(&mut p, a, 2.0, None);
             assert_eq!(ids.len(), a.clips.len(), "{}", a.name);
             assert!(p.tracks.iter().all(|t| t.clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6)), "{} overlaps", a.name);
             let pm = r.render(&p, 2.0 + a.duration() / 2.0, 320);
@@ -432,9 +433,9 @@ mod tests {
         }
         // a second insert at the same time goes onto other tracks
         let mut p = Project::default();
-        insert(&mut p, &all[0], 0.0);
+        insert(&mut p, &all[0], 0.0, None);
         let n = p.tracks.len();
-        insert(&mut p, &all[0], 0.0);
+        insert(&mut p, &all[0], 0.0, None);
         assert!(p.tracks.len() > n);
     }
 }

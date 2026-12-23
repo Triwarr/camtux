@@ -5,14 +5,14 @@
 <h1 align="center">CamTux</h1>
 
 <p align="center">
-  <b>Screen recorder and video editor for Linux and Windows</b><br>
+  <b>Screen recorder and video editor for Linux, Windows and Mac</b><br>
   Record your screen, edit on a multi-track timeline, export. Written in Rust.
 </p>
 
 <p align="center">
   <a href="https://github.com/Triwarr/camtux/actions/workflows/ci.yml"><img src="https://github.com/Triwarr/camtux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg" alt="GNU GPL v3 licence"></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational.svg" alt="Linux and Windows">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20(beta)-informational.svg" alt="Linux, Windows and macOS (beta)">
   <a href="https://github.com/Triwarr/camtux/releases/latest"><img src="https://img.shields.io/github/v/release/Triwarr/camtux?label=download" alt="Latest release"></a>
 </p>
 
@@ -23,7 +23,7 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 
 ## Highlights
 
-- **Record** the screen on Linux (Wayland or X11) or Windows, together with the microphone,
+- **Record** the screen on Linux (Wayland or X11), Windows or a Mac, together with the microphone,
   system audio and webcam. Each source gets its own track, ready to edit.
 - **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
   markers, undo, autosave and crash recovery.
@@ -43,19 +43,28 @@ Get the latest version from the [**Releases page**](https://github.com/Triwarr/c
 |---|---|---|
 | **Linux** (x86-64) | `camtux-VERSION-linux-x86_64.tar.gz`: unpack and run `./install.sh` | `CamTux-VERSION-x86_64.AppImage`: `chmod +x` and run |
 | **Windows** 10/11 (x64) | `CamTux-VERSION-windows-x64-setup.exe` | `CamTux-VERSION-windows-x64-portable.zip`: unzip, run `camtux.exe` |
+| **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | `CamTux-VERSION-macos.dmg`: open it, drag CamTux to Applications | |
 
 On Linux CamTux uses your system's ffmpeg (`sudo pacman -S ffmpeg`; Wayland recording also
-needs `gstreamer gst-plugins-base gst-plugin-pipewire`). The Windows packages include
+needs `gstreamer gst-plugins-base gst-plugin-pipewire`). The Windows and Mac packages include
 FFmpeg. To build from source instead, see [Install](#install-cachyos--arch).
 
 **Windows says "Windows protected your PC"?** CamTux isn't signed with a paid certificate, so
 SmartScreen doesn't know it yet. Choose *More info*, then *Run anyway*. To be sure you have the
 real file, compare it with `SHA256SUMS.txt` on the Releases page (`certutil -hashfile FILE SHA256`).
 
+**macOS says it can't check CamTux?** CamTux isn't registered with Apple (that costs money every
+year), so after you download it macOS asks you to be sure: click *Done*, open **System Settings ›
+Privacy & Security**, scroll down and choose *Open Anyway*. The first time you record, switch CamTux
+on under **Screen & System Audio Recording** in the same place, then close CamTux and open it again.
+After an update macOS asks for that permission again. The Mac version is new and in **beta**:
+please [report](https://github.com/Triwarr/camtux/issues) what doesn't work.
+
 **Updates:** CamTux looks for a newer release when it starts and offers to install it (Update,
-Later or Skip this version). **Help > Download the latest version** does it on demand, and the
-startup check can be switched off there. The check asks GitHub for the latest version number;
-nothing about you or your projects is sent. In a terminal: `camtux --update`.
+Later or Skip this version). **Help > Look for updates** does it on demand, and the
+startup check can be switched off there. **Help > What's new** shows the changelog. The check asks
+GitHub for the latest version number; nothing about you or your projects is sent. In a terminal:
+`camtux --update`.
 
 ## Screenshots
 
@@ -83,13 +92,13 @@ Feature ideas come from Camtasia, CapCut, Premiere and DaVinci Resolve. Every li
 is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpeg filters).
 
 **Recording**
-- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11** and **Windows** (one screen, all of them, or a part that you draw on a picture of the screen)
+- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen)
 - Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
-- **`Ctrl+Shift+F9`** starts and stops a recording in any program (X11 and Windows; on Wayland bind `camtux --toggle-record` to a key)
+- **`Ctrl+Shift+F9`** starts and stops a recording in any program (X11 and Windows; `Shift+Command+2` on a Mac; on Wayland bind `camtux --toggle-record` to a key)
 - Hard to lose: a recorder that stops is started again, a microphone that is unplugged doesn't end the recording,
   the computer stays awake, and what was recorded before a crash or power cut is offered at the next start
-- On X11 and Windows a cursor log is recorded too, for cursor effects and click sounds (on X11 also an editable cursor)
-- Windows: microphone and system audio through WASAPI (system audio is loopback of any output), webcam through DirectShow
+- On X11, Windows and Mac a cursor log is recorded too, for cursor effects and click sounds (on X11 also an editable cursor)
+- Windows: microphone and system audio through WASAPI (system audio is loopback of any output), webcam through DirectShow. Mac: AVFoundation, and system audio through CoreAudio (macOS 14.6 or newer)
 - A recording lands on the timeline as one piece: cut or move the screen and its sound goes along (*Unlink* takes them apart)
 - Recordings are kept as separate files in your Videos folder; quitting or switching projects always waits until the take is in the project
 
@@ -119,7 +128,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Text in any script, also right to left, with emoji in the middle of it
 - **Emoji**: the full [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) set, searchable
 - **Library** of animated titles, lower thirds, chapters, calls to action, intros and outros, plus your own saved assets
-- **Cursor effects** (X11 and Windows recordings): highlight, spotlight, magnifier, click rings and ripples, an editable cursor, and **click sounds**
+- **Cursor effects** (X11, Windows and Mac recordings): highlight, spotlight, magnifier, click rings and ripples, an editable cursor, and **click sounds**
 - **Transitions**: 87 in 8 groups (dips, whips, spins, flips, cubes, wipes, shape irises, patterns, glitch/VHS) with live previews
 - Zoom-n-pan keyframes with a draggable frame on the canvas
 - Voice narration recorded over the timeline
@@ -173,9 +182,15 @@ Download the installer or the portable zip from the Releases page. To build it y
 install Rust, put `ffmpeg.exe`, `ffprobe.exe` and `ffplay.exe` on the PATH (or next to
 `camtux.exe`) and run `cargo build --release`.
 
+### Mac
+
+Download the disk image from the Releases page. To build it yourself: install Rust and ffmpeg
+(`brew install ffmpeg`) and run `cargo run --release`. `packaging/macos` has the scripts that build
+the app: `ffmpeg.sh` (its own ffmpeg) and `bundle.sh` (CamTux.app and the disk image).
+
 ### Start/stop recording from any program
 
-`Ctrl+Shift+F9` does it on X11 and Windows while CamTux is open. Wayland doesn't let programs
+`Ctrl+Shift+F9` does it on X11 and Windows while CamTux is open, `Shift+Command+2` on a Mac. Wayland doesn't let programs
 have such keys: add a custom shortcut in your desktop settings that runs:
 
 ```
@@ -183,6 +198,8 @@ camtux --toggle-record
 ```
 
 ## Keyboard shortcuts
+
+(On a Mac: Command instead of Ctrl.)
 
 | Key | Action |
 | --- | --- |
@@ -227,6 +244,8 @@ double-click a point to remove it.
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
 | `record_win.rs` | Windows recorders (gdigrab, WASAPI capture helper, DirectShow), toggle shortcut |
+| `record_mac.rs`, `mac.rs` | Mac recorders (AVFoundation), and what CamTux asks of macOS: permissions, the shortcut, files from the Finder |
+| `sound_card.rs` | Recording sound on Windows and the Mac: WASAPI and CoreAudio |
 | `proc.rs` | Starting helper programs (no console windows on Windows), checksums |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
@@ -239,9 +258,9 @@ Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos fo
 ## Known limitations
 
 - On Wayland the cursor is baked into the video (portals don't give apps cursor
-  positions), so cursor effects and click sounds only work on recordings made under X11
-  or Windows. The editable cursor layer needs X11.
-- On Windows the cursor is drawn into the video; effects and click sounds use the cursor log.
+  positions), so cursor effects and click sounds only work on recordings made under X11,
+  Windows or on a Mac. The editable cursor layer needs X11.
+- On Windows and the Mac the cursor is drawn into the video; effects and click sounds use the cursor log.
 - Auto captions need Whisper installed (see Install); everything runs locally.
 - Preview copies of videos (for quick jumping and playback) take some disk space: at most 10 GB
   in the cache folder. Until a new video's copy is ready, jumping in it is slower. Export always
@@ -273,6 +292,7 @@ Releases up to and including 0.9.0 were published under the MIT licence.
 - Emoji: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft, MIT licence. Downloaded on install; not included in this repository.
 - App icon: made for CamTux.
 - The Windows packages include [FFmpeg](https://ffmpeg.org) (GPL) from the [BtbN builds](https://github.com/BtbN/FFmpeg-Builds), run as separate programs.
+- The Mac app includes FFmpeg (GPL), built from source by `packaging/macos/ffmpeg.sh`, with x264, libvpx, Opus, Vorbis, LAME, zimg and dav1d.
 
 ---
 

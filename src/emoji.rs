@@ -48,12 +48,9 @@ pub fn download() -> Result<PathBuf, String> {
     let parent = dir.parent().ok_or("no data folder")?.to_path_buf();
     std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let tgz = parent.join("fluentui-emoji.tgz.part");
-    let st = crate::proc::command("curl")
-        .args(["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "-o"])
-        .arg(&tgz)
-        .arg(PACK_URL)
-        .status()
-        .map_err(|e| format!("curl: {e}"))?;
+    let mut c = crate::proc::command("curl");
+    c.args(["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "-o"]).arg(&tgz).arg(PACK_URL);
+    let st = crate::system::run(c).map_err(|e| format!("curl: {e}"))?.status;
     if !st.success() {
         let _ = std::fs::remove_file(&tgz);
         return Err("Could not download the emoji pack.".into());
@@ -70,12 +67,8 @@ pub fn download() -> Result<PathBuf, String> {
     tar.args(["xzf"]).arg(&tgz).arg("--strip-components=3");
     #[cfg(not(windows))]
     tar.args(["--no-same-owner", "--no-same-permissions"]);
-    let st = tar
-        .arg("-C")
-        .arg(&tmp)
-        .arg("package/icons/modern")
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
+    tar.arg("-C").arg(&tmp).arg("package/icons/modern");
+    let st = crate::system::run(tar).map_err(|e| format!("tar: {e}"))?.status;
     let _ = std::fs::remove_file(&tgz);
     if !st.success() {
         let _ = std::fs::remove_dir_all(&tmp);

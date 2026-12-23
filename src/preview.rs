@@ -139,6 +139,11 @@ fn safe_render(r: &mut Renderer, p: &Project, t: f64, w: u32) -> Option<tiny_ski
     }
 }
 
+/// How long it takes from a finished picture until it is on the screen, about:
+/// the window picks it up with its next frame, and the graphics card and the
+/// desktop each hold on to one.
+const SHOWN_AFTER: f64 = 0.034;
+
 /// A moment to draw again from the originals.
 struct Refine {
     project: Arc<Project>,
@@ -231,6 +236,8 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
     // (kept between playbacks: the machine doesn't get faster by pausing)
     let mut pace = Pace::new(PLAY_W);
     let mut limit = PLAY_W;
+    // how long drawing a picture takes, on average
+    let mut draw = 0.0f64;
     // what is on screen from preview copies, waiting to be drawn properly
     let mut rest: Option<Refine> = None;
     let mut req_no = 0u64;
@@ -338,8 +345,14 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
                 }
                 continue;
             };
-            let el = start.elapsed().as_secs_f64(); // (0 before the start)
+            // the picture is made for the moment it will be seen: it has to
+            // be drawn, handed over and shown first
             let a = Instant::now();
+            let ahead = SHOWN_AFTER + draw.min(0.05);
+            let el = match a.checked_duration_since(start) {
+                Some(d) => d.as_secs_f64() + ahead,
+                None => (ahead - (start - a).as_secs_f64()).max(0.0),
+            };
             // what is on time is drawn; a video that isn't keeps its last
             // picture, and never holds up the rest
             play_r.deadline = Some(a + Duration::from_secs_f64((frame_dur * 0.3).min(0.008)));
@@ -350,9 +363,12 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked) {
                 out.publish(pm, t, req_no);
             }
             // (waiting for a late video doesn't get shorter in a smaller size)
-            pace.took(a.elapsed().saturating_sub(play_r.take_waited()).as_secs_f64(), frame_dur);
+            let took = a.elapsed().saturating_sub(play_r.take_waited()).as_secs_f64();
+            draw += (took - draw) * 0.1;
+            pace.took(took, frame_dur);
             // sleep until the next frame is due
-            let due = start + Duration::from_secs_f64(((el / frame_dur + 1e-6).floor() + 1.0) * frame_dur);
+            let next = ((el / frame_dur + 1e-6).floor() + 1.0) * frame_dur - ahead;
+            let due = if next > 0.0 { start + Duration::from_secs_f64(next) } else { Instant::now() + Duration::from_millis(1) };
             std::thread::sleep(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
         }
     }

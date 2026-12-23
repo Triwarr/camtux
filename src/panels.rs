@@ -213,7 +213,7 @@ impl App {
         });
         match crate::extras::whisper_engine() {
             None => {
-                ui.label(RichText::new(if cfg!(windows) { "Auto captions need Whisper: the button says how to get it." } else { "Auto captions need Whisper: paru -S whisper.cpp  (or pipx install openai-whisper)" }).small().weak());
+                ui.label(RichText::new(if cfg!(windows) { "Auto captions need Whisper: the button says how to get it." } else if cfg!(target_os = "macos") { "Auto captions need Whisper: brew install whisper-cpp" } else { "Auto captions need Whisper: paru -S whisper.cpp  (or pipx install openai-whisper)" }).small().weak());
             }
             Some("whisper") => {}
             Some(_) => {
@@ -825,7 +825,7 @@ impl App {
     }
 
     fn clip_properties(&mut self, ui: &mut egui::Ui, id: Id, pw: u32, ph: u32, type_into: bool) {
-        let dialog = self.dialog();
+        let dialog = self.plain_dialog();
         let Some(clip) = self.project.clip(id).cloned() else {
             self.selected = None;
             return;
@@ -1142,7 +1142,7 @@ impl App {
                 section(ui, "Text");
                 egui::Grid::new("txt").num_columns(2).show(ui, |ui| {
                     ui.label("Font");
-                    ui.text_edit_singleline(&mut t.family).on_hover_text("Any fontconfig name, e.g. \"Noto Serif:italic\" or \"monospace\"");
+                    font_picker(ui, &mut t.family);
                     ui.end_row();
                     drag_f32(ui, "Size", &mut t.size, 0.5, 6.0..=600.0, " px");
                     ui.label("Colour");
@@ -1285,5 +1285,63 @@ impl App {
                 self.selected = None;
             }
         });
+    }
+}
+
+/// Family, bold and italic. A font that isn't on this computer (a project
+/// from another one) is said to be missing.
+fn font_picker(ui: &mut egui::Ui, family: &mut String) {
+    const USUAL: [(&str, &str); 3] = [("sans-serif", "Standard"), ("serif", "Serif"), ("monospace", "Monospace")];
+    let ctx = ui.ctx().clone();
+    let all = crate::text::families(move || ctx.request_repaint());
+    let (mut base, mut bold, mut italic) = crate::text::split_style(family);
+    let was = (base.clone(), bold, italic);
+    let usual = USUAL.iter().find(|u| u.0 == base).map(|u| u.1);
+    let find_id = ui.scope_id().with("find a font");
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let combo = egui::ComboBox::from_id_salt("font").width(96.0).truncate().height(320.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).selected_text(usual.unwrap_or(&base).to_string());
+            combo.show_ui(ui, |ui| {
+                let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
+                let r = ui.add(egui::TextEdit::singleline(&mut find).hint_text("Search").desired_width(200.0));
+                if r.changed() {
+                    ui.data_mut(|d| d.insert_temp(find_id, find.clone()));
+                }
+                let find = find.to_lowercase();
+                let mut chosen = false;
+                for (name, label) in USUAL.iter().filter(|u| u.1.to_lowercase().contains(&find)) {
+                    if ui.selectable_label(base == *name, *label).clicked() {
+                        base = name.to_string();
+                        chosen = true;
+                    }
+                }
+                ui.separator();
+                match all {
+                    Some(all) => {
+                        for n in all.iter().filter(|n| n.to_lowercase().contains(&find)) {
+                            if ui.selectable_label(base.eq_ignore_ascii_case(n), n).clicked() {
+                                base = n.clone();
+                                chosen = true;
+                            }
+                        }
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+                if chosen {
+                    ui.data_mut(|d| d.remove::<String>(find_id));
+                    ui.close();
+                }
+            });
+            ui.toggle_value(&mut bold, RichText::new("B").strong()).on_hover_text("Bold");
+            ui.toggle_value(&mut italic, RichText::new("I").italics()).on_hover_text("Italic");
+        });
+        if usual.is_none() && !["", "sans"].contains(&base.as_str()) && all.is_some_and(|all| !all.iter().any(|n| n.to_lowercase() == base.to_lowercase())) {
+            ui.label(RichText::new("This font isn't on this computer: the standard one is shown.").small().color(crate::theme::MUTED));
+        }
+    });
+    if (base.clone(), bold, italic) != was {
+        *family = format!("{base}{}{}", if bold { ":bold" } else { "" }, if italic { ":italic" } else { "" });
     }
 }

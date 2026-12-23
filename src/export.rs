@@ -114,7 +114,7 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
                     c.duration, c.fade_out
                 ));
             }
-            let mut ch = format!("[{idx}:a]{FROM_ZERO},aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000{}", atempo_chain(c.speed));
+            let mut ch = format!("[{idx}:a]{FROM_ZERO},{}aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000{}", media::mono(&m.path), atempo_chain(c.speed));
             let fx = &c.audio_fx;
             if fx.mono {
                 ch.push_str(",pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1");
@@ -762,14 +762,12 @@ fn build_click_chunk_niced(presses: &[f64], volume: f32, cs: f64, out: &std::pat
     } else {
         crate::proc::command("ffmpeg")
     };
-    let Ok(mut child) = cmd
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "matroska"])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "matroska"])
         .arg(&tmp)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = crate::system::spawn_helper(cmd) else {
         return Err("ffmpeg could not be started".into());
     };
     let click = click_sample(SR);
@@ -1039,7 +1037,7 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
     std::thread::spawn(move || {
         let r = export_to(&p, &out, kind, range, scale, loudness, &j);
         // (cancelled when it was just finished: it is finished)
-        let r = if r.is_err() && j.cancelled() { Err("Export cancelled".into()) } else { r };
+        let r = if r.is_err() && j.cancelled() { Err(CANCELLED.into()) } else { r };
         if let Ok(mut g) = j.result.lock() {
             *g = Some(r);
         }
@@ -1079,7 +1077,7 @@ pub fn export_to(
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_export(p, &tmp, kind, range, scale, loudness, job)));
     let r = match r {
         Ok(Ok(())) if !job.cancelled() => put_in_place(&tmp, out),
-        Ok(Ok(())) => Err("Export cancelled".into()),
+        Ok(Ok(())) => Err(CANCELLED.into()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("internal error while exporting (please report it)".into()),
     };
@@ -1134,6 +1132,9 @@ fn temp_name(ext: &str) -> PathBuf {
 /// ffmpeg command: a graph as it is, or, with many clips, one file mixed
 /// beforehand (a few clips at a time, each one whole, so effects have no
 /// seams).
+/// What an export that was called off says.
+pub const CANCELLED: &str = "Export cancelled";
+
 fn sound(p: &Project, from: f64, to: f64, first: usize, clicks: bool, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(f64)) -> anyhow::Result<(AudioGraph, Option<TempFile>)> {
     let graph = audio_graph_with(p, from, to, first, clicks);
     if graph.audible_clips <= MOST_INPUTS {
@@ -1163,7 +1164,9 @@ fn sound(p: &Project, from: f64, to: f64, first: usize, clicks: bool, cancelled:
         }
         let (gargs, gfile) = graph_args(&part.filter);
         let _gfile = gfile.map(TempFile);
-        let mut child = media::ffmpeg().args(&part.inputs).args(&gargs).args(["-map", "[aout]", "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut c = media::ffmpeg();
+        c.args(&part.inputs).args(&gargs).args(["-map", "[aout]", "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = crate::system::spawn_helper(c)?;
         let err = collect_stderr(&mut child);
         let mut out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
         let mut at = ((a - from) * rate).round() as u64 * 8;
@@ -1218,8 +1221,9 @@ pub fn speech_wav(p: &Project, from: f64, to: f64, wav: &std::path::Path) -> any
     }
     let (gargs, gfile) = graph_args(&g.filter);
     let _gfile = gfile.map(TempFile);
-    let st = media::ffmpeg().arg("-y").args(&g.inputs).args(&gargs).args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]).arg(wav).status()?;
-    anyhow::ensure!(st.success(), "could not mix the audio");
+    let mut c = media::ffmpeg();
+    c.arg("-y").args(&g.inputs).args(&gargs).args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]).arg(wav);
+    anyhow::ensure!(crate::system::run(c)?.status.success(), "could not mix the audio");
     Ok(())
 }
 
@@ -1244,7 +1248,7 @@ fn finish_up(child: &mut Child, job: &ExportJob) -> anyhow::Result<Option<std::p
 fn check_sound(out: &std::path::Path, total: f64) -> anyhow::Result<()> {
     let mut c = media::ffprobe();
     c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(out);
-    let secs = c.output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').parse::<f64>().ok());
+    let secs = crate::system::run(c).ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').parse::<f64>().ok());
     match secs {
         Some(s) if s < total * 0.9 - 0.5 => anyhow::bail!("The video was made, but its sound stops after {s:.1} of {total:.1} seconds. Please report this at https://github.com/Triwarr/camtux/issues, with your project if you can."),
         _ => Ok(()),
@@ -1351,7 +1355,7 @@ pub fn run_export(
         }
         job.say("");
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
+        let mut child = crate::system::spawn_helper(cmd).map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
         let err = collect_stderr(&mut child);
         let failed = |err: &Arc<Mutex<String>>| {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1387,16 +1391,16 @@ pub fn run_export(
         }
         if let Some((pics, colours)) = gif {
             job.say("Making the GIF…");
-            let mut child = media::ffmpeg()
-                .args(["-y", "-i"])
+            let mut c = media::ffmpeg();
+            c.args(["-y", "-i"])
                 .arg(&pics)
                 .arg("-i")
                 .arg(&colours)
                 .args(["-lavfi", "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4", "-loop", "0", "-t", &format!("{total:.3}")])
                 .arg(out)
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()?;
+                .stderr(Stdio::piped());
+            let mut child = crate::system::spawn_helper(c)?;
             let err = collect_stderr(&mut child);
             match finish_up(&mut child, job)? {
                 None => return Ok(()),
@@ -1436,7 +1440,7 @@ pub fn run_export(
     };
     cmd.args(["-t", &format!("{total:.3}")]);
     cmd.arg(out).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
+    let mut child = crate::system::spawn_helper(cmd).map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
     let err = collect_stderr(&mut child);
     let stdout = child.stdout.take().unwrap();
     let j2 = job.clone();
@@ -1468,15 +1472,14 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
     if !media::is_safe_media_path(&m.path) {
         anyhow::bail!("media file is missing or not allowed: {}", m.path.display());
     }
-    let out = crate::proc::command("ffmpeg")
-        .stdin(Stdio::null())
-        .args(["-hide_banner", "-nostdin", "-loglevel", "info"])
+    let mut c = crate::proc::command("ffmpeg");
+    c.args(["-hide_banner", "-nostdin", "-loglevel", "info"])
         .args(["-ss", &format!("{:.4}", clip.src_in), "-t", &format!("{:.4}", clip.src_len())])
         .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
         .arg(&m.path)
         // (as it will sound: a hum that noise removal takes away is silence)
-        .args(["-vn", "-af", &format!("{}silencedetect=noise={noise_db}dB:d={min_len}", if clip.audio_fx.noise_reduction { "aresample=48000,apad=pad_len=1200,afftdn=nf=-25,atrim=start_sample=1200,asetpts=N/SR/TB," } else { "" }), "-f", "null", "-"])
-        .output()?;
+        .args(["-vn", "-af", &format!("{}silencedetect=noise={noise_db}dB:d={min_len}", if clip.audio_fx.noise_reduction { "aresample=48000,apad=pad_len=1200,afftdn=nf=-25,atrim=start_sample=1200,asetpts=N/SR/TB," } else { "" }), "-f", "null", "-"]);
+    let out = crate::system::run(c)?;
     let log = String::from_utf8_lossy(&out.stderr);
     let mut res = vec![];
     let mut start: Option<f64> = None;

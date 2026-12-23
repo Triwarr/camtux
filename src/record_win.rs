@@ -10,9 +10,9 @@
 //! * Cursor log: polled position and buttons, for cursor effects and click
 //!   sounds.
 
-use crate::sound_in::{WavWriter, record_loop};
+pub use crate::sound_card::{list_mics, list_outputs};
 use super::{audio_cmd, CAMERA_ENCODER, Plan, RecordSettings, Recording, SCREEN_ENCODER, Source, begin, ff, mp4_flags, new_dir};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -22,48 +22,6 @@ use std::time::{Duration, Instant};
 
 pub fn is_wayland() -> bool {
     false
-}
-
-fn host() -> cpal::Host {
-    cpal::default_host()
-}
-
-/// A device's name (cpal's `Display` can fail, so never `to_string` it).
-fn dev_name(d: &cpal::Device) -> Option<String> {
-    use cpal::traits::DeviceTrait;
-    d.description().ok().map(|x| x.name().to_string()).filter(|n| !n.is_empty())
-}
-
-/// (name, label) of the microphones.
-pub fn list_mics() -> Vec<(String, String)> {
-    use cpal::traits::HostTrait;
-    let mut v = vec![("default".to_string(), "Default microphone".to_string())];
-    if let Ok(devs) = host().input_devices() {
-        for d in devs {
-            if let Some(n) = dev_name(&d)
-                && !v.iter().any(|x| x.0 == n)
-            {
-                v.push((n.clone(), n));
-            }
-        }
-    }
-    v
-}
-
-/// (name, label) of the outputs whose sound can be recorded (loopback).
-pub fn list_outputs() -> Vec<(String, String)> {
-    use cpal::traits::HostTrait;
-    let mut v: Vec<(String, String)> = vec![];
-    if let Ok(devs) = host().output_devices() {
-        for d in devs {
-            if let Some(n) = dev_name(&d)
-                && !v.iter().any(|x| x.0 == n)
-            {
-                v.push((n.clone(), n));
-            }
-        }
-    }
-    v
 }
 
 /// DirectShow cameras, as ffmpeg lists them.
@@ -203,69 +161,6 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     }
 }
 
-// ------------------------------------------------------------ audio capture helper
-
-pub(super) fn capture_audio(kind: &str, device: &str, out: &Path) -> Result<()> {
-    use cpal::SampleFormat as F;
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let host = host();
-    let system = kind == "system";
-    let dev = if system {
-        if device == "default" { host.default_output_device() } else { host.output_devices()?.find(|d| dev_name(d).as_deref() == Some(device)) }
-    } else if device == "default" {
-        host.default_input_device()
-    } else {
-        host.input_devices()?.find(|d| dev_name(d).as_deref() == Some(device))
-    }
-    .with_context(|| format!("no audio device \"{device}\""))?;
-    // loopback records an output in its own (mix) format
-    let supported = if system { dev.default_output_config()? } else { dev.default_input_config()? };
-    let cfg = supported.config();
-    let (rate, channels) = (cfg.sample_rate, cfg.channels);
-    let (tx, rx) = channel::<Vec<i16>>();
-    let stream = match supported.sample_format() {
-        F::F32 => build::<f32>(&dev, &cfg, tx)?,
-        F::I16 => build::<i16>(&dev, &cfg, tx)?,
-        F::I32 => build::<i32>(&dev, &cfg, tx)?,
-        F::U16 => build::<u16>(&dev, &cfg, tx)?,
-        F::U8 => build::<u8>(&dev, &cfg, tx)?,
-        F::F64 => build::<f64>(&dev, &cfg, tx)?,
-        f => anyhow::bail!("unsupported sample format {f:?}"),
-    };
-    stream.play()?;
-    // (surround sound and microphone arrays come out as stereo)
-    let mut wav = WavWriter::create(out, rate, channels.min(2))?;
-    wav.from = channels.max(1);
-    wav.array = !system;
-    let stop = crate::sound_in::until_quit();
-    record_loop(&rx, &stop, &mut wav, system.then_some(Duration::from_millis(150)), &mut std::io::stderr())?;
-    drop(stream);
-    while let Ok(buf) = rx.try_recv() {
-        let new = wav.stereo(buf);
-        wav.write(&new)?;
-    }
-    wav.update_header()?;
-    Ok(())
-}
-
-fn build<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, tx: std::sync::mpsc::Sender<Vec<i16>>) -> Result<cpal::Stream>
-where
-    T: cpal::SizedSample + Send + 'static,
-    i16: cpal::FromSample<T>,
-{
-    use cpal::Sample;
-    use cpal::traits::DeviceTrait;
-    let stream = dev.build_input_stream::<T, _, _>(
-        *cfg,
-        move |data: &[T], _| {
-            let _ = tx.send(data.iter().map(|&s| s.to_sample::<i16>()).collect());
-        },
-        |e| eprintln!("audio stream error: {e}"),
-        None,
-    )?;
-    Ok(stream)
-}
-
 // ------------------------------------------------------------ global toggle
 
 /// `camtux --toggle-record` and friends: a message file dropped in a
@@ -377,7 +272,7 @@ mod tests {
         // the helper, run in-process: loopback of the default output for 1.5 s
         let wav = std::env::temp_dir().join(format!("camtux-loop-{}.wav", std::process::id()));
         let w2 = wav.clone();
-        let h = std::thread::spawn(move || super::capture_audio("system", "default", &w2));
+        let h = std::thread::spawn(move || crate::sound_card::capture("system", "default", &w2));
         std::thread::sleep(std::time::Duration::from_millis(1500));
         // (it stops when stdin ends; in a test stdin is closed or empty)
         match h.join().unwrap() {

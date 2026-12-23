@@ -1,0 +1,62 @@
+name: Mac
+
+# Builds CamTux for the Mac and tries it on both kinds: tests, sound, screen
+# recording and the app itself. A release takes the package from here.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    uses: ./.github/workflows/mac-package.yml
+
+  test:
+    needs: mac
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-ffmpeg
+          path: ff
+      - name: Set up
+        run: |
+          chmod +x ff/ffmpeg ff/ffprobe
+          echo "$PWD/ff" >> $GITHUB_PATH
+          packaging/macos/ci-setup.sh
+          mkdir -p shots; screencapture -x shots/desktop.png || true
+          ff/ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -20 || true
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Recording and playback
+        if: always()
+        run: |
+          export CAMTUX_REC_TEST=1 CAMTUX_SOUND_TEST=1
+          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in 2>&1 | grep -vE "^\s*(Compiling|Finished)" | tail -120
+          screencapture -x shots/after-rec.png || true
+          exit ${PIPESTATUS[0]}
+      - name: Everything
+        if: always()
+        run: cargo test --release -- --test-threads=2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: shots

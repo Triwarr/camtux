@@ -30,6 +30,7 @@ const LEFT: &[Group] = &[
         ("Ctrl+Shift+S", "Save as"),
         ("Ctrl+I", "Import media"),
         ("Ctrl+E", "Export"),
+        ("Ctrl+Q", "Quit"),
     ]),
 ];
 
@@ -71,6 +72,23 @@ fn key_cap(ui: &mut egui::Ui, key: &str) {
 
 /// Splits "Ctrl+Shift+S" and "Shift+~drag the ruler" into caps and words.
 fn parts(keys: &str) -> Vec<Vec<(String, bool)>> {
+    let mut v = split_keys(if cfg!(target_os = "macos") && keys == "Ctrl+Z Ctrl+Y" { "Ctrl+Z Shift+Ctrl+Z" } else if cfg!(target_os = "macos") && keys == "Ctrl+Shift+S" { "Shift+Ctrl+S" } else { keys });
+    if cfg!(target_os = "macos") {
+        for (k, _) in v.iter_mut().flatten().filter(|k| k.1) {
+            *k = match k.as_str() {
+                "Ctrl" | "Cmd" => "⌘".into(),
+                "Shift" => "⇧".into(),
+                "Del" => "⌫".into(),
+                "Home" => "fn ←".into(),
+                "End" => "fn →".into(),
+                k => k.into(),
+            };
+        }
+    }
+    v
+}
+
+fn split_keys(keys: &str) -> Vec<Vec<(String, bool)>> {
     // words are one alternative, spaces and all
     if let Some((before, word)) = keys.split_once('~') {
         let mut v: Vec<(String, bool)> = before.split('+').filter(|k| !k.is_empty()).map(|k| (k.to_string(), true)).collect();
@@ -89,7 +107,7 @@ fn keys(ui: &mut egui::Ui, text: &str) {
                 ui.add_space(4.0);
             }
             for (j, (k, cap)) in alt.into_iter().rev().enumerate() {
-                if j > 0 {
+                if j > 0 && !cfg!(target_os = "macos") {
                     ui.label(RichText::new("+").size(11.0).color(MUTED));
                 }
                 if cap {
@@ -142,6 +160,10 @@ impl App {
             ui.close();
         }
         ui.separator();
+        if ui.button("✨  What's new…").on_hover_text("The changelog").clicked() {
+            self.open_changelog();
+            ui.close();
+        }
         self.update_menu(ui);
         ui.separator();
         if ui.button("ℹ  About CamTux").clicked() {
@@ -167,6 +189,7 @@ impl App {
         }
         if self.show_about {
             let mut open = true;
+            let mut changes = false;
             egui::Window::new("About CamTux").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.vertical_centered(|ui| {
@@ -191,10 +214,13 @@ impl App {
                     ui.horizontal(|ui| {
                         let w = 3.0 * 100.0 + 2.0 * 8.0;
                         ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                        for (text, url) in [("Website", REPO.to_string()), ("What's new", format!("{REPO}/releases")), ("Licence", format!("{REPO}/blob/main/LICENSE"))] {
-                            if ui.add(egui::Button::new(text).min_size(vec2(100.0, 28.0))).clicked() {
-                                ctx.open_url(egui::OpenUrl::new_tab(url));
-                            }
+                        let button = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(vec2(100.0, 28.0))).clicked();
+                        if button(ui, "Website") {
+                            ctx.open_url(egui::OpenUrl::new_tab(REPO));
+                        }
+                        changes = button(ui, "What's new");
+                        if button(ui, "Licence") {
+                            ctx.open_url(egui::OpenUrl::new_tab(format!("{REPO}/blob/main/LICENSE")));
                         }
                     });
                     ui.add_space(8.0);
@@ -202,7 +228,10 @@ impl App {
                     ui.add_space(4.0);
                 });
             });
-            self.show_about = open;
+            self.show_about = open && !changes;
+            if changes {
+                self.open_changelog();
+            }
         }
     }
 }
@@ -213,10 +242,10 @@ mod tests {
 
     #[test]
     fn shortcuts_read_as_keys_and_words() {
-        let p = parts("Ctrl+C Ctrl+V");
+        let p = split_keys("Ctrl+C Ctrl+V");
         assert_eq!(p.len(), 2);
         assert_eq!(p[0], [("Ctrl".into(), true), ("C".into(), true)]);
-        assert_eq!(parts("Shift+~drag the ruler"), [vec![("Shift".into(), true), ("drag the ruler".into(), false)]]);
+        assert_eq!(split_keys("Shift+~drag the ruler"), [vec![("Shift".into(), true), ("drag the ruler".into(), false)]]);
         assert_eq!(parts("[ ]").len(), 2);
     }
 }

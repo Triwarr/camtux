@@ -115,6 +115,10 @@ impl ExportDialog {
 /// How the question begins that comes while a recording runs.
 const RECORDING_BUT: &str = "CamTux is recording, but";
 
+/// What goes on after macOS has asked its questions.
+#[cfg(target_os = "macos")]
+type Then = fn(&mut App);
+
 #[derive(Clone, PartialEq)]
 pub enum Pending {
     New,
@@ -197,6 +201,11 @@ fn hotkey(ctx: &egui::Context) -> Receiver<()> {
         return channel().1;
     }
     let ctx = ctx.clone();
+    #[cfg(target_os = "macos")]
+    {
+        let ctx = ctx.clone();
+        crate::mac::with_window(move || ctx.request_repaint());
+    }
     crate::system::hotkey(move || ctx.request_repaint())
 }
 
@@ -388,6 +397,7 @@ pub struct App {
     pub about_tex: Option<egui::TextureHandle>,
     pub show_shortcuts: bool,
     pub show_about: bool,
+    pub changelog: Option<crate::changelog::Changelog>,
     /// Background thumbnail worker for the emoji browser.
     pub emoji_worker: Option<EmojiWorker>,
     pub emoji_pending: std::collections::HashSet<String>,
@@ -419,6 +429,22 @@ pub struct App {
     tools_rx: Option<Receiver<bool>>,
     /// The recording was stopped: bring the window back.
     restore_window: bool,
+    /// Begin a recording as soon as the last one is done.
+    rec_again: bool,
+    #[cfg(target_os = "macos")]
+    was_in_dock: bool,
+    /// The window was brought back, and should be in front by then.
+    #[cfg(target_os = "macos")]
+    front_by: Option<Instant>,
+    /// macOS is asking about the microphone or the camera; what goes on then.
+    #[cfg(target_os = "macos")]
+    pub mac_asks: Option<(Receiver<()>, Then)>,
+    /// Chosen in the menu bar.
+    #[cfg(target_os = "macos")]
+    mac_menu: Vec<&'static str>,
+    /// The button is down with Control held.
+    #[cfg(target_os = "macos")]
+    mac_ctrl: bool,
     /// The window title as last set.
     title: String,
 
@@ -645,6 +671,7 @@ impl App {
             about_tex: None,
             show_shortcuts: false,
             show_about: false,
+            changelog: None,
             emoji_worker: None,
             emoji_pending: Default::default(),
             #[cfg(target_os = "linux")]
@@ -666,6 +693,17 @@ impl App {
             want_devices: false,
             tools_rx: None,
             restore_window: false,
+            rec_again: false,
+            #[cfg(target_os = "macos")]
+            was_in_dock: false,
+            #[cfg(target_os = "macos")]
+            front_by: None,
+            #[cfg(target_os = "macos")]
+            mac_asks: None,
+            #[cfg(target_os = "macos")]
+            mac_menu: vec![],
+            #[cfg(target_os = "macos")]
+            mac_ctrl: false,
             title: String::new(),
             export_dialog: None,
             export_job: None,
@@ -706,6 +744,12 @@ impl App {
         });
         app.tools_rx = Some(rx);
         app.open_files(open);
+        // (from its disk image, or the hidden copy macOS makes of a download,
+        // it can't keep its permissions nor update itself)
+        #[cfg(target_os = "macos")]
+        if crate::mac::app_bundle().is_some_and(|a| a.starts_with("/Volumes") || a.components().any(|c| c.as_os_str() == "AppTranslocation")) {
+            app.add_error("CamTux isn't in your Applications folder yet. Close it, drag CamTux to Applications, and start it from there: otherwise macOS forgets that CamTux may record the screen.".into());
+        }
         app
     }
 
@@ -713,9 +757,13 @@ impl App {
     /// and sounds go on the timeline one after the other.
     fn open_files(&mut self, files: Vec<PathBuf>) {
         let is = |p: &Path, ext: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
-        let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| media::MEDIA_EXTS.iter().any(|e| is(p, e)));
+        let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| media::importable().iter().any(|e| is(p, e)));
         let (subs, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| is(p, "srt") || is(p, "vtt"));
-        if let Some(p) = other.iter().find(|p| is(p, PROJECT_EXT)).or(other.first().filter(|_| media.is_empty())) {
+        // (anything else isn't for CamTux, whatever the desktop thinks)
+        if let Some(why) = other.iter().find(|p| !is(p, PROJECT_EXT)).and_then(|p| Some(format!("{}: {}", p.file_name().unwrap_or_default().to_string_lossy(), media::why_not(p)?))) {
+            self.add_error(why);
+        }
+        if let Some(p) = other.iter().find(|p| is(p, PROJECT_EXT)) {
             // same unsaved-changes prompt as File › Open
             if self.dirty() {
                 self.pending = Some(Pending::OpenPath(p.clone()));
@@ -959,6 +1007,7 @@ impl App {
             return;
         }
         if self.dirty() {
+            self.stop_playback();
             self.pending = Some(what);
         } else {
             self.do_pending(what, ctx);
@@ -996,6 +1045,12 @@ impl App {
 
     /// A file window that belongs to CamTux's own: it opens in front of it.
     pub fn dialog(&self) -> rfd::FileDialog {
+        // (whatever happens to the dialog, or while it is open)
+        self.autosave_now();
+        self.plain_dialog()
+    }
+
+    pub fn plain_dialog(&self) -> rfd::FileDialog {
         let d = rfd::FileDialog::new();
         match &self.window {
             Some(w) => d.set_parent(w),
@@ -1005,7 +1060,7 @@ impl App {
 
     pub fn import_dialog(&mut self) {
         if let Some(files) = self.dialog()
-            .add_filter("Media", media::MEDIA_EXTS)
+            .add_filter("Media", &media::importable())
             .add_filter("All files", &["*"])
             .pick_files()
         {
@@ -1072,6 +1127,8 @@ impl App {
             self.batches.insert(batch, Batch { at: t, next: 0, total: paths.len(), ready: Default::default() });
         }
         for (nth, path) in paths.into_iter().enumerate() {
+            // an iPhone's photos become JPEGs on the way in
+            let (path, before) = media::from_iphone(path);
             // a file that's already in Media is reused, not imported twice
             let same = |m: &MediaItem| m.path == path || (std::fs::canonicalize(&m.path).ok().is_some() && std::fs::canonicalize(&m.path).ok() == std::fs::canonicalize(&path).ok());
             if let Some(id) = self.project.media.iter().find(|m| same(m)).map(|m| m.id) {
@@ -1096,7 +1153,7 @@ impl App {
                 Placement { track_id: tid, start: t, skip: 0.0, role: Role::Normal, batch: Some((batch, nth)), link: 0 }
             });
             self.import_nth = Some((batch, nth));
-            self.import_one(path, place, None);
+            self.import_one(path, place, before);
         }
     }
 
@@ -1666,7 +1723,7 @@ impl App {
                     self.project.cut_range(*a, *b, true);
                 }
                 self.range = None;
-                self.status = format!("Removed {} silence{} ({:.1} s). Undo with Ctrl+Z.", v.len(), if v.len() == 1 { "" } else { "s" }, total);
+                self.status = format!("Removed {} silence{} ({:.1} s). Undo with {}.", v.len(), if v.len() == 1 { "" } else { "s" }, total, crate::system::keys("Ctrl+Z"));
             }
             Err(e) => self.error = Some(format!("Silence detection failed: {e}")),
         }
@@ -1835,6 +1892,8 @@ impl App {
         self.want_devices = true;
         self.screens = if record::is_wayland() { vec![] } else { crate::system::screens() };
         self.rec_dialog = true;
+        #[cfg(target_os = "macos")]
+        crate::mac::ask_early();
     }
 
     /// Look for microphones, outputs and cameras in the background.
@@ -1938,7 +1997,7 @@ impl App {
         {
             self.tools_rx = None;
             if !ok {
-                self.error = Some("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\nOn CachyOS/Arch: sudo pacman -S ffmpeg".into());
+                self.error = Some(format!("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\n{}", if cfg!(target_os = "macos") { "They belong inside CamTux.app: download CamTux again, or install them with Homebrew: brew install ffmpeg" } else { "On CachyOS/Arch: sudo pacman -S ffmpeg" }));
             }
         }
     }
@@ -1955,12 +2014,49 @@ impl App {
         if self.recording_busy() {
             return;
         }
+        // macOS asks its questions first, while CamTux is still to be seen
+        #[cfg(target_os = "macos")]
+        {
+            use crate::mac::Ask;
+            if self.mac_asks.is_some() {
+                return;
+            }
+            if self.rec_settings.record_screen && !crate::mac::may_see_screen() {
+                // (the system's own question is open now, too)
+                self.error = Some(record::NO_SCREEN.into());
+                return;
+            }
+            let s = &self.rec_settings;
+            let ask = [(s.mic.is_some(), Ask::Microphone), (s.webcam.is_some(), Ask::Camera), (s.system_audio && crate::mac::version_is(14, 6), Ask::Sound)];
+            if self.mac_ask(ask.into_iter().filter(|x| x.0).map(|x| x.1).collect(), Self::begin_recording) {
+                return;
+            }
+        }
         self.rec_dialog = false;
         self.stop_playback();
         self.remember_settings();
         self.rec_troubles.clear();
         self.rec_after = None;
         self.rec_state = RecState::Countdown(Instant::now() + std::time::Duration::from_secs(self.rec_settings.countdown as u64));
+    }
+
+    /// Have macOS ask what it hasn't asked yet, while CamTux is still to be
+    /// seen; `then` goes on after the answers. False: nothing to ask.
+    #[cfg(target_os = "macos")]
+    pub fn mac_ask(&mut self, what: Vec<crate::mac::Ask>, then: fn(&mut Self)) -> bool {
+        let ask: Vec<_> = what.into_iter().filter(|a| crate::mac::undecided(*a)).collect();
+        if ask.is_empty() {
+            return false;
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for a in ask {
+                let _ = crate::mac::may(a);
+            }
+            let _ = tx.send(());
+        });
+        self.mac_asks = Some((rx, then));
+        true
     }
 
     fn launch_recorder(&mut self) {
@@ -2018,7 +2114,9 @@ impl App {
         match self.rec_state {
             // (the shortcut also ends a narration)
             RecState::Idle if self.narration.is_some() => self.stop_narration(),
+            RecState::Idle if self.recording_busy() => self.rec_again = true,
             RecState::Idle => self.begin_recording(),
+            RecState::Stopping => self.rec_again = true,
             _ => self.stop_recording(),
         }
     }
@@ -2062,9 +2160,66 @@ impl App {
                 }
             }
         }
+        // (here: the recording window isn't drawn while CamTux is minimised)
+        if let Some(rx) = &self.area_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.area_rx = None;
+            self.restore_window = true;
+            match r {
+                Ok((w, h, rgba, desk)) => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    self.area_shot = Some((ctx.load_texture("desktop", img, egui::TextureOptions::LINEAR), desk));
+                }
+                Err(e) => self.status = e,
+            }
+        }
+        // the shortcut was pressed while the last recording was being finished
+        if self.rec_again && !self.recording_busy() {
+            self.rec_again = false;
+            self.begin_recording();
+        }
+        // brought back from the Dock by hand: egui doesn't notice by itself
+        #[cfg(target_os = "macos")]
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            if crate::mac::in_the_dock() {
+                self.was_in_dock = true;
+            } else if std::mem::take(&mut self.was_in_dock) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else {
+            self.was_in_dock = false;
+        }
         if std::mem::take(&mut self.restore_window) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            #[cfg(target_os = "macos")]
+            {
+                self.front_by = Some(Instant::now() + std::time::Duration::from_secs(2));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((rx, then)) = &self.mac_asks {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                _ => {
+                    let then = *then;
+                    self.mac_asks = None;
+                    then(self);
+                }
+            }
+        }
+        // (a window that is still on its way out of the Dock can't be focused)
+        #[cfg(target_os = "macos")]
+        if let Some(t) = self.front_by {
+            if Instant::now() > t || ctx.input(|i| i.viewport().focused == Some(true)) {
+                self.front_by = None;
+            } else {
+                crate::mac::come_forward();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
         }
         if let RecState::Countdown(until) = self.rec_state {
             if Instant::now() >= until {
@@ -2415,6 +2570,9 @@ impl App {
         } else if self.pending.take().is_some() {
             self.updater.restart = false;
         } else if self.remove_sure.take().is_some() {
+        } else if std::mem::take(&mut self.quit_export) {
+            // (it goes on exporting)
+            self.updater.restart = false;
         } else if self.rec_dialog {
             self.rec_dialog = false;
         } else {
@@ -2447,8 +2605,17 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.show_shortcuts ^= true;
         }
+        // (the changelog is on top of the others)
+        if self.changelog.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.changelog = None;
+            return;
+        }
         if (self.show_shortcuts || self.show_about) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             (self.show_shortcuts, self.show_about) = (false, false);
+            return;
+        }
+        if self.updater.shown() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.updater.hide();
         }
         // these work while typing too (Ctrl+S above all)
         let mut file: Vec<&'static str> = self.after_typing.take().into_iter().collect();
@@ -2462,6 +2629,7 @@ impl App {
                 (Modifiers::COMMAND, Key::I, "import"),
                 (Modifiers::COMMAND, Key::E, "export"),
                 (Modifiers::COMMAND, Key::R, "record"),
+                (Modifiers::COMMAND, Key::Q, "quit"),
             ] {
                 if i.consume_key(m, k) {
                     file.push(name);
@@ -2491,6 +2659,7 @@ impl App {
                 "new" => self.request(Pending::New, ctx),
                 "import" => self.import_dialog(),
                 "export" => self.open_export_dialog(),
+                "quit" => self.request(Pending::Quit, ctx),
                 _ => self.record_key(),
             }
         }
@@ -2534,6 +2703,7 @@ impl App {
             sc(Modifiers::NONE, Key::S, "split");
             // (before plain Delete, which takes it with Shift as well)
             sc(Modifiers::SHIFT, Key::Delete, "rippledel");
+            sc(Modifiers::SHIFT, Key::Backspace, "rippledel");
             sc(Modifiers::NONE, Key::Delete, "delete");
             sc(Modifiers::NONE, Key::Backspace, "delete");
             sc(Modifiers::NONE, Key::Home, "home");
@@ -2656,10 +2826,10 @@ impl App {
             ui.menu_button("File", |ui| {
                 ui.set_min_width(230.0);
                 let busy = self.recording_busy();
-                if ui.add_enabled(!busy, egui::Button::new("New project").shortcut_text("Ctrl+N")).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("New project").shortcut_text(crate::system::keys("Ctrl+N"))).clicked() {
                     self.request(Pending::New, &ctx);
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text("Ctrl+O")).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text(crate::system::keys("Ctrl+O"))).clicked() {
                     self.request(Pending::Open, &ctx);
                 }
                 let recents = self.recents.clone();
@@ -2677,21 +2847,21 @@ impl App {
                         }
                     });
                 });
-                if ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
+                if ui.add(egui::Button::new("Save").shortcut_text(crate::system::keys("Ctrl+S"))).clicked() {
                     self.save(false);
                 }
-                if ui.add(egui::Button::new("Save as…").shortcut_text("Ctrl+Shift+S")).clicked() {
+                if ui.add(egui::Button::new("Save as…").shortcut_text(crate::system::keys("Ctrl+Shift+S"))).clicked() {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Import media…").shortcut_text("Ctrl+I")).clicked() {
+                if ui.add(egui::Button::new("Import media…").shortcut_text(crate::system::keys("Ctrl+I"))).clicked() {
                     self.import_dialog();
                 }
                 if ui.button("Project settings…").clicked() {
                     self.project_dialog = true;
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Export…").shortcut_text("Ctrl+E")).clicked() {
+                if ui.add(egui::Button::new("Export…").shortcut_text(crate::system::keys("Ctrl+E"))).clicked() {
                     self.open_export_dialog();
                 }
                 if ui.button("Export current frame as PNG…").clicked() {
@@ -2704,50 +2874,50 @@ impl App {
                     self.import_srt();
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.add(egui::Button::new("Quit").shortcut_text(crate::system::keys("Ctrl+Q"))).clicked() {
                     self.request(Pending::Quit, &ctx);
                 }
             });
             ui.menu_button("Edit", |ui| {
                 ui.set_min_width(230.0);
-                if ui.add(egui::Button::new("Undo").shortcut_text("Ctrl+Z")).clicked() {
+                if ui.add(egui::Button::new("Undo").shortcut_text(crate::system::keys("Ctrl+Z"))).clicked() {
                     self.undo();
                 }
-                if ui.add(egui::Button::new("Redo").shortcut_text("Ctrl+Y")).clicked() {
+                if ui.add(egui::Button::new("Redo").shortcut_text(crate::system::keys("Ctrl+Y"))).clicked() {
                     self.redo();
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Split at playhead").shortcut_text("S")).clicked() {
+                if ui.add(egui::Button::new("Split at playhead").shortcut_text(crate::system::keys("S"))).clicked() {
                     self.split_at_playhead();
                 }
-                if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
+                if ui.add(egui::Button::new("Delete").shortcut_text(crate::system::keys("Del"))).clicked() {
                     self.delete_selection();
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text("Ctrl+D")).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text(crate::system::keys("Ctrl+D"))).clicked() {
                     self.duplicate_selected();
                 }
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Separate video and audio")).clicked() {
                     self.separate_audio();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Cut").shortcut_text("Ctrl+X")).on_hover_text("With a range selected: that part of every track, and what comes after closes up").clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Cut").shortcut_text(crate::system::keys("Ctrl+X"))).on_hover_text("With a range selected: that part of every track, and what comes after closes up").clicked() {
                     let ctx = ui.ctx().clone();
                     self.cut(&ctx);
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text(crate::system::keys("Ctrl+C"))).clicked() {
                     let ctx = ui.ctx().clone();
                     self.copy_selected(&ctx);
                 }
-                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text("Ctrl+V")).clicked() {
+                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text(crate::system::keys("Ctrl+V"))).clicked() {
                     self.paste();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text("Shift+Del")).clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text(crate::system::keys("Shift+Del"))).clicked() {
                     self.ripple_delete_selection();
                 }
-                if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text("F")).clicked() {
+                if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text(crate::system::keys("F"))).clicked() {
                     self.freeze_frame(3.0);
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Add marker").shortcut_text("M")).clicked() {
+                if ui.add(egui::Button::new("Add marker").shortcut_text(crate::system::keys("M"))).clicked() {
                     self.add_marker();
                 }
                 ui.separator();
@@ -2757,11 +2927,11 @@ impl App {
             });
             ui.menu_button("Record", |ui| {
                 ui.set_min_width(200.0);
-                if ui.add(egui::Button::new("New recording…").shortcut_text("Ctrl+R")).clicked() {
+                if ui.add(egui::Button::new("New recording…").shortcut_text(crate::system::keys("Ctrl+R"))).clicked() {
                     self.open_record_dialog();
                 }
                 if crate::system::hotkey_works() {
-                    ui.label(RichText::new(format!("{} starts and stops\na recording in any program.", crate::system::HOTKEY)).small().weak());
+                    ui.label(RichText::new(format!("{} starts and stops\na recording in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
                 }
             });
             ui.menu_button("Help", |ui| self.help_menu(ui));
@@ -2797,7 +2967,7 @@ impl App {
                     }
                 }
                 RecState::Idle => {
-                    if ui.add(theme::record("⏺  Record".into())).on_hover_text("New recording (Ctrl+R)").clicked() {
+                    if ui.add(theme::record("⏺  Record".into())).on_hover_text(crate::system::keys("New recording (Ctrl+R)")).clicked() {
                         self.open_record_dialog();
                     }
                 }
@@ -2823,7 +2993,7 @@ impl App {
                 }
             }
             ui.add_space(4.0);
-            let tool = |ui: &mut egui::Ui, icon: &str, tip: &str| ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false).min_size(egui::vec2(32.0, 28.0))).on_hover_text(tip);
+            let tool = |ui: &mut egui::Ui, icon: &str, tip: &str| ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false).min_size(egui::vec2(32.0, 28.0))).on_hover_text(crate::system::keys(tip));
             if ui.add(egui::Button::new("⬆  Import")).clicked() {
                 self.import_dialog();
             }
@@ -2842,7 +3012,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(16.0, 6.0);
-                if ui.add(theme::primary("Export  ⮕")).on_hover_text("Export video or audio (Ctrl+E)").clicked() {
+                if ui.add(theme::primary("Export  ⮕")).on_hover_text(crate::system::keys("Export video or audio (Ctrl+E)")).clicked() {
                     self.open_export_dialog();
                 }
                 let chip = egui::Button::new(
@@ -2858,7 +3028,7 @@ impl App {
                     ui.label(RichText::new(format!("Importing {}…", self.importing)).weak());
                 }
                 let (n, frac) = crate::proxy::status();
-                if n > 0 && self.importing == 0 {
+                if n > 0 && self.importing == 0 && ui.available_width() > 150.0 {
                     ui.label(RichText::new(format!("Preview copies {:.0}%{}", frac * 100.0, if n > 1 { format!("  (+{})", n - 1) } else { String::new() })).weak())
                         .on_hover_text("Small copies of your videos that make jumping and playback quick in the editor. You can keep editing meanwhile; exports always use the originals.");
                 }
@@ -2948,6 +3118,7 @@ impl App {
         self.scopes_window(ctx);
         self.help_windows(ctx);
         self.update_window(ctx);
+        self.changelog_window(ctx);
         if let Some(file) = self.recover.clone() {
             egui::Window::new("Recover project?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 let origin = std::fs::read_to_string(file.with_extension("origin")).ok().map(PathBuf::from);
@@ -2988,10 +3159,17 @@ impl App {
                 ui.set_max_width(560.0);
                 // (a message about something else can come while recording)
                 let recording = e.contains(RECORDING_BUT) && matches!(self.rec_state, RecState::Recording(_));
-                ui.label(e);
+                ui.label(&e);
                 ui.horizontal(|ui| {
+                    #[cfg(target_os = "macos")]
+                    if e.contains("System Settings ›") && ui.button("Open System Settings").clicked() {
+                        crate::mac::open_settings(&e);
+                    }
                     if ui.button(if recording { "Go on recording" } else { "OK" }).clicked() {
                         self.error = None;
+                        if recording && self.rec_settings.minimize {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
                     }
                     if recording && ui.button("Stop recording").clicked() {
                         self.error = None;
@@ -3040,7 +3218,13 @@ impl App {
         // unsaved changes
         if let Some(p) = self.pending.clone() {
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label("Save changes to this project first?");
+                let what = match &p {
+                    Pending::Quit => "quitting".to_string(),
+                    Pending::New => "starting a new one".into(),
+                    Pending::Open => "opening another one".into(),
+                    Pending::OpenPath(f) => format!("opening {}", f.file_name().unwrap_or_default().to_string_lossy()),
+                };
+                ui.label(format!("Save the changes to this project before {what}?"));
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
                         self.pending = None;
@@ -3065,7 +3249,8 @@ impl App {
         if self.rec_dialog {
             let mut open = true;
             egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
-                self.record_dialog_ui(ui);
+                let room = (ctx.content_rect().height() - 110.0).max(200.0);
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| self.record_dialog_ui(ui));
             });
             if !open {
                 self.rec_dialog = false;
@@ -3190,11 +3375,12 @@ impl App {
             }
         }
         // export progress
-        if let Some(job) = self.export_job.clone() {
+        if let Some(job) = self.export_job.clone().filter(|_| !self.quit_export) {
             let done = job.result.lock().unwrap().clone();
             let title = match &done {
                 None => "Exporting",
                 Some(Ok(_)) => "Export finished",
+                Some(Err(e)) if e == export::CANCELLED => e,
                 Some(Err(_)) => "Export failed",
             };
             // (it can be moved out of the way: editing goes on meanwhile)
@@ -3219,10 +3405,9 @@ impl App {
                             ui.label(RichText::new(format!("The old file is open in another program and couldn't be replaced, so this one is called {}.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).weak());
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Open folder").clicked()
-                                && let Some(dir) = p.parent() {
-                                    crate::proc::open(dir);
-                                }
+                            if ui.button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
+                                crate::proc::show(p);
+                            }
                             if ui.button("Play").clicked() {
                                 crate::proc::open(p);
                             }
@@ -3232,7 +3417,11 @@ impl App {
                         });
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(e).color(REC_RED));
+                        if e == export::CANCELLED {
+                            ui.label("Nothing was changed on the disk.");
+                        } else {
+                            ui.label(RichText::new(e).color(REC_RED));
+                        }
                         if ui.button("Close").clicked() {
                             self.export_job = None;
                         }
@@ -3309,7 +3498,7 @@ impl App {
 
     fn record_dialog_ui(&mut self, ui: &mut egui::Ui) {
         use egui::{Pos2, Sense, pos2};
-        let dialog = self.dialog();
+        let dialog = self.plain_dialog();
         let s = &mut self.rec_settings;
         let wayland = record::is_wayland();
         let mut take_picture = false;
@@ -3342,13 +3531,15 @@ impl App {
                         for i in 0..self.screens.len().max(1) {
                             ui.selectable_value(&mut s.region, Region::Screen(i), name(Region::Screen(i)));
                         }
-                        if self.screens.len() > 1 {
+                        // (on a Mac each screen is recorded by itself)
+                        if self.screens.len() > 1 && !cfg!(target_os = "macos") {
                             ui.selectable_value(&mut s.region, Region::All, name(Region::All));
                         }
                         let area = matches!(s.region, Region::Area(..));
                         if ui.selectable_label(area, "An area").clicked() && !area {
                             let (x, y) = self.screens.first().map(|s| (s.area.0, s.area.1)).unwrap_or((0, 0));
-                            s.region = Region::Area(x, y, 1280, 720);
+                            let (w, h) = self.screens.iter().find(|s| (s.area.0, s.area.1) == (x, y)).map_or((1280, 720), |s| (s.area.2.min(1280), s.area.3.min(720)));
+                            s.region = Region::Area(x, y, w & !1, h & !1);
                         }
                     });
                     if let Region::Area(x, y, w, h) = &mut s.region {
@@ -3364,7 +3555,7 @@ impl App {
                             take_picture = true;
                         }
                         if let Some((tex, desk)) = &self.area_shot {
-                            let k = (420.0 / desk.2.max(1) as f32).min(ui.ctx().content_rect().height() * 0.27 / desk.3.max(1) as f32);
+                            let k = (420.0 / desk.2.max(1) as f32).min((ui.ctx().content_rect().height() * 0.27).min((ui.ctx().content_rect().height() - 600.0).max(70.0)) / desk.3.max(1) as f32);
                             let (r, resp) = ui.allocate_exact_size(egui::vec2(desk.2 as f32 * k, desk.3 as f32 * k), Sense::click_and_drag());
                             ui.painter().image(tex.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_gray(130));
                             let at = |p: Pos2| ((desk.0 as f32 + (p.x - r.left()) / k).round() as i32, (desk.1 as f32 + (p.y - r.top()) / k).round() as i32);
@@ -3473,29 +3664,15 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             std::thread::spawn(move || {
                 // (until the window is out of the picture)
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                std::thread::sleep(std::time::Duration::from_millis(if cfg!(target_os = "macos") { 1000 } else { 600 }));
                 let _ = tx.send(record::picture_of_desktop());
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
             });
             self.area_rx = Some(rx);
         }
-        if let Some(rx) = &self.area_rx
-            && let Ok(r) = rx.try_recv()
-        {
-            self.area_rx = None;
-            match r {
-                Ok((w, h, rgba, desk)) => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                    self.area_shot = Some((ui.ctx().load_texture("desktop", img, egui::TextureOptions::LINEAR), desk));
-                }
-                Err(e) => self.status = e,
-            }
-        }
         ui.add_space(8.0);
         if crate::system::hotkey_works() {
-            ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.", crate::system::HOTKEY)).small().weak());
+            ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
         } else {
             ui.label(RichText::new("Stop with the red button or Ctrl+R in CamTux. To stop from any program, bind this command to a key in your desktop's settings:").small().weak());
             ui.horizontal(|ui| {
@@ -3638,6 +3815,7 @@ impl eframe::App for App {
                 self.quit_export = true;
             } else if self.dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.stop_playback();
                 self.pending = Some(Pending::Quit);
             } else {
                 App::end_session();
@@ -3652,6 +3830,28 @@ impl eframe::App for App {
                 App::end_session();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for w in std::mem::take(&mut self.mac_menu) {
+                match w {
+                    "toggle" => self.toggle_recording(),
+                    "shortcuts" => self.show_shortcuts = true,
+                    "changelog" => self.open_changelog(),
+                    "update" => self.updater.open(&ctx),
+                    "about" => self.show_about = true,
+                    _ => {}
+                }
+            }
+            let files = crate::mac::opened();
+            if !files.is_empty() {
+                self.open_files(files);
+            }
+            crate::mac::free_to_quit(!self.dirty() && !self.recording_busy() && self.narration.is_none() && !self.exporting() && !self.updater.restart);
+            if crate::mac::wants_to_quit() {
+                self.restore_window = true;
+                self.request(Pending::Quit, &ctx);
             }
         }
         self.poll_lookups(&ctx);
@@ -3690,6 +3890,23 @@ impl eframe::App for App {
         }
     }
 
+    /// A Mac's menu bar, and its Control-click, as what the editor knows.
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (events, names) = crate::mac_menu::events();
+        input.events.extend(events);
+        self.mac_menu.extend(names);
+        for e in &mut input.events {
+            if let egui::Event::PointerButton { button, pressed, modifiers, .. } = e
+                && *button == egui::PointerButton::Primary
+                && if *pressed { modifiers.ctrl } else { self.mac_ctrl }
+            {
+                *button = egui::PointerButton::Secondary;
+                self.mac_ctrl = *pressed;
+            }
+        }
+    }
+
     fn on_exit(&mut self) {
         crate::proxy::shutdown();
         self.updater.stop();
@@ -3709,7 +3926,11 @@ impl eframe::App for App {
         // (during a drag the window isn't told where the pointer is)
         let pointer = if x11_hover || !dropped.is_empty() {
             let place = ctx.input(|i| (i.viewport().inner_rect, i.pixels_per_point));
-            crate::system::pointer().zip(place.0).map(|((x, y), r)| egui::pos2(x as f32 / place.1, y as f32 / place.1) - r.min.to_vec2()).or(pointer)
+            crate::system::pointer().zip(place.0).map(|((x, y), r)| {
+                // (a Mac counts in points, like egui)
+                let k = if cfg!(target_os = "macos") { 1.0 } else { place.1 };
+                egui::pos2(x as f32 / k, y as f32 / k) - r.min.to_vec2()
+            }).or(pointer)
         } else {
             pointer
         };
@@ -3772,7 +3993,12 @@ impl eframe::App for App {
             }));
         self.timeline_rect = tl.response.rect;
         egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 10))).show(ui, |ui| {
-            let o = egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            let to = egui::Id::unique("rail scrolls to");
+            let mut area = egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(y) = ui.data_mut(|d| d.remove_temp::<f32>(to)) {
+                area = area.vertical_scroll_offset(y);
+            }
+            let o = area.show(ui, |ui| {
                 self.tool_rail(ui);
             });
             // there is more below (or above): say so
@@ -3783,6 +4009,12 @@ impl eframe::App for App {
                     let b = egui::Rect::from_center_size(egui::pos2(r.center().x, y), egui::vec2(r.width(), 14.0));
                     ui.painter().rect_filled(b, 0.0, theme::BG1.gamma_multiply(0.92));
                     ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, arrow, egui::FontId::proportional(9.0), theme::ACCENT);
+                    // (it lies over the last button: a click goes on, too)
+                    if ui.interact(b, ui.scope_id().with(arrow), egui::Sense::click()).clicked() {
+                        let y = if arrow == "▼" { o.content_size.y - r.height() } else { 0.0 };
+                        ui.data_mut(|d| d.insert_temp(to, y));
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
         });
@@ -3810,7 +4042,13 @@ impl eframe::App for App {
             self.canvas_ui(ui);
         });
 
-        self.dialogs(&ctx);
+        // (rfd panics when macOS has no file window to give)
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dialogs(&ctx))) {
+            if !cfg!(target_os = "macos") {
+                std::panic::resume_unwind(e);
+            }
+            self.add_error("macOS didn't open its window for choosing a file. Try again; if it stays away, restart the Mac.".into());
+        }
         // picking something lets go of what was picked before it
         if self.selected != self.picked.0 && self.selected.is_some() {
             self.range = None;
@@ -4513,8 +4751,8 @@ mod user_tests {
         u.key(Key::F1, NONE);
         u.wait(3);
         assert!(u.sees("Split"), "{:?}", u.seen.iter().map(|s| &s.0).collect::<Vec<_>>());
-        // "Ctrl" stands left of "S"
-        let ctrl: Vec<_> = u.seen.iter().filter(|s| s.0 == "Ctrl").map(|s| s.1).collect();
+        // "Ctrl" stands left of "S" ("⌘" on a Mac)
+        let ctrl: Vec<_> = u.seen.iter().filter(|s| s.0 == if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }).map(|s| s.1).collect();
         let s: Vec<_> = u.seen.iter().filter(|s| s.0 == "S").map(|s| s.1).collect();
         assert!(ctrl.iter().any(|c| s.iter().any(|s| (s.center().y - c.center().y).abs() < 4.0 && s.left() > c.right() && s.left() - c.right() < 40.0)), "{ctrl:?} {s:?}");
         u.key(Key::Escape, NONE);

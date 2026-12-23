@@ -2,7 +2,7 @@
 name = "camtux"
 version = "0.11.0"
 license = "GPL-3.0-or-later"
-description = "Screen recorder and video/audio editor for Linux and Windows"
+description = "Screen recorder and video/audio editor for Linux, Windows and macOS"
 edition = "2024"
 
 [dependencies]
@@ -10,6 +10,8 @@ ab_glyph = "0.2.33"
 anyhow = "1.0.105"
 dirs = "7.0.0"
 eframe = "0.38.1"
+# (the icons: the same single-colour ones on every system)
+egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] }
 epaint_default_fonts = "0.38.1"
 harfrust = "0.15"
 raw-window-handle = "0.6"
@@ -22,13 +24,22 @@ sha2 = "0.11"
 tiny-skia = "0.12.0"
 unicode-bidi = "0.3.18"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "async-io"] }
-libc = "0.2.191"
 pollster = "1.0.3"
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 x11rb = { version = "0.14.0", features = ["xfixes", "randr", "xinput"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+cpal = "0.18"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSURL", "NSNotification"] }
+ttf-parser = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 cpal = { version = "0.18", features = ["realtime"] }

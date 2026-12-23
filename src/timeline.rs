@@ -218,13 +218,13 @@ impl App {
             ui.separator();
             if let Some((a, b)) = self.range {
                 ui.label(RichText::new(format!("Selection {} – {}  ({})", fmt_time(a), fmt_time(b), fmt_time(b - a))).color(ACCENT));
-                if ui.button("✂ Ripple cut").on_hover_text("Remove the selection and close the gap (Ctrl+X)").clicked() {
+                if ui.button("✂ Ripple cut").on_hover_text(crate::system::keys("Remove the selection and close the gap (Ctrl+X)")).clicked() {
                     self.ripple_cut_range();
                 }
                 if ui.button("Delete (keep gap)").clicked() {
                     self.delete_selection();
                 }
-                if ui.button("▶ Play").on_hover_text("Play the selection (Shift+Space)").clicked() {
+                if ui.button("▶ Play").on_hover_text(crate::system::keys("Play the selection (Shift+Space)")).clicked() {
                     self.play_selection();
                 }
                 if ui.button("🔇 Silence").on_hover_text("Mute the sound in the selection, keep the picture").clicked() {
@@ -656,7 +656,7 @@ impl App {
                 },
                 DragNew::Asset(a) => {
                     let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
-                    self.add_asset_at(a, t);
+                    self.add_asset_at(a, t, track_at(p.y));
                 }
             }
         }
@@ -945,7 +945,7 @@ impl App {
         resp.context_menu(|ui| {
             let mut act: Option<&str> = None;
             let mut item = |ui: &mut egui::Ui, text: &str, key: &str, name: &'static str, on: bool| {
-                if ui.add_enabled(on, egui::Button::new(text).shortcut_text(key)).clicked() {
+                if ui.add_enabled(on, egui::Button::new(text).shortcut_text(crate::system::keys(key))).clicked() {
                     act = Some(name);
                     ui.close();
                 }

@@ -11,6 +11,47 @@ pub const MEDIA_EXTS: &[&str] = &[
     "ogg", "oga", "opus", "m4a", "aac", "wma", "png", "jpg", "jpeg", "bmp", "webp", "gif", "tif",
     "tiff", "mts", "m2ts", "3gp", "wmv", "ogv", "aif", "aiff", "mka", "avif",
 ];
+/// What the import dialog offers.
+pub fn importable() -> Vec<&'static str> {
+    let mut v = MEDIA_EXTS.to_vec();
+    if cfg!(target_os = "macos") {
+        v.extend(HEIC);
+    }
+    v
+}
+const HEIC: [&str; 2] = ["heic", "heif"];
+
+fn is_heic(p: &Path) -> bool {
+    p.extension().is_some_and(|e| HEIC.iter().any(|h| e.eq_ignore_ascii_case(h)))
+}
+
+/// Something to do before a file can be read.
+pub type Before = Option<Box<dyn FnOnce() + Send>>;
+
+/// An iPhone's photo (HEIC): on a Mac the system makes a JPEG of it, which is
+/// what CamTux uses. Everything else stays as it is.
+pub fn from_iphone(p: PathBuf) -> (PathBuf, Before) {
+    if !cfg!(target_os = "macos") || !is_heic(&p) || !p.is_absolute() || !p.is_file() {
+        return (p, None);
+    }
+    let dir = dirs::video_dir().or_else(dirs::home_dir).unwrap_or_default().join("CamTux").join("Imported photos");
+    // (its size and place in the name: two IMG_0001 are two photos)
+    let key = crate::media::hash_str(&format!("{}|{}", p.display(), std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)));
+    let out = dir.join(format!("{} {:06x}.jpg", p.file_stem().unwrap_or_default().to_string_lossy(), key & 0xff_ffff));
+    if out.is_file() {
+        return (out, None);
+    }
+    let to = out.clone();
+    (
+        out,
+        Some(Box::new(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let mut c = crate::proc::command("sips");
+            c.args(["-s", "format", "jpeg", "-s", "formatOptions", "95"]).arg(&p).arg("--out").arg(&to);
+            let _ = crate::system::run(c);
+        })),
+    )
+}
 
 /// Why a file can't be imported (None: it can).
 pub fn why_not(p: &Path) -> Option<String> {
@@ -21,7 +62,7 @@ pub fn why_not(p: &Path) -> Option<String> {
     if !p.is_file() {
         return Some(format!("{name} isn't there any more."));
     }
-    if !is_safe_media_path(p) {
+    if !is_safe_media_path(p) && !(cfg!(target_os = "macos") && is_heic(p)) {
         return Some("CamTux can't import this kind of file. It takes video (MP4, MKV, MOV, WebM, AVI…), sound (MP3, WAV, FLAC, OGG, M4A…), pictures (PNG, JPG, WebP, GIF…) and subtitles (SRT).".to_string());
     }
     None
@@ -205,6 +246,25 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
 /// often goes on a little longer than the picture).
 pub const HOLD_LAST: &str = "tpad=stop=-1:stop_mode=clone";
 
+/// Filter for the sound of a file with one channel: heard at full strength on
+/// both sides. (ffmpeg's own way makes it 3 dB quieter.) Empty for
+/// everything else. Ends in a comma.
+pub fn mono(path: &Path) -> &'static str {
+    type Known = std::sync::Mutex<std::collections::HashMap<(PathBuf, u64), bool>>;
+    static KNOWN: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
+    let key = (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
+    let known = KNOWN.get_or_init(Default::default);
+    let was = known.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    let one = was.unwrap_or_else(|| {
+        let mut c = ffprobe();
+        c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", "-protocol_whitelist", PROTOCOLS]).arg(path);
+        let one = output_within(c, READ_LIMIT).is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',') == "1");
+        known.lock().unwrap_or_else(|e| e.into_inner()).insert(key, one);
+        one
+    });
+    if one { "pan=stereo|c0=c0|c1=c0," } else { "" }
+}
+
 /// Filters that bring an HDR video (most newer phones record that) back to
 /// ordinary colours; without them it looks grey and washed out. Empty for
 /// everything else. Ends in a comma.
@@ -347,7 +407,7 @@ pub const PEAKS_LIMIT: std::time::Duration = std::time::Duration::from_secs(600)
 pub fn output_within(mut cmd: Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
+    let mut child = crate::system::spawn_helper(cmd)?;
     let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
     let out = std::thread::spawn(move || {
         let mut v = vec![];
@@ -381,7 +441,8 @@ pub fn output_within(mut cmd: Command, limit: std::time::Duration) -> std::io::R
 /// Peak bytes (sqrt-scaled, 0..255, one per 10 ms) from a decoder writing
 /// s16le mono at `rate` to stdout, killed if it runs past `limit`.
 fn peak_bytes(mut cmd: Command, rate: u32, limit: std::time::Duration) -> Result<Vec<u8>> {
-    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    cmd.stdout(Stdio::piped());
+    let mut child = crate::system::spawn_helper(cmd)?;
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no output"))?;
     // read on a thread of its own: a stalled decoder (or something holding
     // its pipe open) can't keep this one waiting past the limit

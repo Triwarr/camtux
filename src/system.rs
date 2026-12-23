@@ -5,9 +5,12 @@
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(not(target_os = "macos"))]
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, channel};
 #[cfg(target_os = "linux")]
 use std::sync::Mutex;
+#[cfg(not(target_os = "macos"))]
 use std::sync::OnceLock;
 
 /// The date and time here, as in "2026-12-22_14-05-31".
@@ -67,10 +70,12 @@ pub fn free_space(p: &Path) -> Option<u64> {
 
 /// While this exists, the computer doesn't sleep and its screen stays on.
 pub struct Awake {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     helper: Option<Child>,
     #[cfg(windows)]
     _stop: Sender<()>,
+    #[cfg(target_os = "macos")]
+    _busy: Option<crate::mac::Busy>,
 }
 
 impl Awake {
@@ -90,7 +95,11 @@ impl Awake {
             });
             Awake { _stop: tx }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Awake { _busy: crate::mac::Busy::new(why) }
+        }
+        #[cfg(target_os = "linux")]
         {
             // systemd's own tool, on every desktop; it ends with its input
             let helper = crate::proc::on_path("systemd-inhibit")
@@ -111,7 +120,7 @@ impl Awake {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 impl Drop for Awake {
     fn drop(&mut self) {
         if let Some(mut c) = self.helper.take() {
@@ -123,9 +132,29 @@ impl Drop for Awake {
 
 // ---------------------------------------------------------------- helpers
 
-/// Start a helper that ends when CamTux does, even if CamTux crashes: a
-/// recorder left behind would fill the disk.
-pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
+/// Start a recorder that ends when CamTux does, even if CamTux crashes: one
+/// that is left behind would fill the disk.
+pub fn spawn_tied(c: Command) -> std::io::Result<Child> {
+    spawn_with(c, true)
+}
+
+/// The same for a helper that has nothing to finish: a decoder, an encoder.
+/// (With an endless filter ffmpeg 8.1 doesn't stop when nobody reads its
+/// pictures any more, nor when it is asked to end.)
+pub fn spawn_helper(c: Command) -> std::io::Result<Child> {
+    spawn_with(c, false)
+}
+
+/// Run a helper to its end, and take what it says. It goes with CamTux too.
+pub fn run(mut c: Command) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    spawn_helper(c)?.wait_with_output()
+}
+
+/// `gently`: it may finish its file when CamTux is gone.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -133,8 +162,9 @@ pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
         static KEEPER: OnceLock<Mutex<Sender<Ask>>> = OnceLock::new();
         // SAFETY: only an async-signal-safe call between fork and exec.
         unsafe {
-            c.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
+            let signal = if gently { libc::SIGINT } else { libc::SIGKILL };
+            c.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, signal);
                 Ok(())
             });
         }
@@ -174,8 +204,21 @@ pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
         unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) };
         Ok(child)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    c.spawn()
+    #[cfg(target_os = "macos")]
+    {
+        // macOS has nothing for this: a small script waits until CamTux is
+        // gone, and ends the helpers it left behind (recorders first get a
+        // moment to finish)
+        static KEEPER: std::sync::OnceLock<Option<Child>> = std::sync::OnceLock::new();
+        KEEPER.get_or_init(|| {
+            let script = "trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; for p in $(pgrep -P 1 -g $1 -x ffmpeg); do case $(ps -o args= -p $p) in *avfoundation*) kill -INT $p;; *) kill -KILL $p;; esac; done; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
+            // SAFETY: a plain query.
+            let group = unsafe { libc::getpgrp() }.to_string();
+            let null = std::process::Stdio::null;
+            crate::proc::command("/bin/sh").args(["-c", script, "camtux-keeper", &group]).stdin(std::process::Stdio::piped()).stdout(null()).stderr(null()).spawn().ok()
+        });
+        c.spawn()
+    }
 }
 
 // ---------------------------------------------------------------- screens
@@ -235,6 +278,24 @@ pub fn screens() -> Vec<Screen> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+pub fn screens() -> Vec<Screen> {
+    let all = crate::mac::screens();
+    all.into_iter()
+        .enumerate()
+        .map(|(i, (x, y, w, h, primary))| {
+            let k = crate::mac::screen_scale(i);
+            Screen { name: screen_name(i + 1, (w as f64 * k) as u32, (h as f64 * k) as u32, primary), area: (x, y, w, h), primary }
+        })
+        .collect()
+}
+
+/// Where the pointer is on the desktop (in points).
+#[cfg(target_os = "macos")]
+pub fn pointer() -> Option<(i32, i32)> {
+    crate::mac::pointer().map(|(x, y)| (x as i32, y as i32))
+}
+
 /// Where the pointer is on the desktop, in pixels. (While files are dragged
 /// over a window the window isn't told.)
 #[cfg(windows)]
@@ -276,7 +337,7 @@ pub fn let_others_forward() {
 // ---------------------------------------------------------------- shortcut
 
 /// What the shortcut is called.
-pub const HOTKEY: &str = "Ctrl+Shift+F9";
+pub const HOTKEY: &str = if cfg!(target_os = "macos") { "Shift+Cmd+2" } else { "Ctrl+Shift+F9" };
 static HOTKEY_WORKS: AtomicBool = AtomicBool::new(false);
 
 /// Does the shortcut work here? (Not on Wayland, or when another program has
@@ -287,8 +348,18 @@ pub fn hotkey_works() -> bool {
 
 /// Tell each time the shortcut for starting and stopping a recording is
 /// pressed, in whatever program.
-pub fn hotkey(pressed: impl Fn() + Send + 'static) -> Receiver<()> {
+pub fn hotkey(pressed: impl Fn() + Send + Sync + 'static) -> Receiver<()> {
     let (tx, rx) = channel();
+    #[cfg(target_os = "macos")]
+    {
+        // (here the window's own thread hears it)
+        let ok = crate::mac::hotkey(Box::new(move || {
+            let _ = tx.send(());
+            pressed();
+        }));
+        HOTKEY_WORKS.store(ok, Ordering::Relaxed);
+    }
+    #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || {
         let _ = hotkey_loop(tx, pressed);
         HOTKEY_WORKS.store(false, Ordering::Relaxed);
@@ -347,9 +418,33 @@ fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
     None
 }
 
+/// A shortcut as it is written on this system: "Ctrl+Shift+S" is "⇧⌘S" on a
+/// Mac.
+pub fn keys(s: &str) -> String {
+    #[cfg(target_os = "macos")]
+    return mac_keys(s);
+    #[cfg(not(target_os = "macos"))]
+    s.to_string()
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn mac_keys(s: &str) -> String {
+    if s == "Del" {
+        return "⌫".into();
+    }
+    s.replace("Ctrl+Y", "⇧⌘Z").replace("Ctrl+Shift+", "⇧⌘").replace("Shift+Cmd+", "⇧⌘").replace("Ctrl+", "⌘").replace("Shift+Space", "⇧Space").replace("Shift+Del", "⇧⌫").replace("(Del)", "(⌫)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_on_a_mac() {
+        for (a, b) in [("Ctrl+Z", "⌘Z"), ("Ctrl+Shift+S", "⇧⌘S"), ("Shift+Cmd+2", "⇧⌘2"), ("Undo (Ctrl+Z)", "Undo (⌘Z)"), ("Shift+Del", "⇧⌫"), ("Delete (Del)", "Delete (⌫)"), ("S", "S"), ("Del", "⌫"), ("Redo (Ctrl+Y)", "Redo (⇧⌘Z)")] {
+            assert_eq!(mac_keys(a), b);
+        }
+    }
 
     #[test]
     fn stamps_and_space() {
@@ -364,5 +459,33 @@ mod tests {
         let mut c = crate::media::ffmpeg();
         c.args(["-f", "lavfi", "-i", "sine=d=1", "-f", "null", "-"]);
         assert!(spawn_tied(c).unwrap().wait().unwrap().success());
+    }
+
+    /// A CamTux that is gone, however it went, leaves no decoder behind.
+    /// (This test program plays its part, started again.)
+    #[test]
+    #[cfg(unix)]
+    fn nothing_is_left_behind() {
+        use std::io::{BufRead, Read};
+        if std::env::var_os("CAMTUX_TEST_LEAVES").is_some() {
+            // an endless decoder, of which somebody reads a little
+            let mut c = crate::media::ffmpeg();
+            c.args(["-nostdin", "-f", "lavfi", "-i", "testsrc=d=1:s=320x180:r=30", "-vf", &format!("{},format=rgba", crate::media::HOLD_LAST), "-f", "rawvideo", "-"]);
+            c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).stdin(std::process::Stdio::null());
+            let mut child = spawn_helper(c).unwrap();
+            let mut some = vec![0u8; 1 << 20];
+            child.stdout.as_mut().unwrap().read_exact(&mut some).unwrap();
+            println!("decoder={}", child.id());
+            std::process::abort();
+        }
+        let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", "system::tests::nothing_is_left_behind", "--nocapture"]).env("CAMTUX_TEST_LEAVES", "1").stderr(std::process::Stdio::null()).output().unwrap();
+        let line = out.stdout.lines().map_while(Result::ok).find(|l| l.contains("decoder=")).expect("it started a decoder");
+        let pid: i32 = line.split("decoder=").nth(1).unwrap().trim().parse().unwrap();
+        let t = std::time::Instant::now();
+        // SAFETY: signal 0 only asks whether it is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(t.elapsed().as_secs() < 12, "the decoder is still running");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }

@@ -1,0 +1,30 @@
+CamTux for Mac (beta)
+=====================
+
+1. Drag CamTux to the Applications folder, and start it from there.
+
+2. macOS says it can't check CamTux. That is because CamTux is free and not
+   registered with Apple. Click "Done", then open
+   System Settings > Privacy & Security, scroll down, and click "Open Anyway".
+   macOS asks once more: click "Open Anyway" there too (not "Move to Trash"),
+   and give your Mac's password.
+   This is needed once for each version you download here.
+
+3. The first time you record, macOS asks whether CamTux may record the screen.
+   Switch CamTux on in
+   System Settings > Privacy & Security > Screen & System Audio Recording,
+   then close CamTux and open it again. It asks for the microphone and the
+   camera when you choose them.
+
+Shift+Command+2 starts and stops a recording in any program.
+
+Needs macOS 14.2 (Sonoma) or newer, on Apple silicon or Intel. System audio
+needs macOS 14.6 or newer.
+
+This is the first version for the Mac: please report what doesn't work at
+https://github.com/Triwarr/camtux/issues
+
+FFmpeg (https://ffmpeg.org, GPL v3) is inside CamTux.app; its licence and
+sources are listed in CamTux.app/Contents/Resources.
+
+Licence: GNU General Public License v3 or later.

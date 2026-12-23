@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Linux and Windows packages. A pushed tag (v1.2.3) also publishes
+# Builds the Linux, Windows and Mac packages. A pushed tag (v1.2.3) also publishes
 # them as a GitHub release.
 on:
   push:
@@ -251,6 +251,8 @@ jobs:
           if (Get-ChildItem porttest/CamTux -Force -Filter *camtux-*) { Write-Error "the update left files behind" }
           Stop-Process -Id $p.Id
           Stop-Process -Id $feed.Id, $badfeed.Id
+          Start-Sleep -Seconds 2
+          if (Get-Process ffmpeg, ffprobe, camtux -ErrorAction SilentlyContinue) { Write-Error "CamTux left something running" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -262,19 +264,50 @@ jobs:
           name: windows
           path: dist/*
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [linux, windows]
+  # The Mac package of this commit is usually there already (the Mac workflow
+  # makes it on every push): GitHub's Macs can be hard to get.
+  mac-ready:
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=mac&per_page=100" --jq "[.artifacts[] | select((.expired | not) and .workflow_run.head_sha == \"$GITHUB_SHA\") | .workflow_run.id][0] // empty")
+          echo "run=$RUN" | tee -a "$GITHUB_OUTPUT"
+
+  mac:
+    needs: mac-ready
+    if: needs.mac-ready.outputs.run == ''
+    uses: ./.github/workflows/mac-package.yml
+
+  publish:
+    if: >-
+      !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
+      && (needs.mac-ready.outputs.run != '' || needs.mac.result == 'success')
+    needs: [linux, windows, mac-ready, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '{linux,windows}'
+          pattern: '{linux,windows,mac}'
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: needs.mac-ready.outputs.run != ''
+        with:
+          name: mac
+          path: dist
+          run-id: ${{ needs.mac-ready.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -288,6 +321,8 @@ jobs:
             TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           fi
           V=${TAG#v}
+          ls -la dist
+          test -f "dist/CamTux-$V-macos.dmg"
           (cd dist && sha256sum * > SHA256SUMS.txt)
           {
             echo "## Downloads"
@@ -296,8 +331,11 @@ jobs:
             echo "|---|---|---|"
             echo "| **Linux** (x86-64) | \`camtux-$V-linux-x86_64.tar.gz\`: unpack, run \`./install.sh\` | \`CamTux-$V-x86_64.AppImage\`: \`chmod +x\` and run |"
             echo "| **Windows** 10/11 (x64) | \`CamTux-$V-windows-x64-setup.exe\` | \`CamTux-$V-windows-x64-portable.zip\`: unzip, run \`camtux.exe\` |"
+            echo "| **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | \`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications | |"
             echo
-            echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds)."
+            echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds), the Mac app too (GPL, built from source)."
+            echo
+            echo "**Mac:** CamTux isn't registered with Apple, so macOS says it can't check it: click *Done*, then *Open Anyway* in System Settings > Privacy & Security."
             echo
             echo "## What's new"
             awk -v v="$V" '$0 ~ "^## "v" " {f=1; next} f && /^## / {exit} f' CHANGELOG.md

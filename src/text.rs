@@ -190,7 +190,14 @@ impl Fonts {
                     return Some(i);
                 }
             }
-            None
+            // emoji without the pack: in black and white at least
+            let key = (PathBuf::from("(emoji)"), 0);
+            let i = self.others.get(&key).copied().unwrap_or_else(|| {
+                let i = Face::from_bytes(epaint_default_fonts::NOTO_EMOJI_REGULAR, 0, false).map(|f| self.push(f));
+                self.others.insert(key, i);
+                i
+            });
+            i.filter(|i| self.faces[*i].has(c))
         });
         self.for_char.insert((c, bold), found);
         found.unwrap_or(main)
@@ -337,6 +344,8 @@ impl Fonts {
         buf.glyph_infos()
             .iter()
             .zip(buf.glyph_positions())
+            // (a skin tone of its own that the font doesn't know isn't a box)
+            .filter(|(g, _)| g.glyph_id != 0 || !para[g.cluster as usize..].starts_with(|c| ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)))
             .map(|(g, p)| Shaped {
                 ink: Ink::Glyph { face: f, id: g.glyph_id as u16, scale },
                 x: p.x_advance as f32 * k,
@@ -449,7 +458,7 @@ fn break_lines(para: &str, adv: &[f32], wrap: f32) -> Vec<(usize, usize)> {
 // ------------------------------------------------------------- finding fonts
 
 /// Font file for a fontconfig-style name ("Noto Serif:italic", "monospace").
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn find_font(family: &str) -> Option<(PathBuf, u32)> {
     if let Ok(out) = crate::proc::command("fc-match").args(["-f", "%{index}|%{file}", "--", family]).output()
         && let Some(f) = fc_line(&String::from_utf8_lossy(&out.stdout))
@@ -469,7 +478,7 @@ fn find_font(family: &str) -> Option<(PathBuf, u32)> {
 }
 
 /// "index|file" (the index's upper half is a named style of a variable font).
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn fc_line(l: &str) -> Option<(PathBuf, u32)> {
     let (i, f) = l.trim().split_once('|')?;
     let p = PathBuf::from(f);
@@ -477,7 +486,7 @@ fn fc_line(l: &str) -> Option<(PathBuf, u32)> {
 }
 
 /// Fonts that may have `c`, best first.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn fonts_with(c: char, bold: bool) -> Vec<(PathBuf, u32)> {
     let want = format!("sans-serif{}:charset={:x}", if bold { ":bold" } else { "" }, c as u32);
     // (-s: the first few, since the best match may be a picture font)
@@ -572,18 +581,182 @@ pub fn windows_font(family: &str) -> Option<(PathBuf, u32)> {
         .filter(|(p, _)| p.is_file())
 }
 
-/// Family name, bold and italic of a fontconfig-style name.
+// ---- the Mac: no fontconfig either
+
+/// Where macOS keeps fonts, the usual ones first.
+#[cfg(target_os = "macos")]
+fn font_folders() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = ["/System/Library/Fonts/Supplemental", "/System/Library/Fonts", "/Library/Fonts"].map(PathBuf::from).to_vec();
+    v.extend(dirs::home_dir().map(|h| h.join("Library/Fonts")));
+    v
+}
+
+#[cfg(target_os = "macos")]
+fn find_font(family: &str) -> Option<(PathBuf, u32)> {
+    mac_font(family).or_else(|| ["Arial Bold.ttf", "Arial.ttf"].iter().map(|f| PathBuf::from("/System/Library/Fonts/Supplemental").join(f)).chain([PathBuf::from("/System/Library/Fonts/Helvetica.ttc")]).find(|p| p.is_file()).map(|p| (p, 0)))
+}
+
+/// What macOS has for other scripts and symbols.
+#[cfg(target_os = "macos")]
+fn fonts_with(_c: char, bold: bool) -> Vec<(PathBuf, u32)> {
+    let heavy = ["Hiragino Sans GB.ttc", "STHeiti Medium.ttc"];
+    let all = [
+        "SFNS.ttf", "SFHebrew.ttf", "SFArabic.ttf", "SFArmenian.ttf", "SFGeorgian.ttf", "Hiragino Sans GB.ttc", "AppleSDGothicNeo.ttc", "ヒラギノ角ゴシック W4.ttc", "STHeiti Light.ttc", "GeezaPro.ttc", "ArialHB.ttc", "Kohinoor.ttc", "KohinoorBangla.ttc", "KohinoorGujarati.ttc", "KohinoorTelugu.ttc", "Thonburi.ttc", "ThonburiUI.ttc",
+        "MuktaMahee.ttc", "NotoSansArmenian.ttc", "NotoSansKannada.ttc", "NotoSansMyanmar.ttc", "NotoSansOriya.ttc", "Tamil Sangam MN.ttc", "Malayalam Sangam MN.ttc", "Sinhala Sangam MN.ttc", "Khmer Sangam MN.ttf", "Lao Sangam MN.ttf", "Kefa.ttc", "Kailasa.ttc", "Apple Symbols.ttf", "ZapfDingbats.ttf", "Menlo.ttc", "Arial Unicode.ttf",
+    ];
+    let order = if bold { heavy.iter().chain(&all).copied().collect::<Vec<_>>() } else { all.to_vec() };
+    let dirs = font_folders();
+    order.into_iter().filter_map(|f| dirs.iter().map(|d| d.join(f)).find(|p| p.is_file())).map(|p| (p, 0)).collect()
+}
+
+/// Find a font file by family name: the common ones by their file, the
+/// others by the names inside the files.
+#[cfg(target_os = "macos")]
+pub fn mac_font(family: &str) -> Option<(PathBuf, u32)> {
+    let (base, bold, italic) = parse_family(family);
+    let style = match (bold, italic) {
+        (false, false) => "",
+        (true, false) => " Bold",
+        (false, true) => " Italic",
+        (true, true) => " Bold Italic",
+    };
+    let usual = ["Arial", "Georgia", "Verdana", "Trebuchet MS", "Times New Roman", "Courier New"];
+    if let Some(n) = usual.iter().find(|n| n.to_lowercase() == base) {
+        let p = PathBuf::from("/System/Library/Fonts/Supplemental").join(format!("{n}{style}.ttf"));
+        if p.is_file() {
+            return Some((p, 0));
+        }
+    }
+    let index = mac_fonts();
+    let of = |b: Option<bool>, i: Option<bool>| index.iter().find(|x| x.0.to_lowercase() == base && b.is_none_or(|b| b == x.1) && i.is_none_or(|i| i == x.2)).map(|x| (x.3.clone(), x.4));
+    of(Some(bold), Some(italic)).or_else(|| of(Some(bold), None)).or_else(|| of(None, None))
+}
+
+/// Family, bold, italic, file, face.
+#[cfg(target_os = "macos")]
+type Known = (String, bool, bool, PathBuf, u32);
+
+#[cfg(target_os = "macos")]
+fn mac_fonts() -> &'static [Known] {
+    static INDEX: OnceLock<Vec<Known>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut v = vec![];
+        for f in font_folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()) {
+            let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            // (the big ones are emoji and Chinese: `fonts_with` knows those)
+            if !["ttf", "otf", "ttc"].contains(&ext.as_str()) || std::fs::metadata(&f).is_ok_and(|m| m.len() > 40 << 20) {
+                continue;
+            }
+            let Ok(data) = std::fs::read(&f) else { continue };
+            for i in 0..ttf_parser::fonts_in_collection(&data).unwrap_or(1) {
+                let Ok(face) = ttf_parser::Face::parse(&data, i) else { continue };
+                let mut names: Vec<String> = face.names().into_iter().filter(|n| [ttf_parser::name_id::FAMILY, ttf_parser::name_id::TYPOGRAPHIC_FAMILY].contains(&n.name_id)).filter_map(|n| n.to_string()).collect();
+                names.sort();
+                names.dedup();
+                // (a medium or a condensed one isn't meant)
+                let plain = [ttf_parser::Weight::Normal, ttf_parser::Weight::Bold].contains(&face.weight()) && face.width() == ttf_parser::Width::Normal;
+                for n in names.into_iter().filter(|_| plain) {
+                    v.push((n, face.is_bold(), face.is_italic(), f.clone(), i));
+                }
+            }
+        }
+        v
+    })
+}
+
+// ---- which fonts there are
+
+/// The fonts on this computer by family name, once they are known (the first
+/// call starts looking, and `ready` is called when that is done).
+pub fn families(ready: impl FnOnce() + Send + 'static) -> Option<&'static [String]> {
+    static KNOWN: OnceLock<Vec<String>> = OnceLock::new();
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some(v) = KNOWN.get() {
+        return Some(v);
+    }
+    if !ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::spawn(move || {
+            let mut v = list_families();
+            v.retain(|n| !n.is_empty() && !n.starts_with(['.', '@']));
+            v.sort_by_key(|n| n.to_lowercase());
+            v.dedup_by_key(|n| n.to_lowercase());
+            let _ = KNOWN.set(v);
+            ready();
+        });
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn list_families() -> Vec<String> {
+    let Ok(out) = crate::proc::command("fc-list").args([":", "family"]).output() else { return vec![] };
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| l.split(',').next().unwrap_or("").replace('\\', "").trim().to_string()).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn list_families() -> Vec<String> {
+    mac_fonts().iter().map(|k| k.0.clone()).collect()
+}
+
 #[cfg(windows)]
-fn parse_family(family: &str) -> (String, bool, bool) {
+fn list_families() -> Vec<String> {
+    let mut v = vec![];
+    for key in [r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts", r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"] {
+        let Ok(out) = crate::proc::command("reg").args(["query", key]).output() else { continue };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((name, file)) = line.split_once("REG_SZ") else { continue };
+            // (old bitmap fonts can't be drawn)
+            if !file.to_lowercase().contains(".fon") {
+                v.extend(name.split(" & ").map(|n| family_of(n).to_string()));
+            }
+        }
+    }
+    v
+}
+
+/// "Arial Bold Italic (TrueType)" is a font of the family "Arial".
+#[cfg(any(windows, test))]
+fn family_of(name: &str) -> &str {
+    let mut n = name.trim();
+    n = n.strip_suffix("(TrueType)").or(n.strip_suffix("(OpenType)")).unwrap_or(n).trim();
+    while let Some((rest, last)) = n.rsplit_once(' ') {
+        if !["Bold", "Italic", "Regular", "Oblique"].contains(&last) {
+            break;
+        }
+        n = rest.trim();
+    }
+    n
+}
+
+/// A font's name as it is stored ("Georgia:bold:italic") in its parts.
+pub fn split_style(family: &str) -> (String, bool, bool) {
     let mut parts = family.split(':');
-    let base = parts.next().unwrap_or("").trim().to_lowercase();
+    let base = parts.next().unwrap_or("").trim().to_string();
     let styles: Vec<String> = parts.map(|s| s.trim().to_lowercase()).collect();
-    let bold = styles.iter().any(|s| s.contains("bold"));
-    let italic = styles.iter().any(|s| s.contains("italic") || s.contains("oblique"));
+    (base, styles.iter().any(|s| s.contains("bold")), styles.iter().any(|s| s.contains("italic") || s.contains("oblique")))
+}
+
+/// Family name, bold and italic of a fontconfig-style name.
+#[cfg(not(target_os = "linux"))]
+fn parse_family(family: &str) -> (String, bool, bool) {
+    let (base, bold, italic) = split_style(family);
+    let base = base.to_lowercase();
     let base = match base.as_str() {
-        "" | "sans" | "sans-serif" | "system-ui" => "segoe ui",
+        "" | "sans" | "sans-serif" | "system-ui" => {
+            if cfg!(windows) {
+                "segoe ui"
+            } else {
+                "arial"
+            }
+        }
         "serif" => "georgia",
-        "monospace" | "mono" => "consolas",
+        "monospace" | "mono" => {
+            if cfg!(windows) {
+                "consolas"
+            } else {
+                "menlo"
+            }
+        }
         b => b,
     };
     (base.to_string(), bold, italic)
@@ -668,6 +841,27 @@ mod tests {
         let sf = face.ab.as_scaled(PxScale::from(64.0));
         let old: f32 = "Hello world".chars().map(|c| sf.h_advance(sf.glyph_id(c))).sum();
         assert!((l.w - old).abs() < 64.0 * 0.15, "{} vs {old}", l.w);
+    }
+
+    #[test]
+    fn fonts_can_be_chosen() {
+        assert_eq!(split_style("Georgia:bold:italic"), ("Georgia".into(), true, true));
+        assert_eq!(split_style("sans-serif"), ("sans-serif".into(), false, false));
+        assert_eq!((family_of("Arial Bold Italic (TrueType)"), family_of("Segoe UI Light (TrueType)"), family_of(" Yu Gothic Bold ")), ("Arial", "Segoe UI Light", "Yu Gothic"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let v = families(move || tx.send(()).unwrap()).unwrap_or_else(|| {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(60));
+            families(|| {}).expect("the fonts")
+        });
+        assert!(!v.is_empty() && v.iter().all(|n| !n.contains(['\\', ','])), "{v:?}");
+    }
+
+    /// Without the emoji pack and without an emoji font there is still
+    /// something to see.
+    #[test]
+    fn emoji_are_never_empty() {
+        let f = Face::from_bytes(epaint_default_fonts::NOTO_EMOJI_REGULAR, 0, false).unwrap();
+        assert!("😀🎉👍🔥".chars().all(|c| f.has(c)));
     }
 
     #[test]

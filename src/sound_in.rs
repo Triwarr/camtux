@@ -29,6 +29,10 @@ pub fn until_quit() -> Arc<AtomicBool> {
     stop
 }
 
+/// How much earlier than it looks the first sound was heard, in microseconds:
+/// the time it spent inside the system before it got here.
+pub static EARLIER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Write what arrives until `stop`: progress lines for the recorder's
 /// first-sample clock, a header kept current, and silence where nothing came
 /// for `fill` (an output that plays nothing may deliver nothing), so that the
@@ -83,7 +87,7 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
         let frames = wav.samples / ch;
         if frames > 0 && last_report.elapsed() >= Duration::from_millis(100) {
             last_report = Instant::now();
-            let _ = writeln!(progress, "out_time_us={}", frames * 1_000_000 / rate);
+            let _ = writeln!(progress, "out_time_us={}", frames * 1_000_000 / rate + EARLIER.load(Ordering::SeqCst));
         }
         if last_header.elapsed() >= Duration::from_secs(1) {
             last_header = Instant::now();
@@ -627,6 +631,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
+        let began = Instant::now();
         std::thread::spawn(move || {
             // 0.25 s of sound, then nothing (nothing playing) for 1 s
             for _ in 0..5 {
@@ -639,10 +644,12 @@ mod tests {
         });
         let mut progress = Vec::new();
         record_loop(&rx, &stop, &mut wav, Some(Duration::from_millis(150)), &mut progress).unwrap();
+        // (a busy test machine takes longer over the sleeps)
+        let real = began.elapsed().as_secs_f64();
         wav.update_header().unwrap();
         drop(wav);
         let secs = (std::fs::metadata(&p).unwrap().len() - 44) as f64 / (48000.0 * 4.0);
-        assert!((secs - 1.25).abs() < 0.2, "{secs} s for 1.25 s of real time");
+        assert!((secs - real).abs() < 0.2, "{secs} s for {real} s of real time");
         let text = String::from_utf8(progress).unwrap();
         assert!(text.lines().any(|l| l.starts_with("out_time_us=")), "{text}");
         let m = crate::media::probe(&p, 1).unwrap();

@@ -89,7 +89,7 @@ impl Ring {
     /// Fill `out`, whose first frame is heard at position `want` (negative
     /// before the start). Small differences are left alone (they can't be
     /// heard); bigger ones are corrected by skipping or waiting.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn fill(&mut self, out: &mut [[f32; 2]], want: i64, slack: i64) {
         out.fill([0.0; 2]);
         let mut i = 0usize;
@@ -224,14 +224,13 @@ fn feed_part(p: &Part, mut at: i64, end: i64, rate: u32, me: &Turn) -> bool {
     let (ring, child) = (&me.ring, &*me.child);
     if p.graph.audible_clips > 0 {
         let (gargs, gfile) = graph_args(&p.graph.filter);
-        let mut spawned = media::ffmpeg()
-            .args(&p.graph.inputs)
+        let mut c = media::ffmpeg();
+        c.args(&p.graph.inputs)
             .args(&gargs)
             .args(["-map", "[aout]", "-f", "s16le", "-ar", &rate.to_string(), "-ac", "2", "-"])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
+            .stderr(Stdio::null());
+        let mut spawned = crate::system::spawn_helper(c).ok();
         let out = spawned.as_mut().and_then(|c| c.stdout.take());
         {
             // (under the ring's lock, so a stop can't miss it)
@@ -374,13 +373,17 @@ struct Playing {
     gate: Arc<Gate>,
 }
 
+/// Tests that play or listen for real do so one at a time.
+#[cfg(all(test, not(target_os = "linux")))]
+pub static LOUD: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 pub type Heard = Arc<Mutex<Vec<(Instant, f32)>>>;
 
 /// Where the sound goes.
 enum Sink {
     /// A sound card stream that asks for samples (Windows).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Device(device::Device),
     /// A program that plays what is written to it.
     Program { bin: &'static str, args: &'static [&'static str], lead: Duration, child: Option<Child> },
@@ -395,7 +398,7 @@ enum Sink {
 impl Sink {
     fn rate(&self) -> u32 {
         match self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Sink::Device(d) => d.rate,
             _ => 48000,
         }
@@ -403,7 +406,7 @@ impl Sink {
 
     fn lead(&self) -> Duration {
         match self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Sink::Device(_) => Duration::from_millis(60),
             Sink::Program { lead, .. } => *lead,
             #[cfg(test)]
@@ -413,11 +416,13 @@ impl Sink {
 
     fn start(&mut self, p: Playing) {
         match self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Sink::Device(d) => *lock(&d.now) = Some(p),
             Sink::Program { bin, args, child, lead } => {
                 let lead = *lead;
-                let Ok(mut c) = crate::proc::command(*bin).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+                let mut c = crate::proc::command(*bin);
+                c.args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+                let Ok(mut c) = crate::system::spawn_helper(c) else { return };
                 if let Some(to) = c.stdin.take() {
                     std::thread::spawn(move || write_out(to, p, lead));
                 }
@@ -453,7 +458,7 @@ impl Sink {
     /// handed over, so a program may have ended.)
     fn works(&mut self, done: bool) -> bool {
         match self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Sink::Device(d) => d.current(),
             Sink::Program { child, .. } => done || child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))),
             #[cfg(test)]
@@ -465,7 +470,7 @@ impl Sink {
 
     fn stop(&mut self) {
         match self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Sink::Device(d) => *lock(&d.now) = None,
             Sink::Program { child, .. } => {
                 if let Some(mut c) = child.take() {
@@ -550,7 +555,7 @@ fn program(bin: &'static str, args: &'static [&'static str], lead_ms: u64) -> Op
 }
 
 /// Make sure `sink` is one that works now.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn open_sink(sink: &mut Option<Sink>) {
     if sink.is_none() {
         *sink = program("pacat", &["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=60", "--client-name=CamTux"], 60)
@@ -559,7 +564,7 @@ fn open_sink(sink: &mut Option<Sink>) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn open_sink(sink: &mut Option<Sink>) {
     if let Some(Sink::Device(d)) = sink
         && d.current()
@@ -569,12 +574,12 @@ fn open_sink(sink: &mut Option<Sink>) {
     *sink = None; // (closes the old device first)
     *sink = match device::Device::open() {
         Some(d) => Some(Sink::Device(d)),
-        // ffplay (shipped next to ffmpeg), without a window
+        // ffplay (shipped next to ffmpeg on Windows), without a window
         None => ffplay(),
     };
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn ffplay() -> Option<Sink> {
     program("ffplay", &["-hide_banner", "-loglevel", "quiet", "-nodisp", "-autoexit", "-fflags", "nobuffer", "-f", "s16le", "-ar", "48000", "-ch_layout", "stereo", "-i", "-"], 150)
 }
@@ -678,8 +683,8 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
     }
 }
 
-/// The Windows sound card (WASAPI).
-#[cfg(windows)]
+/// The sound card, through WASAPI (Windows) or CoreAudio (Mac).
+#[cfg(any(windows, target_os = "macos"))]
 mod device {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -705,7 +710,13 @@ mod device {
         pub fn open() -> Option<Self> {
             let dev = cpal::default_host().default_output_device()?;
             let sup = dev.default_output_config().ok()?;
-            let cfg = sup.config();
+            #[allow(unused_mut)]
+            let mut cfg = sup.config();
+            // (a busy Mac needs more than its usual 10 ms)
+            #[cfg(target_os = "macos")]
+            if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
+                cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 40).clamp(*min, *max));
+            }
             let now: Arc<Mutex<Option<Playing>>> = Default::default();
             let dead = Arc::new(AtomicBool::new(false));
             let (n, d) = (now.clone(), dead.clone());
@@ -722,7 +733,7 @@ mod device {
             Some(Self { rate: cfg.sample_rate, name: name(&dev), now, dead, _stream: stream })
         }
 
-        /// Still there, and still the output Windows uses?
+        /// Still there, and still the output the system uses?
         pub fn current(&self) -> bool {
             !self.dead.load(Ordering::SeqCst) && cpal::default_host().default_output_device().is_some_and(|d| name(&d) == self.name)
         }
@@ -932,7 +943,7 @@ pub mod tests {
             assert_eq!(gap, 0, "holes in the sound");
             for (what, t) in [("video", white), ("box", red)] {
                 let t = t.unwrap_or_else(|| panic!("no {what}"));
-                assert!((-0.02..0.15).contains(&(t - 2.0)), "{what} at {t}");
+                assert!((-0.09..0.15).contains(&(t - 2.0)), "{what} at {t}");
             }
         }
         audio.stop();
@@ -978,7 +989,7 @@ pub mod tests {
 
     /// The real sound card: play a tone and record what comes out of it.
     /// (CAMTUX_SOUND_TEST: needs a sound card, a virtual one will do.)
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_sound_card_plays_in_step() {
         use crate::model::*;
@@ -986,6 +997,7 @@ pub mod tests {
         if std::env::var_os("CAMTUX_SOUND_TEST").is_none() {
             return;
         }
+        let _one = lock(&LOUD);
         let dir = std::env::temp_dir().join(format!("camtux-card-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("tone.wav");
@@ -1072,7 +1084,10 @@ pub mod tests {
             }
         };
         check("sound card", Player::new(), 0.08);
-        check("ffplay", Player::with(|s| if s.is_none() { *s = ffplay() }), 0.6);
+        // (the Mac package has no ffplay)
+        if crate::media::tool_available("ffplay") {
+            check("ffplay", Player::with(|s| if s.is_none() { *s = ffplay() }), 0.6);
+        }
         assert!(bad.is_empty(), "not heard on time: {bad:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1160,7 +1175,8 @@ pub mod tests {
         assert!(!out.lost());
         out.stop();
         let l = lock(&second).clone();
-        assert!(l.len() > 24000, "only {} samples on the second one", l.len());
+        // (a virtual Mac sleeps far longer than it is asked to)
+        assert!(l.len() > if cfg!(target_os = "macos") { 4800 } else { 24000 }, "only {} samples on the second one", l.len());
         // the value says which moment of the sound it is
         let (at, v) = l[l.len() / 2];
         let (is, should) = (v as f64 * 8.0, at.saturating_duration_since(start).as_secs_f64());

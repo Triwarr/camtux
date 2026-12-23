@@ -1,0 +1,121 @@
+name: Mac package
+
+# Builds CamTux.app and its disk image, and tries them. The ffmpeg inside is
+# built from source, once: it is kept until its script changes.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.built.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v4
+      # built before? Then no Mac is needed for it
+      - id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: ff
+          key: mac-ffmpeg-all-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+          enableCrossOsArchive: true
+      - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.cache-hit == 'true'
+        with:
+          name: mac-ffmpeg
+          path: ff
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: src.tar.gz
+          key: mac-ffmpeg-src-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y autoconf automake libtool
+          packaging/macos/ffmpeg.sh sources src
+          tar czf src.tar.gz --exclude .git src
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ffmpeg-sources
+          path: src.tar.gz
+
+  ffmpeg:
+    needs: sources
+    if: needs.sources.outputs.built != 'true'
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ff
+          enableCrossOsArchive: true
+          key: mac-ffmpeg-all-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+      - uses: actions/download-artifact@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          name: mac-ffmpeg-sources
+      - name: Tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          which nasm cmake ninja meson pkg-config python3 || true
+          python3 -m venv tools
+          tools/bin/pip -q install meson ninja cmake pkgconf
+          which pkg-config || ln -s pkgconf tools/bin/pkg-config
+          echo "$PWD/tools/bin" >> $GITHUB_PATH
+          if ! which nasm; then
+            curl -fsSL --retry 3 -o nasm.tgz https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.gz
+            tar xzf nasm.tgz && cd nasm-2.16.03 && ./configure --prefix="$PWD/../tools" >/dev/null && make -s -j4 >/dev/null 2>&1 && cp nasm ../tools/bin/
+          fi
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          which nasm cmake ninja meson pkg-config
+          tar xzf src.tar.gz
+          packaging/macos/ffmpeg.sh build src ff
+      - run: ff/ffmpeg -hide_banner -version && lipo -archs ff/ffmpeg && du -sh ff
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ffmpeg
+          path: ff
+
+  package:
+    needs: [sources, ffmpeg]
+    if: ${{ !cancelled() && (needs.sources.outputs.built == 'true' || needs.ffmpeg.result == 'success') }}
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-ffmpeg
+          path: ff
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.2'
+        run: |
+          set -euo pipefail
+          for t in aarch64 x86_64; do cargo build --release --locked --target $t-apple-darwin; done
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/camtux -output camtux-universal
+          strip camtux-universal
+          chmod +x ff/ffmpeg ff/ffprobe
+      - name: Package
+        run: packaging/macos/bundle.sh camtux-universal ff dist
+      - name: Check the package
+        run: packaging/macos/check.sh dist shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: shots/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/*

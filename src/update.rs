@@ -13,6 +13,8 @@ use std::time::Duration;
 
 const API: &str = "https://api.github.com/repos/Triwarr/camtux/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Triwarr/camtux/releases/download/";
+/// The source of a version, as plain files.
+const SOURCE: &str = "https://raw.githubusercontent.com/Triwarr/camtux";
 pub const PAGE: &str = "https://github.com/Triwarr/camtux/releases/latest";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -28,8 +30,18 @@ pub struct Asset {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
+    /// What's new, in Markdown.
     pub notes: String,
+    /// The whole changelog of that version.
+    pub changelog: Option<String>,
     assets: Vec<Asset>,
+}
+
+#[cfg(test)]
+impl Release {
+    pub fn for_test(version: &str, notes: &str, changelog: Option<String>) -> Self {
+        Self { version: version.into(), notes: notes.into(), changelog, assets: vec![] }
+    }
 }
 
 fn numbers(v: &str) -> Option<[u64; 3]> {
@@ -69,32 +81,8 @@ fn parse_release(json: &str, prefix: Option<&str>) -> Result<Release, String> {
         .unwrap_or_default();
     // the download table at the top is for the web page
     let body = v["body"].as_str().unwrap_or("").replace('\r', "");
-    let notes = plain_notes(body.split_once("## What's new").map(|x| x.1).unwrap_or(&body));
-    Ok(Release { version, notes, assets })
-}
-
-/// Release notes as plain text: wrapped lines joined, no Markdown marks.
-fn plain_notes(md: &str) -> String {
-    let mut out: Vec<String> = vec![];
-    for line in md.trim().lines() {
-        let t = line.trim();
-        let indent = line.len() - line.trim_start().len();
-        if let Some(item) = t.strip_prefix("- ") {
-            out.push(format!("{}•  {item}", if indent >= 2 { "      " } else { "" }));
-        } else if t.is_empty() || t.starts_with('#') || out.last().is_none_or(|l| l.is_empty()) {
-            out.push(t.trim_start_matches('#').trim_start().to_string());
-        } else if let Some(l) = out.last_mut() {
-            l.push(' ');
-            l.push_str(t);
-        }
-    }
-    let mut s = out.join("\n").replace("**", "").replace('`', "");
-    // [text](address) -> text
-    while let Some(m) = s.find("](") {
-        let (Some(a), Some(b)) = (s[..m].rfind('['), s[m..].find(')')) else { break };
-        s = format!("{}{}{}", &s[..a], &s[a + 1..m], &s[m + b + 1..]);
-    }
-    s
+    let notes = body.split_once("## What's new").map(|x| x.1).unwrap_or(&body).trim().to_string();
+    Ok(Release { version, notes, changelog: None, assets })
 }
 
 fn curl() -> std::process::Command {
@@ -110,7 +98,16 @@ fn curl() -> std::process::Command {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
-    let out = curl().args(["--max-time", "30", "--max-filesize", "4000000"]).arg(url).output().map_err(|_| "curl is needed to look for updates, and it isn't installed.".to_string())?;
+    let out = {
+        let mut c = curl();
+        c.args(["--max-time", "30", "--max-filesize", "4000000"]).arg(url);
+        crate::system::run(c).map_err(|_| "curl is needed to look for updates, and it isn't installed.".to_string())?
+    };
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() && ["403", "429"].iter().any(|n| said.contains(n)) {
+        // (it counts the questions per internet address)
+        return Err("GitHub gets too many questions from this internet connection right now. Try again in an hour.".into());
+    }
     if !out.status.success() {
         return Err(format!("GitHub couldn't be reached.\n{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -120,7 +117,14 @@ fn fetch(url: &str) -> Result<String, String> {
 pub fn latest() -> Result<Release, String> {
     match test_feed() {
         Some(u) => parse_release(&fetch(&u)?, None),
-        None => parse_release(&fetch(API)?, Some(DOWNLOADS)),
+        None => {
+            let mut r = parse_release(&fetch(API)?, Some(DOWNLOADS))?;
+            if newer(&r.version, CURRENT) {
+                // (without it, the release notes have to do)
+                r.changelog = fetch(&format!("{SOURCE}/v{}/CHANGELOG.md", r.version)).ok();
+            }
+            Ok(r)
+        }
     }
 }
 
@@ -136,6 +140,8 @@ enum Kind {
     WinInstalled(PathBuf),
     /// The unzipped portable Windows package (its folder).
     WinPortable(PathBuf),
+    /// CamTux.app on a Mac, in a folder where it can be replaced.
+    MacApp(PathBuf),
     /// Anything else (system-wide, built by hand somewhere): the package is
     /// only downloaded.
     Other,
@@ -173,9 +179,28 @@ fn kind() -> Kind {
     static K: std::sync::OnceLock<Kind> = std::sync::OnceLock::new();
     K.get_or_init(|| {
         let Ok(exe) = std::env::current_exe() else { return Kind::Other };
+        if cfg!(target_os = "macos") {
+            return bundle_of(&exe).filter(|a| mac_replaceable(a)).map(Kind::MacApp).unwrap_or(Kind::Other);
+        }
         kind_of(&exe, std::env::var_os("APPIMAGE").map(PathBuf::from), dirs::home_dir(), cfg!(windows))
     })
     .clone()
+}
+
+/// The CamTux.app a program is in: CamTux.app/Contents/MacOS/camtux.
+pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let app = exe.parent()?.parent()?.parent()?;
+    app.extension().is_some_and(|e| e == "app").then(|| app.to_path_buf())
+}
+
+/// Can this CamTux.app be replaced where it is? (Not on its disk image, nor
+/// where macOS runs a freshly downloaded one from: a hidden, read-only copy.)
+fn mac_replaceable(app: &Path) -> bool {
+    !app.starts_with("/Volumes") && !app.components().any(|c| c.as_os_str() == "AppTranslocation") && app.parent().is_some_and(writable)
+}
+
+fn mac_package(v: &str) -> String {
+    format!("CamTux-{v}-macos.dmg")
 }
 
 fn asset_name(k: &Kind, v: &str) -> String {
@@ -184,6 +209,8 @@ fn asset_name(k: &Kind, v: &str) -> String {
         Kind::LinuxUser(_) => format!("camtux-{v}-linux-x86_64.tar.gz"),
         Kind::WinInstalled(_) => format!("CamTux-{v}-windows-x64-setup.exe"),
         Kind::WinPortable(_) => format!("CamTux-{v}-windows-x64-portable.zip"),
+        Kind::MacApp(_) => mac_package(v),
+        Kind::Other if cfg!(target_os = "macos") => mac_package(v),
         Kind::Other if cfg!(windows) => format!("CamTux-{v}-windows-x64-setup.exe"),
         Kind::Other => format!("camtux-{v}-linux-x86_64.tar.gz"),
     }
@@ -216,14 +243,10 @@ fn expected_sum(sums: &str, name: &str) -> Option<String> {
 }
 
 fn download(a: &Asset, to: &Path, pr: &Progress) -> Result<(), String> {
-    let mut child = curl()
-        // give up when it stalls, not when it is slow
-        .args(["--speed-limit", "1000", "--speed-time", "45", "--retry", "2", "-o"])
-        .arg(to)
-        .arg(&a.url)
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl couldn't be started: {e}"))?;
+    let mut c = curl();
+    // give up when it stalls, not when it is slow
+    c.args(["--speed-limit", "1000", "--speed-time", "45", "--retry", "2", "-o"]).arg(to).arg(&a.url).stderr(Stdio::piped());
+    let mut child = crate::system::spawn_helper(c).map_err(|e| format!("curl couldn't be started: {e}"))?;
     loop {
         if pr.cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
@@ -313,12 +336,51 @@ fn install(k: &Kind, part: &Path, named: &Path) -> Result<Ready, String> {
             let _ = std::fs::remove_dir_all(&tmp);
             r
         }
+        Kind::MacApp(app) => install_mac(part, app).map(|()| Ready::Restart(app.clone())),
         Kind::Other => {
             let _ = std::fs::remove_file(named);
             crate::proc::rename(part, named).map_err(say("The download couldn't be saved"))?;
             Ok(Ready::Saved(named.to_path_buf()))
         }
     }
+}
+
+/// Copy CamTux.app from the disk image `dmg` over `app`.
+fn install_mac(dmg: &Path, app: &Path) -> Result<(), String> {
+    let id = std::process::id();
+    let quiet = |mut c: std::process::Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let mount = std::env::temp_dir().join(format!("camtux-update-{id}"));
+    std::fs::create_dir_all(&mount).map_err(say("The update couldn't be opened"))?;
+    let mut c = crate::proc::command("hdiutil");
+    c.args(["attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen", "-mountpoint"]).arg(&mount).arg(dmg);
+    if !quiet(c) {
+        let _ = std::fs::remove_dir(&mount);
+        return Err("The update couldn't be opened.".into());
+    }
+    // next to the old one first, so that changing places takes no time
+    let dir = app.parent().map(Path::to_path_buf).unwrap_or_default();
+    let (new, old) = (dir.join(format!(".CamTux-new-{id}.app")), dir.join(format!(".CamTux-old-{id}.app")));
+    let mut c = crate::proc::command("ditto");
+    c.arg(mount.join("CamTux.app")).arg(&new);
+    let copied = quiet(c) && new.join("Contents/MacOS/camtux").is_file();
+    let mut c = crate::proc::command("hdiutil");
+    c.args(["detach", "-force"]).arg(&mount);
+    let _ = quiet(c);
+    let _ = std::fs::remove_dir(&mount);
+    let r = if copied {
+        std::fs::rename(app, &old).map_err(say("CamTux.app couldn't be replaced")).and_then(|()| {
+            std::fs::rename(&new, app).map_err(|e| {
+                let _ = std::fs::rename(&old, app);
+                format!("CamTux.app couldn't be replaced: {e}")
+            })
+        })
+    } else {
+        Err("The update couldn't be copied.".into())
+    };
+    let _ = std::fs::remove_dir_all(&new);
+    // (this program goes on running from the old one's open file)
+    let _ = std::fs::remove_dir_all(&old);
+    r
 }
 
 /// Unpack a .tar.gz or .zip into a new folder inside `dir`.
@@ -411,6 +473,12 @@ fn clean_dir(d: &Path, which: impl Fn(&str) -> bool) {
 /// last thing before this one ends.
 pub fn hand_over(r: &Ready, open: Option<&Path>) {
     let mut c = match r {
+        Ready::Restart(app) if app.extension().is_some_and(|e| e == "app") => {
+            let mut c = crate::proc::command("open");
+            // (a file goes along the way the Finder hands it over)
+            c.args(["-n", "--env", "CAMTUX_RESTARTED=1", "-a"]).arg(app).args(open);
+            c
+        }
         Ready::Restart(exe) => {
             let mut c = crate::proc::command(exe);
             c.args(open).env("CAMTUX_RESTARTED", "1");
@@ -490,6 +558,9 @@ impl Prefs {
 
 // ---------------------------------------------------------------- in the app
 
+/// The button that opens the changelog.
+const CHANGES: &str = "📖  Changelog";
+
 enum State {
     Idle,
     /// Asked for from the menu (or quietly at startup).
@@ -544,11 +615,26 @@ impl Updater {
         }
     }
 
+    /// Is the window open?
+    pub fn shown(&self) -> bool {
+        self.show
+    }
+
+    /// The same as Later.
+    pub fn hide(&mut self) {
+        self.show = false;
+    }
+
+    /// The newer version that was found.
+    pub fn found(&self) -> Option<&Release> {
+        self.release.as_ref()
+    }
+
     pub fn menu_label(&self) -> String {
         match (&self.state, &self.release) {
             (State::Ready(Ready::Restart(_) | Ready::Setup(_)), Some(r)) => format!("⟳  Restart to update to {}…", r.version),
             (State::Available | State::Loading(..), Some(r)) => format!("⬇  Download CamTux {}…", r.version),
-            _ => "⬇  Download the latest version…".into(),
+            _ => "⬇  Look for updates…".into(),
         }
     }
 
@@ -658,6 +744,7 @@ impl App {
             Cancel,
             Restart,
             Page,
+            Changes,
         }
         let mut act = Do::Nothing;
         egui::Window::new("Update CamTux").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -675,9 +762,14 @@ impl App {
                 }
                 State::UpToDate => {
                     ui.label(format!("You have the latest version, {CURRENT}."));
-                    if ui.button("OK").clicked() {
-                        act = Do::Close;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            act = Do::Close;
+                        }
+                        if ui.button(CHANGES).clicked() {
+                            act = Do::Changes;
+                        }
+                    });
                 }
                 State::Available => {
                     ui.label(RichText::new(format!("CamTux {version} is available")).size(16.0).strong());
@@ -688,7 +780,7 @@ impl App {
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(&r.notes).size(12.0));
+                            crate::changelog::show_notes(ui, &r.notes);
                         });
                     }
                     ui.add_space(6.0);
@@ -702,6 +794,11 @@ impl App {
                         if ui.button("Skip this version").on_hover_text("Don't ask about it again (the Help menu still has it)").clicked() {
                             act = Do::Skip;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(CHANGES).on_hover_text("What changed in every version").clicked() {
+                                act = Do::Changes;
+                            }
+                        });
                     });
                 }
                 State::Loading(p, size, _) => {
@@ -716,13 +813,18 @@ impl App {
                         if ui.button("Hide").on_hover_text("Keep working; CamTux says when it's ready").clicked() {
                             act = Do::Close;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(CHANGES).clicked() {
+                                act = Do::Changes;
+                            }
+                        });
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
                 State::Ready(Ready::Saved(p)) => {
                     ui.label(format!("CamTux {version} is downloaded:"));
                     ui.label(RichText::new(p.display().to_string()).monospace().size(11.0));
-                    ui.label(if cfg!(windows) { "Close CamTux and run it to update." } else { "This CamTux isn't installed in your home folder, so it can't replace itself: unpack the package and run ./install.sh (with sudo and --system for a system-wide CamTux)." });
+                    ui.label(if cfg!(windows) { "Close CamTux and run it to update." } else if cfg!(target_os = "macos") { "Close CamTux, open the disk image and drag CamTux to Applications." } else { "This CamTux isn't installed in your home folder, so it can't replace itself: unpack the package and run ./install.sh (with sudo and --system for a system-wide CamTux)." });
                     if ui.button("OK").clicked() {
                         act = Do::Close;
                     }
@@ -740,6 +842,11 @@ impl App {
                         if ui.button("Later").clicked() {
                             act = Do::Close;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(CHANGES).clicked() {
+                                act = Do::Changes;
+                            }
+                        });
                     });
                 }
                 State::Failed(e) => {
@@ -764,6 +871,7 @@ impl App {
                 self.updater.prefs.save();
                 self.updater.show = false;
             }
+            Do::Changes => self.open_changelog(),
             Do::Cancel => self.updater.stop(),
             Do::Restart => self.restart_for_update(ctx),
             Do::Page => {
@@ -810,20 +918,12 @@ mod tests {
             {"name":"SHA256SUMS.txt","size":5,"browser_download_url":"https://evil.example/SHA256SUMS.txt"},
             {"name":"../x","size":5,"browser_download_url":"https://github.com/Triwarr/camtux/releases/download/v9.1.0/x"}]}"###;
         let r = parse_release(j, Some(DOWNLOADS)).unwrap();
-        assert_eq!((r.version.as_str(), r.notes.as_str(), r.assets.len()), ("9.1.0", "Fast things", 1));
+        assert_eq!((r.version.as_str(), r.notes.as_str(), r.assets.len()), ("9.1.0", "**Fast** things", 1));
         assert!(parse_release("{}", None).is_err() && parse_release("<html>", None).is_err());
         let s = format!("{}  a.zip\n{} *b.exe\nshort  c\n", "A".repeat(64), "b".repeat(64));
         assert_eq!(expected_sum(&s, "a.zip"), Some("a".repeat(64)));
         assert_eq!(expected_sum(&s, "b.exe"), Some("b".repeat(64)));
         assert!(expected_sum(&s, "c").is_none() && expected_sum(&s, "zip").is_none());
-    }
-
-    #[test]
-    fn notes_read_as_plain_text() {
-        let md = "\n**Quick** ([#3](https://x/3)) and\nmore ([#2](https://x/2)).\n- one `code`\n  goes on\n- two:\n  - sub\n    more\n\nEnd";
-        assert_eq!(plain_notes(md), "Quick (#3) and more (#2).\n•  one code goes on\n•  two:\n      •  sub more\n\nEnd");
-        assert_eq!(plain_notes("a ](b [c"), "a ](b [c");
-        assert_eq!(plain_notes(""), "");
     }
 
     #[test]
@@ -875,7 +975,7 @@ mod tests {
     }
 
     fn rel(v: &str) -> Release {
-        Release { version: v.into(), notes: String::new(), assets: vec![] }
+        Release { version: v.into(), notes: String::new(), changelog: None, assets: vec![] }
     }
 
     #[test]
