@@ -1,3 +1,0 @@
-== arm64: dav1d
-== arm64: ffmpeg
-exit 0
