@@ -1,0 +1,10 @@
+19504     1    00:24 /Applications/CamTux.app/Contents/MacOS/camtux
+t1: 20386     1    00:05 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -noaccurate_seek -ss 0.286156 -pr|
+t2: 20386     1    00:06 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -noaccurate_seek -ss 0.286156 -pr|
+t3: 20386     1    00:08 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -noaccurate_seek -ss 0.286156 -pr|
+t4: 20386     1    00:09 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -noaccurate_seek -ss 0.286156 -pr|
+t5: 
+t6: 
+t7: 
+t8: 
+exit 0

@@ -1,5 +1,0 @@
-gone after 31 s
-gone after 56 s
-drwxr-xr-x   3 runner  staff   96 Dec 23 11:20 autosave
-17940     1    00:07 /Applications/CamTux.app/Contents/MacOS/camtux
-exit 0
