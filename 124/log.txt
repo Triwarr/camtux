@@ -1,0 +1,19 @@
+test record::mac::tests::system_audio_is_on_time ... FAILED
+test record::sync_tests::cursor_log_moves_onto_the_video_clock ... ok
+test record::mac::tests::everything_is_recorded_in_step ... FAILED
+test record::take_tests::a_resting_pointer_does_not_creep ... ok
+test record::take_tests::files_say_what_they_are ... ok
+--
+thread 'record::mac::tests::system_audio_is_on_time' (731740) panicked at src/record_mac.rs:278:9:
+0.7087916666666667 instead of 2.407290375
+
+--
+thread 'record::mac::tests::everything_is_recorded_in_step' (731370) panicked at src/record_mac.rs:343:9:
+[[2.1676598753333334, 3.8815348753333336, 5.740993208666667], [2.1560208333333333, 3.8555625, 5.729354166666667]]
+
+--
+test result: FAILED. 160 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 97.93s
+
+full.done
+[1m[92m  Executable[0m unittests src/main.rs (target/release/build/camtux/c37c7146a0aeec45/out/camtux-c37c7146a0aeec45)
+exit 0
