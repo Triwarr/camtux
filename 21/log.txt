@@ -1,0 +1,12 @@
+36531 /bin/sh -c trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg camtux-keeper 36511
+total 40912
+drwxr-xr-x   8 runner  staff       256 Dec 23 10:43 .
+drwxr-xr-x  39 runner  staff      1248 Dec 23 10:41 ..
+-rw-r--r--   1 runner  staff   4026121 Dec 23 10:44 hdr.mp4
+-rw-r--r--   1 runner  staff    160918 Dec 23 10:43 hevc.mp4
+-rw-r--r--   1 runner  staff  11550467 Dec 23 10:41 prores.mov
+-rw-r--r--   1 runner  staff    359700 Dec 23 10:41 sync.mp4
+-rw-r--r--   1 runner  staff   2310060 Dec 23 10:42 uhd.mp4
+-rw-r--r--   1 runner  staff    351125 Dec 23 10:42 vfr.mp4
+36531 /bin/sh -c trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg camtux-keeper 36511
+exit 0
