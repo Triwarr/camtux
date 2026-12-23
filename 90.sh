@@ -25,7 +25,9 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-open ~/demo/second.camtux; shot v1 2.5; procs
-key s; key l; sleep 1.5; key k; key s; sleep 0.5; key z "command down"; sleep 0.5; shot v2 0; key z "command down, shift down"; sleep 0.5; shot v3 0; qn
-ffmpeg -v error -y -stream_loop 9 -i ~/clips/sync.mp4 -c copy ~/clips/long.mp4; ffprobe -v error -show_entries format=duration -of csv=p=0 ~/clips/long.mp4
-open -a CamTux ~/clips/long.mp4; sleep 8; me long 225 700 300 64 36; code 49; mee long; ps -o rss=,pcpu= -p $(pgrep -x camtux); shot v4 0; code 49
+code 53; key q "command down"; sleep 2
+(nohup python3 $REPO/packaging/test-feed.py $REPO/dist 8765 bad >/tmp/feed.log 2>&1 &); for i in 1 2 3 4 5 6 7 8 9 10; do curl -s http://127.0.0.1:8765/SHA256SUMS.txt && break; sleep 1; done; tail -2 /tmp/feed.log
+open -n -a CamTux --env CAMTUX_REC_TEST=1 --env CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest; shot xb0 7; cliclick c:784,590; shot xb1 7; ls -A /Applications | grep -i camtux; mount | grep -i camtux-upd
+pkill -f test-feed.py; key q "command down"; sleep 2; procs
+# final: default update check against GitHub
+open -a CamTux; sleep 6; shot xb2 0; cliclick c:571,95 w:800 c:640,278; shot xb3 5; code 53; key q "command down"; sleep 2; procs; rm -rf ~/CamTux-backup.app ~/clips/long.mp4
