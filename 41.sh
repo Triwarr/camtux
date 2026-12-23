@@ -13,6 +13,4 @@ SYS="/Library/Application Support/com.apple.TCC/TCC.db"
 screenok() { sudo sqlite3 "$SYS" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES ('kTCCServiceScreenCapture','com.triwarr.camtux',0,2,4,1,0,'UNUSED',0);"; sudo killall tccd; killall tccd; sleep 1; }
 latest() { ls -d ~/Movies/CamTux/*/ | tail -1; }
 info() { local d=${1:-$(latest)}; echo "== $d"; ls -la "$d"; for f in "$d"/*.mp4 "$d"/*.wav; do [ -f "$f" ] && echo "$(basename $f): $(ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames,sample_rate,channels,duration -of csv=p=0 "$f" | tr '\n' ' ')"; done; for f in "$d"/*.wav; do [ -f "$f" ] && echo "$(basename $f) $(ffmpeg -hide_banner -i "$f" -af volumedetect -f null - 2>&1 | grep -E 'max_volume' | sed 's/.*max/max/')"; done; for f in "$d"/*.json; do case $f in *cursor*) ;; *) echo "$f"; head -c 600 "$f"; echo;; esac; done; }
-cliclick c:511,516 w:800; (osascript -e 'tell application "System Settings" to quit' &) ; sleep 1
-screenok; tcc
-echo "same run, not restarted:"; open -a CamTux; sleep 1.5; cliclick c:343,78 w:1500; shot f1 1; cliclick c:400,594; shot f2 5; shot f3 3
+cliclick c:470,438 w:800; shot k0 0; cliclick c:470,438 w:500 c:343,78 w:1500 c:438,220 w:400 c:560,359; shot k1 1
