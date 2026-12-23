@@ -25,8 +25,5 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-pkill -9 -x camtux; sleep 6; procs
-(nohup python3 $REPO/packaging/test-feed.py $REPO/dist 8765 >/dev/null 2>&1 &); sleep 4; curl -s http://127.0.0.1:8765/latest | head -c 400; echo
-cp -R /Applications/CamTux.app ~/CamTux-backup.app
-U(){ open -n -a CamTux --env CAMTUX_REC_TEST=1 --env CAMTUX_UPDATE_URL=http://127.0.0.1:8765/latest "$@"; }
-U ~/demo/demo.camtux; shot up1 7
+shot v5 0; procs; pkill -x meas; code 115; sleep 1
+(nohup perl -e 'alarm shift; exec @ARGV' 260 ~/tools/meas 700 300 64 36 200 /tmp/long.wav /tmp/long.csv >/tmp/long.log 2>&1 &); sleep 2; code 49; shot v6 3
