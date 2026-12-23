@@ -1,0 +1,77 @@
+hello
+ProductName:		macOS
+ProductVersion:		15.8.3
+BuildVersion:		24H241
+assets
+build.rs
+Cargo.lock
+Cargo.toml
+CHANGELOG.md
+docs
+install.sh
+LICENSE
+packaging
+README.md
+setup.log
+src
++ head -40
+kTCCServiceLiverpool|com.apple.ScreenTimeAgent|2
+kTCCServiceMicrophone|/opt/hca/start_hca.sh|2
+kTCCServiceMicrophone|/usr/local/opt/runner/provisioner/provisioner|2
+kTCCServiceMicrophone|/usr/local/opt/runner/runprovisioner.sh|2
+kTCCServiceMicrophone|com.apple.CoreSimulator.SimulatorTrampoline|2
+kTCCServiceScreenCapture|/usr/local/opt/runner/provisioner/provisioner|2
+kTCCServiceScreenCapture|com.apple.Terminal|2
+kTCCServiceScreenCapture|com.triwarr.camtux|2
+kTCCServiceScreenCapture|/bin/bash|2
+kTCCServiceScreenCapture|/bin/sh|2
+kTCCServiceScreenCapture|/usr/bin/osascript|2
+kTCCServiceScreenCapture|/opt/homebrew/bin/cliclick|2
+kTCCServiceScreenCapture|/usr/local/bin/cliclick|2
+kTCCServiceScreenCapture|/opt/hca/hosted-compute-agent|2
+kTCCServiceMicrophone|com.triwarr.camtux|2
+kTCCServiceMicrophone|/bin/bash|2
+kTCCServiceMicrophone|/bin/sh|2
+kTCCServiceMicrophone|/usr/bin/osascript|2
+kTCCServiceMicrophone|/opt/homebrew/bin/cliclick|2
+kTCCServiceMicrophone|/usr/local/bin/cliclick|2
+kTCCServiceMicrophone|/opt/hca/hosted-compute-agent|2
+kTCCServiceAudioCapture|com.triwarr.camtux|2
+kTCCServiceAudioCapture|/bin/bash|2
+kTCCServiceAudioCapture|/bin/sh|2
+kTCCServiceAudioCapture|/usr/bin/osascript|2
+kTCCServiceAudioCapture|/opt/homebrew/bin/cliclick|2
+kTCCServiceAudioCapture|/usr/local/bin/cliclick|2
+kTCCServiceAudioCapture|/opt/hca/hosted-compute-agent|2
++ sudo sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' 'select service,client,auth_value from access'
++ grep -iE 'screen|audio|micro'
++ head -40
+kTCCServiceMicrophone|/opt/hca/start_hca.sh|2
+kTCCServiceMicrophone|/usr/local/opt/runner/provisioner/provisioner|2
+kTCCServiceMicrophone|/usr/local/opt/runner/runprovisioner.sh|2
+kTCCServiceScreenCapture|/usr/local/opt/runner/provisioner/provisioner|2
+kTCCServiceSystemPolicyAllFiles|com.microsoft.wdav|2
+kTCCServiceSystemPolicyAllFiles|com.microsoft.wdav.epsext|2
+kTCCServiceScreenCapture|com.triwarr.camtux|2
+kTCCServiceScreenCapture|/bin/bash|2
+kTCCServiceScreenCapture|/bin/sh|2
+kTCCServiceScreenCapture|/usr/bin/osascript|2
+kTCCServiceScreenCapture|/opt/homebrew/bin/cliclick|2
+kTCCServiceScreenCapture|/usr/local/bin/cliclick|2
+kTCCServiceScreenCapture|/opt/hca/hosted-compute-agent|2
+kTCCServiceMicrophone|com.triwarr.camtux|2
+kTCCServiceMicrophone|/bin/bash|2
+kTCCServiceMicrophone|/bin/sh|2
+kTCCServiceMicrophone|/usr/bin/osascript|2
+kTCCServiceMicrophone|/opt/homebrew/bin/cliclick|2
+kTCCServiceMicrophone|/usr/local/bin/cliclick|2
+kTCCServiceMicrophone|/opt/hca/hosted-compute-agent|2
+kTCCServiceAudioCapture|com.triwarr.camtux|2
+kTCCServiceAudioCapture|/bin/bash|2
+kTCCServiceAudioCapture|/bin/sh|2
+kTCCServiceAudioCapture|/usr/bin/osascript|2
+kTCCServiceAudioCapture|/opt/homebrew/bin/cliclick|2
+kTCCServiceAudioCapture|/usr/local/bin/cliclick|2
+kTCCServiceAudioCapture|/opt/hca/hosted-compute-agent|2
++ true
+exit 0
