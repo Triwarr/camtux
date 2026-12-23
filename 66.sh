@@ -25,12 +25,8 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-ffmpeg -i ~/clips/s10.mp4 -af volumedetect -vn -f null - 2>&1 | grep max_vol; ffmpeg -i ~/ex/s.wav -af volumedetect -vn -f null - 2>&1 | grep max_vol
-rm -f /tmp/ql/*
-# overwrite same file; cancel; range; quality extremes
-ls -la ~/ex/s.mp4
-qn
-st ~/demo/demo.camtux
-Q(){ key e "command down"; sleep 0.8; cliclick c:774,427; sleep 0.3; }
-code 115; Q; echo ~/ex/best.mp4 >/tmp/panel.txt; cliclick dd:883,526 w:200 dm:845,526 w:200 du:845,526; shot qa 0.5; cliclick c:836,687; wf ~/ex/best.mp4 120; sleep 1; shot qa1 0
-code 53; Q; echo ~/ex/small.mp4 >/tmp/panel.txt; cliclick dd:845,526 w:200 dm:950,526 w:200 du:950,526 w:200 c:986,582; shot qb 0.5;  cliclick c:836,687; wf ~/ex/small.mp4 60; sleep 1; code 53; ls -la ~/ex
+# recovery after kill -9: edit, wait, kill
+open ~/demo/demo.camtux; sleep 4; cliclick c:960,900; key l; sleep 2; key k; key s; sleep 14; pkill -9 -x camtux; sleep 1.5; procs; ls ~/Library/Application\ Support/camtux/autosave
+open -a CamTux; shot kr1 6; 
+# then a file double-click while the recover question is up
+open ~/demo/demo.camtux; shot kr2 3
