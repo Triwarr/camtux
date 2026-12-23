@@ -11,8 +11,22 @@ permissions:
 jobs:
   sources:
     runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.built.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
+      # built before? Then no Mac is needed for it
+      - id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: ff
+          key: mac-ffmpeg-all-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+          enableCrossOsArchive: true
+      - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.cache-hit == 'true'
+        with:
+          name: mac-ffmpeg
+          path: ff
       - id: cache
         uses: actions/cache@v4
         with:
@@ -30,6 +44,7 @@ jobs:
 
   ffmpeg:
     needs: sources
+    if: needs.sources.outputs.built != 'true'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +52,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ff
-          key: mac-ffmpeg-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
+          enableCrossOsArchive: true
+          key: mac-ffmpeg-all-${{ hashFiles('packaging/macos/ffmpeg.sh') }}
       - uses: actions/download-artifact@v4
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -67,7 +83,8 @@ jobs:
           path: ff
 
   package:
-    needs: ffmpeg
+    needs: [sources, ffmpeg]
+    if: ${{ !cancelled() && (needs.sources.outputs.built == 'true' || needs.ffmpeg.result == 'success') }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
