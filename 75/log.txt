@@ -1,7 +1,0 @@
-total 880
-drwxr-xr-x  5 runner  staff     160 Dec 23 11:16 .
-drwxr-xr-x  8 runner  staff     256 Dec 23 11:16 ..
--rw-r--r--  1 runner  staff       0 Dec 23 11:16 log.txt
--rw-r--r--  1 runner  staff  186069 Dec 23 11:16 rec.png
--rw-r--r--@ 1 runner  staff  258637 Dec 23 11:16 scr.png
-exit 0
