@@ -11,8 +11,7 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
 qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
-ls -la ~/Library/Caches/camtux 2>/dev/null | head; 
-# idle 75 s then sound; edit during playback (split, mute track), Null idle
-code 115; sleep 75; me idle 16 700 300 64 36; code 49; sleep 4; key s; sleep 2; cliclick c:354,875; sleep 3; cliclick c:354,875; mee idle; shot k1 0; code 49
-key z "command down"; key z "command down"; key z "command down"; shot k2
-uptime; ps -Ao pcpu,comm | sort -rn | head -4
+T 5 osascript -e 'tell application "System Events" to tell process "TextEdit" to get name of every window'
+T 20 sudo sample 412 2 -file /tmp/dock.txt >/dev/null 2>&1; grep -A25 "Call graph" /tmp/dock.txt | cut -c1-160
+P=$(pgrep -x camtux); T 20 sudo sample $P 2 -file /tmp/ct.txt >/dev/null 2>&1; grep -A40 "Call graph" /tmp/ct.txt | cut -c1-160
+for q in $(pgrep -f openAndSavePanelService); do echo "== $q"; T 20 sudo sample $q 1 -file /tmp/os.txt >/dev/null 2>&1; grep -A25 "Call graph" /tmp/os.txt | cut -c1-150; done
