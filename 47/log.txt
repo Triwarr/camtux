@@ -1,0 +1,58 @@
+Audio:
+
+    Devices:
+
+        Apple Virtual Sound Device:
+
+          Default System Output Device: Yes
+          Manufacturer: Apple Inc.
+          Output Channels: 2
+          Current SampleRate: 48000
+          Transport: Built-in
+          Output Source: Speakers
+
+        Apple Virtual Sound Device:
+
+          Input Channels: 2
+          Manufacturer: Apple Inc.
+          Current SampleRate: 48000
+          Transport: Built-in
+          Input Source: Microphone
+
+        BlackHole 2ch:
+
+          Default Input Device: Yes
+          Default Output Device: Yes
+          Input Channels: 2
+          Manufacturer: Existential Audio Inc.
+          Output Channels: 2
+          Current SampleRate: 48000
+          Transport: Virtual
+          Input Source: Default
+          Output Source: Default
+
+        Null Audio Device:
+
+          Input Channels: 2
+          Manufacturer: Apple Inc.
+          Output Channels: 2
+          Current SampleRate: 44100
+          Transport: Virtual
+          Input Source: Data Source Item 0
+          Output Source: Data Source Item 0
+
+sys|kTCCServiceScreenCapture|2|4
+sys|kTCCServiceAudioCapture|2|4
+sys|kTCCServiceMicrophone|2|4
+usr|kTCCServiceAudioCapture|2|4
+usr|kTCCServiceMicrophone|2|4
+output audio device set to "Null Audio Device"
+  Duration: 00:00:04.04, bitrate: 1670 kb/s
+[Parsed_volumedetect_0 @ 0x600002098480] max_volume: -91.0 dB
+output audio device set to "Apple Virtual Sound Device"
+  Duration: 00:00:04.10, bitrate: 1616 kb/s
+[Parsed_volumedetect_0 @ 0x6000029580c0] max_volume: -6.0 dB
+output audio device set to "BlackHole 2ch"
+  Duration: 00:00:04.03, bitrate: 1844 kb/s
+[Parsed_volumedetect_0 @ 0x600001478780] max_volume: -6.0 dB
+exit 0
