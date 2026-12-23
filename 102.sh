@@ -67,8 +67,5 @@ for n,l in ((n,l) for n,l in snd.items() if l):
 P
 }
 listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
-cliclick c:458,419; sleep 2; echo "2b after Don't save:"; left | cut -c1-110
-begin '{"countdown":0,"minimize":true}'; echo "3: Cmd+Q during recording"; hot; sleep 4; quitc; sleep 5; cliclick c:458,419; sleep 2; left | cut -c1-110
-begin '{"countdown":5,"minimize":true}'; echo "4: Cmd+Q during countdown"; hot; sleep 1.5; quitc; sleep 3; left | cut -c1-110; brief 1
-begin '{"countdown":0,"minimize":true}'; echo "5: SIGTERM (logout-like) during recording"; hot; sleep 5; pkill -TERM -x camtux; sleep 3; left | cut -c1-110; brief 1
-open -a CamTux; shot bl1 5; ps ax -o pid,ppid,command | grep -i "camtux-keeper" | grep -v grep | cut -c1-60
+echo now; left; ps ax | grep keeper | grep -v grep | cut -c1-50
+for how in TERM KILL; do open -a CamTux; sleep 4; hot; sleep 8; hot; sleep 5; echo "$how right after a recording"; pkill -$how -x camtux; for i in 1 2 3 4 5 6 7 8; do sleep 1; echo "$i s: $(ps ax -o pid,stat,time,command | grep -E '[f]fmpeg |MacOS/[c]amtux' | cut -c1-60 | tr '\n' '|')"; done; rm -rf ~/Library/Application\ Support/camtux/autosave/*; done
