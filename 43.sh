@@ -13,8 +13,4 @@ SYS="/Library/Application Support/com.apple.TCC/TCC.db"
 screenok() { sudo sqlite3 "$SYS" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES ('kTCCServiceScreenCapture','com.triwarr.camtux',0,2,4,1,0,'UNUSED',0);"; sudo killall tccd; killall tccd; sleep 1; }
 latest() { ls -d ~/Movies/CamTux/*/ | tail -1; }
 info() { local d=${1:-$(latest)}; echo "== $d"; ls -la "$d"; for f in "$d"/*.mp4 "$d"/*.wav; do [ -f "$f" ] && echo "$(basename $f): $(ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames,sample_rate,channels,duration -of csv=p=0 "$f" | tr '\n' ' ')"; done; for f in "$d"/*.wav; do [ -f "$f" ] && echo "$(basename $f) $(ffmpeg -hide_banner -i "$f" -af volumedetect -f null - 2>&1 | grep -E 'max_volume' | sed 's/.*max/max/')"; done; for f in "$d"/*.json; do case $f in *cursor*) ;; *) echo "$f"; head -c 600 "$f"; echo;; esac; done; }
-cliclick c:727,323; shot h1 1
-ffmpeg -y -v error -f lavfi -i "aevalsrc='if(between(t,0.3,0.5),0.5*sin(2*PI*880*t),0)':s=48000:d=0.8" ~/beep.wav
-afplay ~/beep.wav; sleep 1; afplay ~/beep.wav; sleep 1
-osascript -e 'tell application "System Events" to keystroke "2" using {command down, shift down}'; shot h2 1; shot h3 4
-tcc; info; left
+shot l3 0; left; ps ax | grep afplay | grep -v grep
