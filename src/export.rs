@@ -114,7 +114,7 @@ fn audio_graph_with(p: &Project, from: f64, to: f64, first: usize, clicks: bool)
                     c.duration, c.fade_out
                 ));
             }
-            let mut ch = format!("[{idx}:a]{FROM_ZERO},aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000{}", atempo_chain(c.speed));
+            let mut ch = format!("[{idx}:a]{FROM_ZERO},{}aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000{}", media::mono(&m.path), atempo_chain(c.speed));
             let fx = &c.audio_fx;
             if fx.mono {
                 ch.push_str(",pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1");
@@ -1037,7 +1037,7 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
     std::thread::spawn(move || {
         let r = export_to(&p, &out, kind, range, scale, loudness, &j);
         // (cancelled when it was just finished: it is finished)
-        let r = if r.is_err() && j.cancelled() { Err("Export cancelled".into()) } else { r };
+        let r = if r.is_err() && j.cancelled() { Err(CANCELLED.into()) } else { r };
         if let Ok(mut g) = j.result.lock() {
             *g = Some(r);
         }
@@ -1077,7 +1077,7 @@ pub fn export_to(
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_export(p, &tmp, kind, range, scale, loudness, job)));
     let r = match r {
         Ok(Ok(())) if !job.cancelled() => put_in_place(&tmp, out),
-        Ok(Ok(())) => Err("Export cancelled".into()),
+        Ok(Ok(())) => Err(CANCELLED.into()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("internal error while exporting (please report it)".into()),
     };
@@ -1132,6 +1132,9 @@ fn temp_name(ext: &str) -> PathBuf {
 /// ffmpeg command: a graph as it is, or, with many clips, one file mixed
 /// beforehand (a few clips at a time, each one whole, so effects have no
 /// seams).
+/// What an export that was called off says.
+pub const CANCELLED: &str = "Export cancelled";
+
 fn sound(p: &Project, from: f64, to: f64, first: usize, clicks: bool, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(f64)) -> anyhow::Result<(AudioGraph, Option<TempFile>)> {
     let graph = audio_graph_with(p, from, to, first, clicks);
     if graph.audible_clips <= MOST_INPUTS {

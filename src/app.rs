@@ -115,6 +115,10 @@ impl ExportDialog {
 /// How the question begins that comes while a recording runs.
 const RECORDING_BUT: &str = "CamTux is recording, but";
 
+/// What goes on after macOS has asked its questions.
+#[cfg(target_os = "macos")]
+type Then = fn(&mut App);
+
 #[derive(Clone, PartialEq)]
 pub enum Pending {
     New,
@@ -434,7 +438,7 @@ pub struct App {
     front_by: Option<Instant>,
     /// macOS is asking about the microphone or the camera; what goes on then.
     #[cfg(target_os = "macos")]
-    pub mac_asks: Option<(Receiver<()>, fn(&mut Self))>,
+    pub mac_asks: Option<(Receiver<()>, Then)>,
     /// Chosen in the menu bar.
     #[cfg(target_os = "macos")]
     mac_menu: Vec<&'static str>,
@@ -1003,6 +1007,7 @@ impl App {
             return;
         }
         if self.dirty() {
+            self.stop_playback();
             self.pending = Some(what);
         } else {
             self.do_pending(what, ctx);
@@ -1040,6 +1045,12 @@ impl App {
 
     /// A file window that belongs to CamTux's own: it opens in front of it.
     pub fn dialog(&self) -> rfd::FileDialog {
+        // (whatever happens to the dialog, or while it is open)
+        self.autosave_now();
+        self.plain_dialog()
+    }
+
+    pub fn plain_dialog(&self) -> rfd::FileDialog {
         let d = rfd::FileDialog::new();
         match &self.window {
             Some(w) => d.set_parent(w),
@@ -2559,6 +2570,9 @@ impl App {
         } else if self.pending.take().is_some() {
             self.updater.restart = false;
         } else if self.remove_sure.take().is_some() {
+        } else if std::mem::take(&mut self.quit_export) {
+            // (it goes on exporting)
+            self.updater.restart = false;
         } else if self.rec_dialog {
             self.rec_dialog = false;
         } else {
@@ -3361,11 +3375,12 @@ impl App {
             }
         }
         // export progress
-        if let Some(job) = self.export_job.clone() {
+        if let Some(job) = self.export_job.clone().filter(|_| !self.quit_export) {
             let done = job.result.lock().unwrap().clone();
             let title = match &done {
                 None => "Exporting",
                 Some(Ok(_)) => "Export finished",
+                Some(Err(e)) if e == export::CANCELLED => e,
                 Some(Err(_)) => "Export failed",
             };
             // (it can be moved out of the way: editing goes on meanwhile)
@@ -3390,10 +3405,9 @@ impl App {
                             ui.label(RichText::new(format!("The old file is open in another program and couldn't be replaced, so this one is called {}.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).weak());
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Open folder").clicked()
-                                && let Some(dir) = p.parent() {
-                                    crate::proc::open(dir);
-                                }
+                            if ui.button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
+                                crate::proc::show(p);
+                            }
                             if ui.button("Play").clicked() {
                                 crate::proc::open(p);
                             }
@@ -3403,7 +3417,11 @@ impl App {
                         });
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(e).color(REC_RED));
+                        if e == export::CANCELLED {
+                            ui.label("Nothing was changed on the disk.");
+                        } else {
+                            ui.label(RichText::new(e).color(REC_RED));
+                        }
                         if ui.button("Close").clicked() {
                             self.export_job = None;
                         }
@@ -3480,7 +3498,7 @@ impl App {
 
     fn record_dialog_ui(&mut self, ui: &mut egui::Ui) {
         use egui::{Pos2, Sense, pos2};
-        let dialog = self.dialog();
+        let dialog = self.plain_dialog();
         let s = &mut self.rec_settings;
         let wayland = record::is_wayland();
         let mut take_picture = false;
@@ -3796,6 +3814,7 @@ impl eframe::App for App {
                 self.quit_export = true;
             } else if self.dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.stop_playback();
                 self.pending = Some(Pending::Quit);
             } else {
                 App::end_session();
@@ -4022,7 +4041,13 @@ impl eframe::App for App {
             self.canvas_ui(ui);
         });
 
-        self.dialogs(&ctx);
+        // (rfd panics when macOS has no file window to give)
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dialogs(&ctx))) {
+            if !cfg!(target_os = "macos") {
+                std::panic::resume_unwind(e);
+            }
+            self.add_error("macOS didn't open its window for choosing a file. Try again; if it stays away, restart the Mac.".into());
+        }
         // picking something lets go of what was picked before it
         if self.selected != self.picked.0 && self.selected.is_some() {
             self.range = None;

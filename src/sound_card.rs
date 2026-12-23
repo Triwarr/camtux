@@ -114,21 +114,17 @@ where
 {
     // On a Mac that is very busy some sound can be left out; its clock tells.
     #[cfg(target_os = "macos")]
-    let (mut next, frame) = (None::<cpal::StreamInstant>, 1.0 / (cfg.channels.max(1) as f64 * cfg.sample_rate.max(1) as f64));
+    let (mut next, mut timed, frame) = (None::<cpal::StreamInstant>, crate::sound_in::EARLIER.load(Ordering::SeqCst) > 0, 1.0 / (cfg.channels.max(1) as f64 * cfg.sample_rate.max(1) as f64));
     let stream = dev.build_input_stream::<T, _, _>(
         *cfg,
         move |data: &[T], _info| {
             #[cfg(target_os = "macos")]
             {
                 let at = _info.timestamp().capture;
-                if next.is_none() && std::env::var_os("CAMTUX_SOUND_TEST").is_some() {
-                    // SAFETY: a plain query.
-                    let now = unsafe { libc::mach_absolute_time() };
-                    let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
-                    unsafe { libc::mach_timebase_info(&mut tb) };
-                    let now = now as f64 * tb.numer as f64 / tb.denom as f64 / 1e6;
-                    let ts = _info.timestamp();
-                    eprintln!("callback {:.1} ms ago, capture {:.1} ms ago, {} samples", now - ts.callback.as_nanos() as f64 / 1e6, now - ts.capture.as_nanos() as f64 / 1e6, data.len());
+                if next.is_none() && !std::mem::replace(&mut timed, true) {
+                    let own = data.len() as f64 * frame;
+                    let age = crate::mac::now().saturating_sub(Duration::from_nanos(at.as_nanos() as u64)).as_secs_f64();
+                    crate::sound_in::EARLIER.store(((age - own).clamp(0.0, 0.5) * 1e6) as u64, Ordering::SeqCst);
                 }
                 if next.is_some_and(|n| at.saturating_duration_since(n) > Duration::from_millis(15)) {
                     let _ = tx.send(vec![]);

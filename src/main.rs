@@ -198,6 +198,8 @@ fn main() -> eframe::Result {
             .with_clamp_size_to_monitor_size(true)
             .with_maximized(small)
             .with_drag_and_drop(true),
+        // (a Mac shows pictures late enough by itself)
+        wgpu_options: if cfg!(target_os = "macos") { eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY) } else { Default::default() },
         ..Default::default()
     };
     #[cfg(target_os = "macos")]

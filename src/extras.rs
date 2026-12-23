@@ -313,7 +313,8 @@ impl App {
 
     /// Add one caption at the playhead, or the given ones: those take the
     /// place of the captions that were there.
-    pub fn add_caption(&mut self, items: Option<Vec<(f64, f64, String)>>) {
+    /// (How many captions had to go for them.)
+    pub fn add_caption(&mut self, items: Option<Vec<(f64, f64, String)>>) -> usize {
         let many = items.is_some();
         let items = items.unwrap_or_else(|| vec![(self.playhead, self.playhead + 3.0, "Caption text".into())]);
         // (two people at once: one caption with two lines)
@@ -328,9 +329,11 @@ impl App {
         let from = items.iter().map(|i| i.0).fold(f64::MAX, f64::min);
         let to = items.iter().map(|i| i.1).fold(0.0, f64::max);
         if items.is_empty() {
-            return;
+            return 0;
         }
+        let mut gone = 0;
         if many {
+            gone = self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.start < to && c.end() > from && matches!(&c.content, ClipContent::Text(t) if t.caption)).count();
             for t in self.project.tracks.iter_mut().filter(|t| !t.locked) {
                 t.clips.retain(|c| !(c.start < to && c.end() > from && matches!(&c.content, ClipContent::Text(t) if t.caption)));
             }
@@ -359,6 +362,7 @@ impl App {
         }
         self.project.tracks[ti].sort();
         self.selected = last;
+        gone
     }
 
     pub fn captions(&self) -> Vec<(f64, f64, String)> {
@@ -405,8 +409,8 @@ impl App {
                     self.add_error(format!("There are no subtitles in {}.", p.display()));
                     return;
                 }
-                self.add_caption(Some(items));
-                self.status = format!("Imported {n} captions");
+                let gone = self.add_caption(Some(items));
+                self.status = format!("Imported {n} captions{}", if gone > 0 { format!("; {gone} that were at the same time are gone (undo brings them back)") } else { String::new() });
             }
             Err(e) => self.add_error(format!("Could not read {}: {e}", p.display())),
         }
@@ -425,6 +429,7 @@ impl App {
                 } else if cfg!(target_os = "macos") {
                     "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
                      1. In Terminal, with Homebrew:  brew install whisper-cpp\n\
+                        (Homebrew is free, from brew.sh)\n\
                      2. Start CamTux again, and click \"Download speech model\" in the Annotations tab\n\n\
                      After that everything happens on this computer; nothing is sent anywhere."
                 } else {
@@ -962,32 +967,40 @@ impl App {
         }
     }
 
+    /// Write the autosave, if there is something to lose.
+    pub fn autosave_now(&self) {
+        if self.recover.is_some() || !self.dirty() {
+            return;
+        }
+        let path = Self::autosave_path();
+        // (written on the side: a slow disk mustn't stop the window)
+        let (project, origin) = (self.project.clone(), self.path.clone());
+        let turn = AUTOSAVE_TURN.load(Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let _one = AUTOSAVE.lock();
+            if AUTOSAVE_TURN.load(Ordering::SeqCst) != turn {
+                return; // saved, closed or discarded meanwhile
+            }
+            let _ = project.save(&path);
+            match origin {
+                Some(p) => {
+                    let _ = std::fs::write(path.with_extension("origin"), p.to_string_lossy().as_bytes());
+                }
+                None => {
+                    let _ = std::fs::remove_file(path.with_extension("origin"));
+                }
+            }
+        });
+    }
+
     pub fn autosave_tick(&mut self) {
         // (see AUTOSAVE_TURN for what stops one that is on its way)
         if self.recover.is_some() || self.last_autosave.elapsed().as_secs() < AUTOSAVE_SECS {
             return; // never touch autosaves while a recovery is being offered
         }
         self.last_autosave = std::time::Instant::now();
-        let path = Self::autosave_path();
         if self.dirty() {
-            // (written on the side: a slow disk mustn't stop the window)
-            let (project, origin) = (self.project.clone(), self.path.clone());
-            let turn = AUTOSAVE_TURN.load(Ordering::SeqCst);
-            std::thread::spawn(move || {
-                let _one = AUTOSAVE.lock();
-                if AUTOSAVE_TURN.load(Ordering::SeqCst) != turn {
-                    return; // saved, closed or discarded meanwhile
-                }
-                let _ = project.save(&path);
-                match origin {
-                    Some(p) => {
-                        let _ = std::fs::write(path.with_extension("origin"), p.to_string_lossy().as_bytes());
-                    }
-                    None => {
-                        let _ = std::fs::remove_file(path.with_extension("origin"));
-                    }
-                }
-            });
+            self.autosave_now();
         } else {
             Self::clear_autosave();
         }

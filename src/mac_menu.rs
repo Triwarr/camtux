@@ -164,6 +164,17 @@ pub fn build() {
                 let _: () = msg_send![&*it, setTag: (n * 100 + i) as isize];
             }
         };
+        // "About CamTux" in the menu that is there opens CamTux's own window
+        let first: Option<Retained<AnyObject>> = msg_send![&*bar, itemAtIndex: 0isize];
+        if let Some(sub) = first.and_then(|f| -> Option<Retained<AnyObject>> { msg_send![&*f, submenu] }) {
+            let n: isize = msg_send![&*sub, indexOfItemWithTarget: std::ptr::null::<AnyObject>(), andAction: sel!(orderFrontStandardAboutPanel:)];
+            if n >= 0 {
+                let i: Retained<AnyObject> = msg_send![&*sub, itemAtIndex: n];
+                let _: () = msg_send![&*i, setTarget: &*target];
+                let _: () = msg_send![&*i, setAction: sel!(chosen:)];
+                let _: () = msg_send![&*i, setTag: (2 * 100 + HELP.len() - 1) as isize];
+            }
+        }
         let put = |m: &AnyObject| {
             let i: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
             let _: () = msg_send![&*i, setSubmenu: m];

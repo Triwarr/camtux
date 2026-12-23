@@ -29,6 +29,10 @@ pub fn until_quit() -> Arc<AtomicBool> {
     stop
 }
 
+/// How much earlier than it looks the first sound was heard, in microseconds:
+/// the time it spent inside the system before it got here.
+pub static EARLIER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Write what arrives until `stop`: progress lines for the recorder's
 /// first-sample clock, a header kept current, and silence where nothing came
 /// for `fill` (an output that plays nothing may deliver nothing), so that the
@@ -83,7 +87,7 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
         let frames = wav.samples / ch;
         if frames > 0 && last_report.elapsed() >= Duration::from_millis(100) {
             last_report = Instant::now();
-            let _ = writeln!(progress, "out_time_us={}", frames * 1_000_000 / rate);
+            let _ = writeln!(progress, "out_time_us={}", frames * 1_000_000 / rate + EARLIER.load(Ordering::SeqCst));
         }
         if last_header.elapsed() >= Duration::from_secs(1) {
             last_header = Instant::now();

@@ -246,6 +246,25 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
 /// often goes on a little longer than the picture).
 pub const HOLD_LAST: &str = "tpad=stop=-1:stop_mode=clone";
 
+/// Filter for the sound of a file with one channel: heard at full strength on
+/// both sides. (ffmpeg's own way makes it 3 dB quieter.) Empty for
+/// everything else. Ends in a comma.
+pub fn mono(path: &Path) -> &'static str {
+    type Known = std::sync::Mutex<std::collections::HashMap<(PathBuf, u64), bool>>;
+    static KNOWN: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
+    let key = (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
+    let known = KNOWN.get_or_init(Default::default);
+    let was = known.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    let one = was.unwrap_or_else(|| {
+        let mut c = ffprobe();
+        c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", "-protocol_whitelist", PROTOCOLS]).arg(path);
+        let one = output_within(c, READ_LIMIT).is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',') == "1");
+        known.lock().unwrap_or_else(|e| e.into_inner()).insert(key, one);
+        one
+    });
+    if one { "pan=stereo|c0=c0|c1=c0," } else { "" }
+}
+
 /// Filters that bring an HDR video (most newer phones record that) back to
 /// ordinary colours; without them it looks grey and washed out. Empty for
 /// everything else. Ends in a comma.

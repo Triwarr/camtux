@@ -27,7 +27,8 @@ Playback
 - HDR videos (from phones) have their colours in the preview and in exports
 
 Recording
-- **Ctrl+Shift+F9** starts and stops a recording in any program (Windows and X11)
+- **Ctrl+Shift+F9** starts and stops a recording in any program (Windows and X11; Shift+Command+2
+  on a Mac)
 - Choose which screen to record. Screen, sound and camera arrive as one piece on the timeline and
   stay together when you cut or move them (right-click › Unlink takes them apart)
 - Linux: a sound recorder of its own. System sound is where it was heard, also when nothing
@@ -48,6 +49,7 @@ Editing
 - A frame can be frozen with everything in it, removing a used file asks first, and a part cut
   out with Ctrl+X can be pasted
 - Numbers: a double-click selects the whole number, Esc leaves the old one
+- Fonts are chosen from a list of what is on the computer
 - Text wraps, right-to-left scripts, Asian scripts and emoji are shown properly
 - Drag transitions onto a clip's start or end, and library items to where you want them
 - Files that were moved or renamed are found again, or pointed out with Locate…
@@ -61,6 +63,7 @@ Export
 - Slowed-down clips keep their sound, and normalised exports are exactly as long as the timeline
 - The window can be moved, shows the time that is left and remembers your choices
 - GIFs keep pure white white
+- Sound with one channel is heard at its full strength (it was 3 dB quieter)
 - Works with hundreds of clips. Colours are tagged so players show the right ones. Volume counts
   after noise removal and levelling
 - Closing CamTux during an export asks first; cancelling leaves no half file; an export onto a

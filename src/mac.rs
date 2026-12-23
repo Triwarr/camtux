@@ -270,6 +270,26 @@ pub fn may(what: Ask) -> bool {
     }
 }
 
+/// The clock CoreAudio's times are from.
+pub fn now() -> Duration {
+    #[repr(C)]
+    struct Base {
+        numer: u32,
+        denom: u32,
+    }
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(b: *mut Base) -> i32;
+    }
+    let mut b = Base { numer: 1, denom: 1 };
+    // SAFETY: plain queries.
+    let t = unsafe {
+        mach_timebase_info(&mut b);
+        mach_absolute_time()
+    };
+    Duration::from_nanos((t as u128 * b.numer as u128 / b.denom.max(1) as u128) as u64)
+}
+
 /// Is this macOS at least that version?
 pub fn version_is(major: u32, minor: u32) -> bool {
     let mut b = [0u8; 32];

@@ -825,7 +825,7 @@ impl App {
     }
 
     fn clip_properties(&mut self, ui: &mut egui::Ui, id: Id, pw: u32, ph: u32, type_into: bool) {
-        let dialog = self.dialog();
+        let dialog = self.plain_dialog();
         let Some(clip) = self.project.clip(id).cloned() else {
             self.selected = None;
             return;

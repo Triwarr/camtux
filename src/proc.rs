@@ -81,6 +81,34 @@ pub fn open(path: &Path) {
     let _ = command("xdg-open").arg(path).spawn();
 }
 
+/// Show a file in its folder, selected.
+pub fn show(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // (explorer has its own way with quotes)
+        let _ = Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = command("open").arg("-R").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    {
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            // the file managers of the usual desktops answer to this
+            let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+            let url: String = bytes.iter().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(b) { (*b as char).to_string() } else { format!("%{b:02X}") }).collect();
+            let mut c = command("dbus-send");
+            c.args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"]).arg(format!("array:string:file://{url}")).arg("string:");
+            if !crate::system::run(c).is_ok_and(|o| o.status.success())
+                && let Some(d) = path.parent()
+            {
+                open(d);
+            }
+        });
+    }
+}
+
 /// Is `bin` a program on the PATH? (On Windows `ffmpeg` also matches
 /// `ffmpeg.exe`.)
 pub fn on_path(bin: &str) -> bool {

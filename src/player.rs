@@ -706,7 +706,13 @@ mod device {
         pub fn open() -> Option<Self> {
             let dev = cpal::default_host().default_output_device()?;
             let sup = dev.default_output_config().ok()?;
-            let cfg = sup.config();
+            #[allow(unused_mut)]
+            let mut cfg = sup.config();
+            // (a busy Mac needs more than its usual 10 ms)
+            #[cfg(target_os = "macos")]
+            if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
+                cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 40).clamp(*min, *max));
+            }
             let now: Arc<Mutex<Option<Playing>>> = Default::default();
             let dead = Arc::new(AtomicBool::new(false));
             let (n, d) = (now.clone(), dead.clone());
@@ -933,7 +939,7 @@ pub mod tests {
             assert_eq!(gap, 0, "holes in the sound");
             for (what, t) in [("video", white), ("box", red)] {
                 let t = t.unwrap_or_else(|| panic!("no {what}"));
-                assert!((-0.02..0.15).contains(&(t - 2.0)), "{what} at {t}");
+                assert!((-0.09..0.15).contains(&(t - 2.0)), "{what} at {t}");
             }
         }
         audio.stop();

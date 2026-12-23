@@ -103,6 +103,11 @@ fn fetch(url: &str) -> Result<String, String> {
         c.args(["--max-time", "30", "--max-filesize", "4000000"]).arg(url);
         crate::system::run(c).map_err(|_| "curl is needed to look for updates, and it isn't installed.".to_string())?
     };
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() && ["403", "429"].iter().any(|n| said.contains(n)) {
+        // (it counts the questions per internet address)
+        return Err("GitHub gets too many questions from this internet connection right now. Try again in an hour.".into());
+    }
     if !out.status.success() {
         return Err(format!("GitHub couldn't be reached.\n{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -629,7 +634,7 @@ impl Updater {
         match (&self.state, &self.release) {
             (State::Ready(Ready::Restart(_) | Ready::Setup(_)), Some(r)) => format!("⟳  Restart to update to {}…", r.version),
             (State::Available | State::Loading(..), Some(r)) => format!("⬇  Download CamTux {}…", r.version),
-            _ => "⬇  Download the latest version…".into(),
+            _ => "⬇  Look for updates…".into(),
         }
     }
 
