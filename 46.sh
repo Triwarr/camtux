@@ -13,4 +13,9 @@ SYS="/Library/Application Support/com.apple.TCC/TCC.db"
 screenok() { sudo sqlite3 "$SYS" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES ('kTCCServiceScreenCapture','com.triwarr.camtux',0,2,4,1,0,'UNUSED',0);"; sudo killall tccd; killall tccd; sleep 1; }
 latest() { ls -d ~/Movies/CamTux/*/ | tail -1; }
 info() { local d=${1:-$(latest)}; echo "== $d"; ls -la "$d"; for f in "$d"/*.mp4 "$d"/*.wav; do [ -f "$f" ] && echo "$(basename $f): $(ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames,sample_rate,channels,duration -of csv=p=0 "$f" | tr '\n' ' ')"; done; for f in "$d"/*.wav; do [ -f "$f" ] && echo "$(basename $f) $(ffmpeg -hide_banner -i "$f" -af volumedetect -f null - 2>&1 | grep -E 'max_volume' | sed 's/.*max/max/')"; done; for f in "$d"/*.json; do case $f in *cursor*) ;; *) echo "$f"; head -c 600 "$f"; echo;; esac; done; }
-cliclick c:470,438 w:800; shot k0 0; cliclick c:470,438 w:500 c:343,78 w:1500 c:438,220 w:400 c:560,359; shot k1 1
+hot() { osascript -e 'tell application "System Events" to key code 19 using {command down, shift down}'; }
+quitc() { osascript -e 'tell application "CamTux" to activate' -e 'delay 0.5' -e 'tell application "System Events" to keystroke "q" using command down'; }
+discard() { cliclick c:470,438 w:800 c:500,450 w:500; }
+beep() { ( afplay ~/beep.wav >/dev/null 2>&1 & ); }
+beep; sleep 2; shot o1 0; beep; sleep 2; tcc; hot; shot o2 3; info
+log show --last 3m --predicate 'process == "tccd"' 2>/dev/null | grep -i "AudioCapture" | cut -c1-300 | tail -12
