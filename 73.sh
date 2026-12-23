@@ -34,5 +34,16 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cliclick -e 60 dd:443,264 w:200 dm:480,290 w:100 dm:550,320 w:100 dm:591,348 w:200 du:591,348; shot al1 1
-cliclick c:480,453; shot al2 1
+# conf '{"countdown":0}' : change record settings, only while CamTux is closed
+conf() { python3 - "$1" <<'P'
+import json,sys,os
+f=os.path.expanduser('~/Library/Application Support/camtux/settings.json'); d=json.load(open(f)); d['record'].update(json.loads(sys.argv[1])); json.dump(d,open(f,'w'))
+P
+}
+begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
+brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
+begin '{"countdown":3,"minimize":false}'
+N0=$(ls ~/Movies/CamTux | wc -l)
+hot; sleep 1; shot aq1 0; cliclick kp:esc; shot aq2 3; echo $N0 $(ls ~/Movies/CamTux | wc -l)
+hot; sleep 6; open -e "$REPO/README.md"; sleep 2; cliclick -e 100 m:200,200 w:400 m:400,300 w:400 c:300,250 w:400 m:500,400 w:500; shot aq3 0; open -a CamTux; sleep 1.5; shot aq4 0; cliclick c:357,78; shot aq5 5; brief 1; left | cut -c1-90
+d=$(latest); ffmpeg -v error -y -i $d/screen.mp4 -vf "select='eq(mod(n,30),0)',scale=512:-1,tile=4x4" -frames:v 1 $OUT/tiles.jpg; cat $d/cursor.json | head -c 700
