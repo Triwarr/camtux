@@ -34,5 +34,6 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-sleep 2; hot; shot af0 4; info; pkill -x camtux; sleep 1; open -a CamTux; sleep 4; discard
-cliclick c:343,78 w:1500; shot af1 0; cliclick c:400,594; sleep 8; shot af2 0; cliclick c:762,738; shot af3 2; shot af4 2; cliclick c:357,78; shot af5 4; left; info
+osascript -e 'tell application "TextEdit" to quit'; sleep 1
+cliclick c:343,78 w:1500; shot ak0 0; cliclick c:552,309; sleep 5; shot ak1 0
+hot; sleep 6; hot; sleep 4; shot ak2 0; cliclick c:343,78; shot ak3 2
