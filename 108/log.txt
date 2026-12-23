@@ -1,0 +1,6 @@
+after cmd+q: []
+Successfully reset Microphone approval status for com.triwarr.camtux
+2026-12-23 11:07:33.878 ffmpeg[12733:658842] WARNING: Add NSCameraUseContinuityCameraDeviceType to your Info.plist to use AVCaptureDeviceTypeContinuityCamera.
+[Parsed_volumedetect_0 @ 0x7f8ca42060c0] mean_volume: -39.2 dB
+[Parsed_volumedetect_0 @ 0x7f8ca42060c0] max_volume: -18.6 dB
+exit 0
