@@ -1,0 +1,14 @@
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 2m 03s
+installed
+[1m[92m  Executable[0m unittests src/main.rs (target/release/build/camtux/c37c7146a0aeec45/out/camtux-c37c7146a0aeec45)
+test app::user_tests::the_shortcuts_window_reads_well ... FAILED
+test export::click_tests::failed_or_empty_tracks_are_not_retried ... ok
+test export::click_tests::failed_windows_are_retried_during_playback ... ok
+test player::tests::the_sound_card_plays_in_step ... FAILED
+test result: FAILED. 156 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 98.56s
+test sound_in::tests::capture_loop_keeps_real_time ... FAILED
+thread 'app::user_tests::the_shortcuts_window_reads_well' (194453) panicked at src/app.rs:4579:9:
+thread 'player::tests::the_sound_card_plays_in_step' (202367) panicked at src/player.rs:1077:9:
+thread 'sound_in::tests::capture_loop_keeps_real_time' (208336) panicked at src/sound_in.rs:645:9:
+full.done
+exit 0
