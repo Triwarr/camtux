@@ -1,0 +1,3 @@
+0 0 com.apple.keylayout.German
+0 0 com.apple.keylayout.US
+exit 0
