@@ -1,5 +1,0 @@
-18853     1    00:17 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -noaccurate_seek -ss 1.833333 -protocol_whitelist file,pipe,fd -i /Users/
-autosave-17940-1798024906258852000.camtux
-autosave-17940-1798024906258852000.lock
-autosave-17940-1798024906258852000.origin
-exit 0
