@@ -25,7 +25,8 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-defaults read com.apple.dock recent-apps | grep -E "file-label|_CFURLString\"|bundle" 
-# Dock positions: right-click on the CamTux icon with dot
-shot d0 0
-cliclick rc:1470,1035; shot d1 1.5; cliclick kp:esc; cliclick rc:1606,1035; shot d2 1.5; cliclick kp:esc
+echo ~/ex/in.srt > /tmp/panel.txt; cliclick c:500,482; shot sr1 1.5; echo ~/ex/out.srt > /tmp/panel.txt; cliclick c:369,515; shot sr2 1.5; cat ~/ex/out.srt; tail -7 /tmp/panel.log
+cliclick c:540,692; shot sr3 1.5
+# range export
+cliclick c:780,692; sleep 0.3; cliclick kd:shift dd:540,692 w:200 dm:700,692 w:200 du:780,692 ku:shift; shot rg 0.6; echo ~/ex/range.mp4 > /tmp/panel.txt; key e "command down"; shot rg1 1; y=$(gb); cliclick c:836,$y; wf ~/ex/range.mp4 60; shot rg2 1; ffprobe -v error -show_entries format=duration -of csv=p=0 ~/ex/range.mp4
+cliclick c:904,568; shot play 6; T 5 osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'
