@@ -1,8 +1,0 @@
-
-real	0m30.907s
-user	0m15.201s
-sys	0m6.045s
--rwxr-xr-x  1 runner  staff  74768 Dec 23 10:53 meas
-gaps 0.000 s
-       1 /Users/runner/work/_temp/out/31/m.csv
-exit 0
