@@ -160,6 +160,20 @@ pub fn ask_early() {
     });
 }
 
+/// Is CamTux's window in the Dock?
+pub fn in_the_dock() -> bool {
+    // SAFETY: called on the main thread; documented queries.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let windows: Retained<AnyObject> = msg_send![&*app, windows];
+        let n: usize = msg_send![&*windows, count];
+        (0..n).any(|i| {
+            let w: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: i];
+            msg_send![&*w, isMiniaturized]
+        })
+    }
+}
+
 /// Bring CamTux in front of the other programs.
 pub fn come_forward() {
     // SAFETY: called on the main thread; documented calls.
@@ -188,11 +202,38 @@ unsafe extern "C" {}
 pub enum Ask {
     Microphone,
     Camera,
+    /// What the Mac plays.
+    Sound,
+}
+
+impl Ask {
+    fn media(self) -> Option<Retained<NSString>> {
+        match self {
+            Ask::Microphone => Some(NSString::from_str("soun")),
+            Ask::Camera => Some(NSString::from_str("vide")),
+            Ask::Sound => None,
+        }
+    }
+
+    /// What to say when it was refused.
+    pub fn refused(self) -> &'static str {
+        match self {
+            Ask::Microphone => "The microphone can't be recorded: macOS keeps it from CamTux. Switch CamTux on in System Settings › Privacy & Security › Microphone.",
+            Ask::Camera => "The camera can't be recorded: macOS keeps it from CamTux. Switch CamTux on in System Settings › Privacy & Security › Camera.",
+            Ask::Sound => "System audio can't be recorded: macOS keeps it from CamTux. Switch CamTux on in System Settings › Privacy & Security › Screen & System Audio Recording.",
+        }
+    }
+}
+
+/// Open that page of System Settings; `text` is the message that mentions it.
+pub fn open_settings(text: &str) {
+    let page = if text.contains("› Microphone") { "Privacy_Microphone" } else if text.contains("› Camera") { "Privacy_Camera" } else { "Privacy_ScreenCapture" };
+    let _ = crate::proc::command("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{page}")).spawn();
 }
 
 /// Does macOS still have to ask about it?
 pub fn undecided(what: Ask) -> bool {
-    let kind = NSString::from_str(if what == Ask::Microphone { "soun" } else { "vide" });
+    let Some(kind) = what.media() else { return tcc::status() == Some(2) };
     // SAFETY: a documented query.
     let status: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: &*kind] };
     status == 0
@@ -201,7 +242,20 @@ pub fn undecided(what: Ask) -> bool {
 /// May CamTux use the microphone (the camera)? If that hasn't been settled,
 /// macOS asks, and this waits for the answer.
 pub fn may(what: Ask) -> bool {
-    let kind = NSString::from_str(if what == Ask::Microphone { "soun" } else { "vide" });
+    let (tx, rx) = channel::<bool>();
+    let tx = Mutex::new(tx);
+    let answer = RcBlock::new(move |ok: Bool| {
+        if let Ok(tx) = tx.lock() {
+            let _ = tx.send(ok.as_bool());
+        }
+    });
+    let Some(kind) = what.media() else {
+        return match tcc::status() {
+            Some(1) => false,
+            Some(2) if tcc::request(&answer) => rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false),
+            _ => true,
+        };
+    };
     // SAFETY: documented calls with arguments of the right types; the block
     // only sends on a channel.
     unsafe {
@@ -211,13 +265,6 @@ pub fn may(what: Ask) -> bool {
             0 => {}
             _ => return false,
         }
-        let (tx, rx) = channel::<bool>();
-        let tx = Mutex::new(tx);
-        let answer = RcBlock::new(move |ok: Bool| {
-            if let Ok(tx) = tx.lock() {
-                let _ = tx.send(ok.as_bool());
-            }
-        });
         let _: () = msg_send![class!(AVCaptureDevice), requestAccessForMediaType: &*kind, completionHandler: &*answer];
         rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
     }
@@ -235,6 +282,122 @@ pub fn version_is(major: u32, minor: u32) -> bool {
     let s = String::from_utf8_lossy(&b[..n.min(b.len())]).trim_end_matches('\0').to_string();
     let mut v = s.split('.').map(|x| x.parse::<u32>().unwrap_or(0));
     (v.next().unwrap_or(0), v.next().unwrap_or(0)) >= (major, minor)
+}
+
+// ---------------------------------------------------------------- what the Mac plays
+
+/// macOS's permission to record what other programs play. There is no public
+/// way to ask about it; without one a refusal would only be heard afterwards,
+/// as a silent recording. (None: this macOS can't say.)
+mod tcc {
+    use super::*;
+
+    type Preflight = unsafe extern "C" fn(*const c_void, *const c_void) -> i32;
+    type Request = unsafe extern "C" fn(*const c_void, *const c_void, *const c_void);
+
+    fn find(name: &std::ffi::CStr) -> Option<*mut c_void> {
+        // SAFETY: a system library; nothing is freed.
+        unsafe {
+            let lib = libc::dlopen(c"/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC".as_ptr(), libc::RTLD_NOW);
+            if lib.is_null() {
+                return None;
+            }
+            let f = libc::dlsym(lib, name.as_ptr());
+            (!f.is_null()).then_some(f)
+        }
+    }
+
+    fn service() -> Retained<NSString> {
+        NSString::from_str("kTCCServiceAudioCapture")
+    }
+
+    /// 0: yes, 1: no, 2: not asked yet.
+    pub fn status() -> Option<i32> {
+        let f = find(c"TCCAccessPreflight")?;
+        // SAFETY: the function of that name takes a service and options.
+        Some(unsafe { std::mem::transmute::<*mut c_void, Preflight>(f)(Retained::as_ptr(&service()).cast(), std::ptr::null()) })
+    }
+
+    pub fn request(answer: &block2::Block<dyn Fn(Bool)>) -> bool {
+        let Some(f) = find(c"TCCAccessRequest") else { return false };
+        // SAFETY: as above, with a block that takes the answer.
+        unsafe { std::mem::transmute::<*mut c_void, Request>(f)(Retained::as_ptr(&service()).cast(), std::ptr::null(), (answer as *const block2::Block<dyn Fn(Bool)>).cast()) };
+        true
+    }
+}
+
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C" {
+    fn AudioHardwareCreateProcessTap(description: *const AnyObject, id: *mut u32) -> i32;
+    fn AudioHardwareDestroyProcessTap(id: u32) -> i32;
+    fn AudioHardwareCreateAggregateDevice(description: *const AnyObject, id: *mut u32) -> i32;
+    fn AudioHardwareDestroyAggregateDevice(id: u32) -> i32;
+}
+
+/// Listens along with an output: a device that can be recorded like a
+/// microphone, for as long as this exists. (cpal has this too, but not for
+/// outputs that also have a microphone in them, such as most headsets.)
+pub struct Tap {
+    tap: u32,
+    device: u32,
+    /// The name of the device to record.
+    pub name: String,
+}
+
+impl Tap {
+    /// `uid`: CoreAudio's name for the output.
+    pub fn on(uid: &str) -> Result<Self, String> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!("CamTux system audio {}.{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+        let s = |t: &str| NSString::from_str(t);
+        let failed = |what: &str, e: i32| format!("macOS doesn't let CamTux listen to this output ({what} {e})");
+        // SAFETY: documented calls with the types they take; what is made
+        // here is given back in `drop`.
+        unsafe {
+            let none: Retained<AnyObject> = msg_send![class!(NSArray), array];
+            let d: objc2::rc::Allocated<AnyObject> = msg_send![class!(CATapDescription), alloc];
+            // (everything but the programs in the list, which is empty)
+            let d: Retained<AnyObject> = msg_send![d, initExcludingProcesses: &*none, andDeviceUID: &*s(uid), withStream: 0isize];
+            let _: () = msg_send![&*d, setName: &*s(&name)];
+            let _: () = msg_send![&*d, setPrivate: true];
+            let mut tap = 0u32;
+            let e = AudioHardwareCreateProcessTap(&*d, &mut tap);
+            if e != 0 {
+                return Err(failed("tap", e));
+            }
+            let mut me = Tap { tap, device: 0, name: name.clone() };
+            let id: Retained<AnyObject> = msg_send![&*d, UUID];
+            let id: Retained<NSString> = msg_send![&*id, UUIDString];
+            let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
+            let dict = |pairs: &[(&str, &AnyObject)]| {
+                let d: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+                for (k, v) in pairs {
+                    let _: () = msg_send![&*d, setObject: *v, forKey: &*s(k)];
+                }
+                d
+            };
+            let one = dict(&[("uid", &id), ("drift", &yes)]);
+            let taps: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*one];
+            let all = dict(&[("name", &s(&name)), ("uid", &s(&format!("com.triwarr.camtux.{name}"))), ("taps", &taps), ("tapautostart", &yes), ("private", &yes)]);
+            let e = AudioHardwareCreateAggregateDevice(&*all, &mut me.device);
+            if e != 0 {
+                return Err(failed("device", e));
+            }
+            Ok(me)
+        }
+    }
+}
+
+impl Drop for Tap {
+    fn drop(&mut self) {
+        // SAFETY: made above, given back once.
+        unsafe {
+            if self.device != 0 {
+                AudioHardwareDestroyAggregateDevice(self.device);
+            }
+            AudioHardwareDestroyProcessTap(self.tap);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- busy

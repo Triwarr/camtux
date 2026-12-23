@@ -21,6 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// What to do when macOS doesn't show CamTux the screen.
+pub const NO_SCREEN: &str = "macOS doesn't let CamTux see the screen yet.\n\n1. In System Settings › Privacy & Security › Screen & System Audio Recording, switch on CamTux.\n2. Close CamTux and open it again.\n\nIf it still doesn't work after that, remove CamTux from that list with −, and try again: the permission was for an earlier version.";
+
 pub fn is_wayland() -> bool {
     false
 }
@@ -111,7 +114,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     use crate::mac::{Ask, may};
     if settings.record_screen && !crate::mac::may_see_screen() {
         anyhow::bail!(
-            "macOS doesn't let CamTux see the screen yet.\n\nIn System Settings › Privacy & Security › Screen & System Audio Recording, switch on CamTux. Then close CamTux and open it again.\n\n(Is it on already? Then that was for an earlier version: remove CamTux from that list with −, and try again.)"
+            NO_SCREEN
         );
     }
     let mut warnings = vec![];
@@ -119,14 +122,14 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     let mic = settings.mic.clone().filter(|_| {
         let ok = may(Ask::Microphone);
         if !ok {
-            warnings.push("Microphone can't be recorded: macOS keeps it from CamTux. Switch CamTux on in System Settings › Privacy & Security › Microphone.".to_string());
+            warnings.push(Ask::Microphone.refused().to_string());
         }
         ok
     });
     let webcam = settings.webcam.clone().filter(|_| {
         let ok = may(Ask::Camera);
         if !ok {
-            warnings.push("Camera can't be recorded: macOS keeps it from CamTux. Switch CamTux on in System Settings › Privacy & Security › Camera.".to_string());
+            warnings.push(Ask::Camera.refused().to_string());
         }
         ok
     });
@@ -144,7 +147,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         enc[1] = format!("crop={w}:{h}:{x}:{y},{}", enc[1]);
         let make = move |out: &Path| {
             let mut c = ff();
-            c.args(["-f", "avfoundation", "-capture_cursor", "1", "-framerate", &fps.to_string(), "-i", &format!("Capture screen {n}:none")])
+            c.args(["-f", "avfoundation", "-capture_cursor", "1", "-framerate", &fps.to_string(), "-pixel_format", "bgr0", "-i", &format!("Capture screen {n}:none")])
                 .args(&enc)
                 .args(["-r", &fps.to_string(), "-flush_packets", "1", "-movflags", mp4_flags()])
                 .arg(out);
@@ -162,9 +165,10 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
     }
     let system_audio = settings.system_audio && {
-        let ok = crate::mac::version_is(14, 6);
+        let new = crate::mac::version_is(14, 6);
+        let ok = new && may(Ask::Sound);
         if !ok {
-            extra = Some("System audio can't be recorded: that needs macOS 14.6 or newer.".to_string());
+            extra = Some(if new { Ask::Sound.refused().to_string() } else { "System audio can't be recorded: that needs macOS 14.6 or newer.".to_string() });
         }
         ok
     };
@@ -232,6 +236,47 @@ mod tests {
         let s = "[AVFoundation indev @ 0x7fa] AVFoundation video devices:\n[AVFoundation indev @ 0x7fa] [0] FaceTime HD Camera\n[AVFoundation indev @ 0x7fa] [1] iPhone [1] Camera\n[AVFoundation indev @ 0x7fa] [2] Capture screen 0\n[AVFoundation indev @ 0x7fa] AVFoundation audio devices:\n[AVFoundation indev @ 0x7fa] [0] MacBook Pro Microphone\n";
         assert_eq!(parse_cameras(s).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["FaceTime HD Camera", "iPhone [1] Camera"]);
         assert!(parse_cameras("nothing").is_empty());
+    }
+
+    /// What the Mac plays is recorded where it is heard: a tone played by
+    /// CamTux's own player, whose moment is known.
+    #[test]
+    fn system_audio_is_on_time() {
+        if std::env::var_os("CAMTUX_SOUND_TEST").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("camtux-tap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = dir.join("tone.wav");
+        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,1,1.5),0.5*sin(2*PI*880*t),0)':s=48000:d=2"]).arg(&tone).status().unwrap().success());
+        let mut p = crate::model::Project::default();
+        p.media.push(crate::media::probe(&tone, 1).unwrap());
+        let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 2.0);
+        p.tracks[0].clips.push(c);
+        let out = dir.join("tap.wav");
+        let mut child = crate::system::spawn_tied(audio_cmd("system", "default", &out)).unwrap();
+        let m = super::super::Monitor::of(&mut child);
+        let t = Instant::now();
+        while m.first.lock().unwrap().is_none() {
+            assert!(t.elapsed().as_secs() < 10, "nothing comes: {}", m.said());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        let gate = crate::player::Gate::new(1);
+        let mut a = crate::export::AudioPreview::with_player(crate::player::Player::new());
+        a.start(&p, 0.0, &gate);
+        std::thread::sleep(Duration::from_millis(3000));
+        a.stop();
+        super::super::stop_narration(child);
+        let first = m.first.lock().unwrap().unwrap();
+        let heard = gate.start().expect("it played") + Duration::from_secs(1);
+        let o = crate::media::ffmpeg().arg("-i").arg(&out).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
+        let s: Vec<f32> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let at = s.iter().position(|x| x.abs() > 0.05).expect("the tone was recorded") as f64 / 48000.0;
+        let should = heard.duration_since(first).as_secs_f64();
+        eprintln!("TAP heard at {should:.3}, recorded at {at:.3}: {:+.0} ms ({})", (at - should) * 1000.0, m.said());
+        assert!((at - should).abs() < 0.06, "{at} instead of {should}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The screen, the microphone and what the Mac plays, all at once

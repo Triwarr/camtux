@@ -211,7 +211,7 @@ fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
         // moment to finish)
         static KEEPER: std::sync::OnceLock<Option<Child>> = std::sync::OnceLock::new();
         KEEPER.get_or_init(|| {
-            let script = "trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
+            let script = "trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; for p in $(pgrep -P 1 -g $1 -x ffmpeg); do case $(ps -o args= -p $p) in *avfoundation*) kill -INT $p;; *) kill -KILL $p;; esac; done; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
             // SAFETY: a plain query.
             let group = unsafe { libc::getpgrp() }.to_string();
             let null = std::process::Stdio::null;

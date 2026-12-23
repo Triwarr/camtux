@@ -425,13 +425,16 @@ pub struct App {
     tools_rx: Option<Receiver<bool>>,
     /// The recording was stopped: bring the window back.
     restore_window: bool,
+    /// Begin a recording as soon as the last one is done.
+    rec_again: bool,
+    #[cfg(target_os = "macos")]
+    was_in_dock: bool,
     /// The window was brought back, and should be in front by then.
     #[cfg(target_os = "macos")]
     front_by: Option<Instant>,
-    /// macOS is asking about the microphone or the camera; then the
-    /// recording begins.
+    /// macOS is asking about the microphone or the camera; what goes on then.
     #[cfg(target_os = "macos")]
-    mac_asks: Option<Receiver<()>>,
+    pub mac_asks: Option<(Receiver<()>, fn(&mut Self))>,
     /// Chosen in the menu bar.
     #[cfg(target_os = "macos")]
     mac_menu: Vec<&'static str>,
@@ -686,6 +689,9 @@ impl App {
             want_devices: false,
             tools_rx: None,
             restore_window: false,
+            rec_again: false,
+            #[cfg(target_os = "macos")]
+            was_in_dock: false,
             #[cfg(target_os = "macos")]
             front_by: None,
             #[cfg(target_os = "macos")]
@@ -2000,20 +2006,18 @@ impl App {
         // macOS asks its questions first, while CamTux is still to be seen
         #[cfg(target_os = "macos")]
         {
-            use crate::mac::{Ask, may, undecided};
+            use crate::mac::Ask;
             if self.mac_asks.is_some() {
                 return;
             }
-            let ask: Vec<Ask> = [(self.rec_settings.mic.is_some(), Ask::Microphone), (self.rec_settings.webcam.is_some(), Ask::Camera)].into_iter().filter(|x| x.0 && undecided(x.1)).map(|x| x.1).collect();
-            if !ask.is_empty() {
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    for a in ask {
-                        let _ = may(a);
-                    }
-                    let _ = tx.send(());
-                });
-                self.mac_asks = Some(rx);
+            if self.rec_settings.record_screen && !crate::mac::may_see_screen() {
+                // (the system's own question is open now, too)
+                self.error = Some(record::NO_SCREEN.into());
+                return;
+            }
+            let s = &self.rec_settings;
+            let ask = [(s.mic.is_some(), Ask::Microphone), (s.webcam.is_some(), Ask::Camera), (s.system_audio && crate::mac::version_is(14, 6), Ask::Sound)];
+            if self.mac_ask(ask.into_iter().filter(|x| x.0).map(|x| x.1).collect(), Self::begin_recording) {
                 return;
             }
         }
@@ -2023,6 +2027,25 @@ impl App {
         self.rec_troubles.clear();
         self.rec_after = None;
         self.rec_state = RecState::Countdown(Instant::now() + std::time::Duration::from_secs(self.rec_settings.countdown as u64));
+    }
+
+    /// Have macOS ask what it hasn't asked yet, while CamTux is still to be
+    /// seen; `then` goes on after the answers. False: nothing to ask.
+    #[cfg(target_os = "macos")]
+    pub fn mac_ask(&mut self, what: Vec<crate::mac::Ask>, then: fn(&mut Self)) -> bool {
+        let ask: Vec<_> = what.into_iter().filter(|a| crate::mac::undecided(*a)).collect();
+        if ask.is_empty() {
+            return false;
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for a in ask {
+                let _ = crate::mac::may(a);
+            }
+            let _ = tx.send(());
+        });
+        self.mac_asks = Some((rx, then));
+        true
     }
 
     fn launch_recorder(&mut self) {
@@ -2080,7 +2103,9 @@ impl App {
         match self.rec_state {
             // (the shortcut also ends a narration)
             RecState::Idle if self.narration.is_some() => self.stop_narration(),
+            RecState::Idle if self.recording_busy() => self.rec_again = true,
             RecState::Idle => self.begin_recording(),
+            RecState::Stopping => self.rec_again = true,
             _ => self.stop_recording(),
         }
     }
@@ -2124,6 +2149,37 @@ impl App {
                 }
             }
         }
+        // (here: the recording window isn't drawn while CamTux is minimised)
+        if let Some(rx) = &self.area_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.area_rx = None;
+            self.restore_window = true;
+            match r {
+                Ok((w, h, rgba, desk)) => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    self.area_shot = Some((ctx.load_texture("desktop", img, egui::TextureOptions::LINEAR), desk));
+                }
+                Err(e) => self.status = e,
+            }
+        }
+        // the shortcut was pressed while the last recording was being finished
+        if self.rec_again && !self.recording_busy() {
+            self.rec_again = false;
+            self.begin_recording();
+        }
+        // brought back from the Dock by hand: egui doesn't notice by itself
+        #[cfg(target_os = "macos")]
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            if crate::mac::in_the_dock() {
+                self.was_in_dock = true;
+            } else if std::mem::take(&mut self.was_in_dock) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else {
+            self.was_in_dock = false;
+        }
         if std::mem::take(&mut self.restore_window) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -2133,12 +2189,13 @@ impl App {
             }
         }
         #[cfg(target_os = "macos")]
-        if let Some(rx) = &self.mac_asks {
+        if let Some((rx, then)) = &self.mac_asks {
             match rx.try_recv() {
                 Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
                 _ => {
+                    let then = *then;
                     self.mac_asks = None;
-                    self.begin_recording();
+                    then(self);
                 }
             }
         }
@@ -2957,7 +3014,7 @@ impl App {
                     ui.label(RichText::new(format!("Importing {}…", self.importing)).weak());
                 }
                 let (n, frac) = crate::proxy::status();
-                if n > 0 && self.importing == 0 {
+                if n > 0 && self.importing == 0 && ui.available_width() > 150.0 {
                     ui.label(RichText::new(format!("Preview copies {:.0}%{}", frac * 100.0, if n > 1 { format!("  (+{})", n - 1) } else { String::new() })).weak())
                         .on_hover_text("Small copies of your videos that make jumping and playback quick in the editor. You can keep editing meanwhile; exports always use the originals.");
                 }
@@ -3088,10 +3145,17 @@ impl App {
                 ui.set_max_width(560.0);
                 // (a message about something else can come while recording)
                 let recording = e.contains(RECORDING_BUT) && matches!(self.rec_state, RecState::Recording(_));
-                ui.label(e);
+                ui.label(&e);
                 ui.horizontal(|ui| {
+                    #[cfg(target_os = "macos")]
+                    if e.contains("System Settings ›") && ui.button("Open System Settings").clicked() {
+                        crate::mac::open_settings(&e);
+                    }
                     if ui.button(if recording { "Go on recording" } else { "OK" }).clicked() {
                         self.error = None;
+                        if recording && self.rec_settings.minimize {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
                     }
                     if recording && ui.button("Stop recording").clicked() {
                         self.error = None;
@@ -3171,7 +3235,8 @@ impl App {
         if self.rec_dialog {
             let mut open = true;
             egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
-                self.record_dialog_ui(ui);
+                let room = (ctx.content_rect().height() - 110.0).max(200.0);
+                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| self.record_dialog_ui(ui));
             });
             if !open {
                 self.rec_dialog = false;
@@ -3586,19 +3651,6 @@ impl App {
             });
             self.area_rx = Some(rx);
         }
-        if let Some(rx) = &self.area_rx
-            && let Ok(r) = rx.try_recv()
-        {
-            self.area_rx = None;
-            self.restore_window = true;
-            match r {
-                Ok((w, h, rgba, desk)) => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                    self.area_shot = Some((ui.ctx().load_texture("desktop", img, egui::TextureOptions::LINEAR), desk));
-                }
-                Err(e) => self.status = e,
-            }
-        }
         ui.add_space(8.0);
         if crate::system::hotkey_works() {
             ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
@@ -3921,7 +3973,12 @@ impl eframe::App for App {
             }));
         self.timeline_rect = tl.response.rect;
         egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 10))).show(ui, |ui| {
-            let o = egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            let to = egui::Id::unique("rail scrolls to");
+            let mut area = egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(y) = ui.data_mut(|d| d.remove_temp::<f32>(to)) {
+                area = area.vertical_scroll_offset(y);
+            }
+            let o = area.show(ui, |ui| {
                 self.tool_rail(ui);
             });
             // there is more below (or above): say so
@@ -3932,6 +3989,12 @@ impl eframe::App for App {
                     let b = egui::Rect::from_center_size(egui::pos2(r.center().x, y), egui::vec2(r.width(), 14.0));
                     ui.painter().rect_filled(b, 0.0, theme::BG1.gamma_multiply(0.92));
                     ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, arrow, egui::FontId::proportional(9.0), theme::ACCENT);
+                    // (it lies over the last button: a click goes on, too)
+                    if ui.interact(b, ui.scope_id().with(arrow), egui::Sense::click()).clicked() {
+                        let y = if arrow == "▼" { o.content_size.y - r.height() } else { 0.0 };
+                        ui.data_mut(|d| d.insert_temp(to, y));
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
         });

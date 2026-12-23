@@ -766,6 +766,17 @@ impl App {
             self.status = "Finish the recording first".into();
             return;
         }
+        #[cfg(target_os = "macos")]
+        {
+            use crate::mac::Ask;
+            if self.mac_asks.is_some() || self.mac_ask(vec![Ask::Microphone], Self::start_narration) {
+                return;
+            }
+            if !crate::mac::may(Ask::Microphone) {
+                self.add_error(Ask::Microphone.refused().into());
+                return;
+            }
+        }
         let dir = self.rec_settings.out_root.join("narration");
         let path = dir.join(format!("narration-{}.wav", crate::system::stamp()));
         match crate::record::start_narration(self.narr_mic.as_deref(), &path) {

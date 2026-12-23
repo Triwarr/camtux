@@ -59,6 +59,8 @@ fn find(kind: &str, device: &str) -> Result<cpal::Device> {
 /// One device being listened to.
 struct Ear {
     _stream: cpal::Stream,
+    #[cfg(target_os = "macos")]
+    _tap: Option<crate::mac::Tap>,
     name: Option<String>,
     rate: u32,
     channels: u16,
@@ -68,6 +70,21 @@ struct Ear {
 
 fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
     use cpal::SampleFormat as F;
+    #[cfg(target_os = "macos")]
+    let (name, tap) = (dev_name(dev), if kind == "system" { Some(crate::mac::Tap::on(dev.id()?.id()).map_err(|e| anyhow::anyhow!(e))?) } else { None });
+    #[cfg(target_os = "macos")]
+    let tapped = match &tap {
+        // (it can take a moment to appear)
+        Some(t) => Some((0..50).find_map(|i| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 20 }));
+            cpal::default_host().input_devices().ok()?.find(|d| dev_name(d).as_deref() == Some(&t.name))
+        }).context("this output can't be listened to")?),
+        None => None,
+    };
+    #[cfg(target_os = "macos")]
+    let (kind, dev) = tapped.as_ref().map_or((kind, dev), |d| ("mic", d));
+    #[cfg(not(target_os = "macos"))]
+    let name = dev_name(dev);
     // loopback records an output in its own (mix) format
     let supported = if kind == "system" { dev.default_output_config()? } else { dev.default_input_config()? };
     let cfg = supported.config();
@@ -83,7 +100,11 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
         f => anyhow::bail!("unsupported sample format {f:?}"),
     };
     stream.play()?;
-    Ok(Ear { _stream: stream, name: dev_name(dev), rate: cfg.sample_rate, channels: cfg.channels, broken })
+    Ok(Ear {
+        _stream: stream,
+        #[cfg(target_os = "macos")]
+        _tap: tap,
+        name, rate: cfg.sample_rate, channels: cfg.channels, broken })
 }
 
 fn build<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, tx: Sender<Vec<i16>>, broken: Arc<std::sync::Mutex<Option<String>>>) -> Result<cpal::Stream>
@@ -100,6 +121,15 @@ where
             #[cfg(target_os = "macos")]
             {
                 let at = _info.timestamp().capture;
+                if next.is_none() && std::env::var_os("CAMTUX_SOUND_TEST").is_some() {
+                    // SAFETY: a plain query.
+                    let now = unsafe { libc::mach_absolute_time() };
+                    let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
+                    unsafe { libc::mach_timebase_info(&mut tb) };
+                    let now = now as f64 * tb.numer as f64 / tb.denom as f64 / 1e6;
+                    let ts = _info.timestamp();
+                    eprintln!("callback {:.1} ms ago, capture {:.1} ms ago, {} samples", now - ts.callback.as_nanos() as f64 / 1e6, now - ts.capture.as_nanos() as f64 / 1e6, data.len());
+                }
                 if next.is_some_and(|n| at.saturating_duration_since(n) > Duration::from_millis(15)) {
                     let _ = tx.send(vec![]);
                 }
