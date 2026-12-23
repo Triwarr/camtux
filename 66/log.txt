@@ -1,2 +1,0 @@
--rw-r--r--  1 runner  staff  19450 Dec 23 11:08 /Users/runner/t1.camtux
-exit 0
