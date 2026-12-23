@@ -1,0 +1,13 @@
+objc[53284]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+objc[53284]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+[AVFoundation indev @ 0x7fc3f2707cc0] Configuration of video device failed, falling back to default.
+[in#0 @ 0x7fc3f2707840] Selected pixel format (yuv420p) is not supported by the input device.
+[in#0 @ 0x7fc3f2707840] Supported pixel formats:
+[in#0 @ 0x7fc3f2707840]   uyvy422
+[in#0 @ 0x7fc3f2707840]   yuyv422
+[in#0 @ 0x7fc3f2707840]   nv12
+[in#0 @ 0x7fc3f2707840]   0rgb
+[in#0 @ 0x7fc3f2707840]   bgr0
+[in#0 @ 0x7fc3f2707840] Overriding selected pixel format to use uyvy422 instead.
+[in#0/avfoundation @ 0x7fc3f2707840] Stream #0: not enough frames to estimate rate; consider increasing probesize
+[libx264 @ 0x7fc3f3112280] MB rate (2340000000) > level limit (16711680)
