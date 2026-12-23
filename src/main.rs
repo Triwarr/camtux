@@ -5,6 +5,7 @@
 
 mod app;
 mod canvas;
+mod changelog;
 mod color;
 mod emoji;
 mod export;

@@ -270,7 +270,7 @@ fn build(src: &Path, st: &Stamp) -> Option<Proxy> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = c.spawn().ok()?;
+    let mut child = crate::system::spawn_helper(c).ok()?;
     let progress = child.stdout.take()?;
     if let Ok(mut c) = current().lock() {
         *c = Some((child, part.clone()));

@@ -762,14 +762,12 @@ fn build_click_chunk_niced(presses: &[f64], volume: f32, cs: f64, out: &std::pat
     } else {
         crate::proc::command("ffmpeg")
     };
-    let Ok(mut child) = cmd
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "matroska"])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0", "-c:a", "flac", "-f", "matroska"])
         .arg(&tmp)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = crate::system::spawn_helper(cmd) else {
         return Err("ffmpeg could not be started".into());
     };
     let click = click_sample(SR);
@@ -1163,7 +1161,9 @@ fn sound(p: &Project, from: f64, to: f64, first: usize, clicks: bool, cancelled:
         }
         let (gargs, gfile) = graph_args(&part.filter);
         let _gfile = gfile.map(TempFile);
-        let mut child = media::ffmpeg().args(&part.inputs).args(&gargs).args(["-map", "[aout]", "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut c = media::ffmpeg();
+        c.args(&part.inputs).args(&gargs).args(["-map", "[aout]", "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = crate::system::spawn_helper(c)?;
         let err = collect_stderr(&mut child);
         let mut out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
         let mut at = ((a - from) * rate).round() as u64 * 8;
@@ -1351,7 +1351,7 @@ pub fn run_export(
         }
         job.say("");
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
+        let mut child = crate::system::spawn_helper(cmd).map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
         let err = collect_stderr(&mut child);
         let failed = |err: &Arc<Mutex<String>>| {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1387,16 +1387,16 @@ pub fn run_export(
         }
         if let Some((pics, colours)) = gif {
             job.say("Making the GIF…");
-            let mut child = media::ffmpeg()
-                .args(["-y", "-i"])
+            let mut c = media::ffmpeg();
+            c.args(["-y", "-i"])
                 .arg(&pics)
                 .arg("-i")
                 .arg(&colours)
                 .args(["-lavfi", "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4", "-loop", "0", "-t", &format!("{total:.3}")])
                 .arg(out)
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()?;
+                .stderr(Stdio::piped());
+            let mut child = crate::system::spawn_helper(c)?;
             let err = collect_stderr(&mut child);
             match finish_up(&mut child, job)? {
                 None => return Ok(()),
@@ -1436,7 +1436,7 @@ pub fn run_export(
     };
     cmd.args(["-t", &format!("{total:.3}")]);
     cmd.arg(out).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
+    let mut child = crate::system::spawn_helper(cmd).map_err(|e| anyhow::anyhow!("could not start ffmpeg: {e}"))?;
     let err = collect_stderr(&mut child);
     let stdout = child.stdout.take().unwrap();
     let j2 = job.clone();

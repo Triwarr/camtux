@@ -224,14 +224,13 @@ fn feed_part(p: &Part, mut at: i64, end: i64, rate: u32, me: &Turn) -> bool {
     let (ring, child) = (&me.ring, &*me.child);
     if p.graph.audible_clips > 0 {
         let (gargs, gfile) = graph_args(&p.graph.filter);
-        let mut spawned = media::ffmpeg()
-            .args(&p.graph.inputs)
+        let mut c = media::ffmpeg();
+        c.args(&p.graph.inputs)
             .args(&gargs)
             .args(["-map", "[aout]", "-f", "s16le", "-ar", &rate.to_string(), "-ac", "2", "-"])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
+            .stderr(Stdio::null());
+        let mut spawned = crate::system::spawn_helper(c).ok();
         let out = spawned.as_mut().and_then(|c| c.stdout.take());
         {
             // (under the ring's lock, so a stop can't miss it)
@@ -417,7 +416,9 @@ impl Sink {
             Sink::Device(d) => *lock(&d.now) = Some(p),
             Sink::Program { bin, args, child, lead } => {
                 let lead = *lead;
-                let Ok(mut c) = crate::proc::command(*bin).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+                let mut c = crate::proc::command(*bin);
+                c.args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+                let Ok(mut c) = crate::system::spawn_helper(c) else { return };
                 if let Some(to) = c.stdin.take() {
                     std::thread::spawn(move || write_out(to, p, lead));
                 }

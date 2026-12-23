@@ -186,7 +186,7 @@ impl VideoDecoder {
             .stderr(Stdio::null());
         #[cfg(test)]
         STARTED.with(|n| n.set(n.get() + 1));
-        let mut child = cmd.spawn().ok()?;
+        let mut child = crate::system::spawn_helper(cmd).ok()?;
         let stdout = child.stdout.take()?;
         let first_after = Arc::new(AtomicU32::new(0));
         Some(Self {

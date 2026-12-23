@@ -393,6 +393,7 @@ pub struct App {
     pub about_tex: Option<egui::TextureHandle>,
     pub show_shortcuts: bool,
     pub show_about: bool,
+    pub changelog: Option<crate::changelog::Changelog>,
     /// Background thumbnail worker for the emoji browser.
     pub emoji_worker: Option<EmojiWorker>,
     pub emoji_pending: std::collections::HashSet<String>,
@@ -653,6 +654,7 @@ impl App {
             about_tex: None,
             show_shortcuts: false,
             show_about: false,
+            changelog: None,
             emoji_worker: None,
             emoji_pending: Default::default(),
             #[cfg(target_os = "linux")]
@@ -2480,8 +2482,17 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.show_shortcuts ^= true;
         }
+        // (the changelog is on top of the others)
+        if self.changelog.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.changelog = None;
+            return;
+        }
         if (self.show_shortcuts || self.show_about) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             (self.show_shortcuts, self.show_about) = (false, false);
+            return;
+        }
+        if self.updater.shown() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.updater.hide();
         }
         // these work while typing too (Ctrl+S above all)
         let mut file: Vec<&'static str> = self.after_typing.take().into_iter().collect();
@@ -2981,6 +2992,7 @@ impl App {
         self.scopes_window(ctx);
         self.help_windows(ctx);
         self.update_window(ctx);
+        self.changelog_window(ctx);
         if let Some(file) = self.recover.clone() {
             egui::Window::new("Recover project?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 let origin = std::fs::read_to_string(file.with_extension("origin")).ok().map(PathBuf::from);

@@ -157,6 +157,10 @@ impl App {
             ui.close();
         }
         ui.separator();
+        if ui.button("✨  What's new…").on_hover_text("The changelog").clicked() {
+            self.open_changelog();
+            ui.close();
+        }
         self.update_menu(ui);
         ui.separator();
         if ui.button("ℹ  About CamTux").clicked() {
@@ -182,6 +186,7 @@ impl App {
         }
         if self.show_about {
             let mut open = true;
+            let mut changes = false;
             egui::Window::new("About CamTux").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.vertical_centered(|ui| {
@@ -206,10 +211,13 @@ impl App {
                     ui.horizontal(|ui| {
                         let w = 3.0 * 100.0 + 2.0 * 8.0;
                         ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                        for (text, url) in [("Website", REPO.to_string()), ("What's new", format!("{REPO}/releases")), ("Licence", format!("{REPO}/blob/main/LICENSE"))] {
-                            if ui.add(egui::Button::new(text).min_size(vec2(100.0, 28.0))).clicked() {
-                                ctx.open_url(egui::OpenUrl::new_tab(url));
-                            }
+                        let button = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(vec2(100.0, 28.0))).clicked();
+                        if button(ui, "Website") {
+                            ctx.open_url(egui::OpenUrl::new_tab(REPO));
+                        }
+                        changes = button(ui, "What's new");
+                        if button(ui, "Licence") {
+                            ctx.open_url(egui::OpenUrl::new_tab(format!("{REPO}/blob/main/LICENSE")));
                         }
                     });
                     ui.add_space(8.0);
@@ -217,7 +225,10 @@ impl App {
                     ui.add_space(4.0);
                 });
             });
-            self.show_about = open;
+            self.show_about = open && !changes;
+            if changes {
+                self.open_changelog();
+            }
         }
     }
 }

@@ -347,7 +347,7 @@ pub const PEAKS_LIMIT: std::time::Duration = std::time::Duration::from_secs(600)
 pub fn output_within(mut cmd: Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
+    let mut child = crate::system::spawn_helper(cmd)?;
     let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
     let out = std::thread::spawn(move || {
         let mut v = vec![];
@@ -381,7 +381,8 @@ pub fn output_within(mut cmd: Command, limit: std::time::Duration) -> std::io::R
 /// Peak bytes (sqrt-scaled, 0..255, one per 10 ms) from a decoder writing
 /// s16le mono at `rate` to stdout, killed if it runs past `limit`.
 fn peak_bytes(mut cmd: Command, rate: u32, limit: std::time::Duration) -> Result<Vec<u8>> {
-    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    cmd.stdout(Stdio::piped());
+    let mut child = crate::system::spawn_helper(cmd)?;
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no output"))?;
     // read on a thread of its own: a stalled decoder (or something holding
     // its pipe open) can't keep this one waiting past the limit

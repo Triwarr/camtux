@@ -132,9 +132,22 @@ impl Drop for Awake {
 
 // ---------------------------------------------------------------- helpers
 
-/// Start a helper that ends when CamTux does, even if CamTux crashes: a
-/// recorder left behind would fill the disk.
-pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
+/// Start a recorder that ends when CamTux does, even if CamTux crashes: one
+/// that is left behind would fill the disk.
+pub fn spawn_tied(c: Command) -> std::io::Result<Child> {
+    spawn_with(c, true)
+}
+
+/// The same for a helper that has nothing to finish: a decoder, an encoder.
+/// (With an endless filter ffmpeg 8.1 doesn't stop when nobody reads its
+/// pictures any more, nor when it is asked to end.)
+pub fn spawn_helper(c: Command) -> std::io::Result<Child> {
+    spawn_with(c, false)
+}
+
+/// `gently`: it may finish its file when CamTux is gone.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -142,8 +155,9 @@ pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
         static KEEPER: OnceLock<Mutex<Sender<Ask>>> = OnceLock::new();
         // SAFETY: only an async-signal-safe call between fork and exec.
         unsafe {
-            c.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
+            let signal = if gently { libc::SIGINT } else { libc::SIGKILL };
+            c.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, signal);
                 Ok(())
             });
         }
@@ -185,19 +199,18 @@ pub fn spawn_tied(mut c: Command) -> std::io::Result<Child> {
     }
     #[cfg(target_os = "macos")]
     {
-        // macOS has nothing for this: a small script waits for either to end
-        let child = c.spawn()?;
-        let script = "while kill -0 $1 2>/dev/null && kill -0 $2 2>/dev/null; do sleep 1; done; kill -0 $1 2>/dev/null || kill -INT $2 2>/dev/null";
-        let watcher = crate::proc::command("/bin/sh")
-            .args(["-c", script, "camtux-watch", &std::process::id().to_string(), &child.id().to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if let Ok(mut w) = watcher {
-            std::thread::spawn(move || w.wait());
-        }
-        Ok(child)
+        // macOS has nothing for this: a small script waits until CamTux is
+        // gone, and ends every ffmpeg it left behind (recorders first get a
+        // moment to finish)
+        static KEEPER: std::sync::OnceLock<Option<Child>> = OnceLock::new();
+        KEEPER.get_or_init(|| {
+            let script = "trap '' INT TERM HUP; read x; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
+            // SAFETY: a plain query.
+            let group = unsafe { libc::getpgrp() }.to_string();
+            let null = std::process::Stdio::null;
+            crate::proc::command("/bin/sh").args(["-c", script, "camtux-keeper", &group]).stdin(std::process::Stdio::piped()).stdout(null()).stderr(null()).spawn().ok()
+        });
+        c.spawn()
     }
 }
 
@@ -436,5 +449,33 @@ mod tests {
         let mut c = crate::media::ffmpeg();
         c.args(["-f", "lavfi", "-i", "sine=d=1", "-f", "null", "-"]);
         assert!(spawn_tied(c).unwrap().wait().unwrap().success());
+    }
+
+    /// A CamTux that is gone, however it went, leaves no decoder behind.
+    /// (This test program plays its part, started again.)
+    #[test]
+    #[cfg(unix)]
+    fn nothing_is_left_behind() {
+        use std::io::{BufRead, Read};
+        if std::env::var_os("CAMTUX_TEST_LEAVES").is_some() {
+            // an endless decoder, of which somebody reads a little
+            let mut c = crate::media::ffmpeg();
+            c.args(["-nostdin", "-f", "lavfi", "-i", "testsrc=d=1:s=320x180:r=30", "-vf", &format!("{},format=rgba", crate::media::HOLD_LAST), "-f", "rawvideo", "-"]);
+            c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).stdin(std::process::Stdio::null());
+            let mut child = spawn_helper(c).unwrap();
+            let mut some = vec![0u8; 1 << 20];
+            child.stdout.as_mut().unwrap().read_exact(&mut some).unwrap();
+            println!("decoder={}", child.id());
+            std::process::abort();
+        }
+        let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", "system::tests::nothing_is_left_behind", "--nocapture"]).env("CAMTUX_TEST_LEAVES", "1").stderr(std::process::Stdio::null()).output().unwrap();
+        let line = out.stdout.lines().map_while(Result::ok).find(|l| l.contains("decoder=")).expect("it started a decoder");
+        let pid: i32 = line.split("decoder=").nth(1).unwrap().trim().parse().unwrap();
+        let t = std::time::Instant::now();
+        // SAFETY: signal 0 only asks whether it is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(t.elapsed().as_secs() < 12, "the decoder is still running");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }

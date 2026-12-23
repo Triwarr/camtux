@@ -13,6 +13,8 @@ use std::time::Duration;
 
 const API: &str = "https://api.github.com/repos/Triwarr/camtux/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Triwarr/camtux/releases/download/";
+/// The source of a version, as plain files.
+const SOURCE: &str = "https://raw.githubusercontent.com/Triwarr/camtux";
 pub const PAGE: &str = "https://github.com/Triwarr/camtux/releases/latest";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -28,8 +30,18 @@ pub struct Asset {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
+    /// What's new, in Markdown.
     pub notes: String,
+    /// The whole changelog of that version.
+    pub changelog: Option<String>,
     assets: Vec<Asset>,
+}
+
+#[cfg(test)]
+impl Release {
+    pub fn for_test(version: &str, notes: &str, changelog: Option<String>) -> Self {
+        Self { version: version.into(), notes: notes.into(), changelog, assets: vec![] }
+    }
 }
 
 fn numbers(v: &str) -> Option<[u64; 3]> {
@@ -69,32 +81,8 @@ fn parse_release(json: &str, prefix: Option<&str>) -> Result<Release, String> {
         .unwrap_or_default();
     // the download table at the top is for the web page
     let body = v["body"].as_str().unwrap_or("").replace('\r', "");
-    let notes = plain_notes(body.split_once("## What's new").map(|x| x.1).unwrap_or(&body));
-    Ok(Release { version, notes, assets })
-}
-
-/// Release notes as plain text: wrapped lines joined, no Markdown marks.
-fn plain_notes(md: &str) -> String {
-    let mut out: Vec<String> = vec![];
-    for line in md.trim().lines() {
-        let t = line.trim();
-        let indent = line.len() - line.trim_start().len();
-        if let Some(item) = t.strip_prefix("- ") {
-            out.push(format!("{}•  {item}", if indent >= 2 { "      " } else { "" }));
-        } else if t.is_empty() || t.starts_with('#') || out.last().is_none_or(|l| l.is_empty()) {
-            out.push(t.trim_start_matches('#').trim_start().to_string());
-        } else if let Some(l) = out.last_mut() {
-            l.push(' ');
-            l.push_str(t);
-        }
-    }
-    let mut s = out.join("\n").replace("**", "").replace('`', "");
-    // [text](address) -> text
-    while let Some(m) = s.find("](") {
-        let (Some(a), Some(b)) = (s[..m].rfind('['), s[m..].find(')')) else { break };
-        s = format!("{}{}{}", &s[..a], &s[a + 1..m], &s[m + b + 1..]);
-    }
-    s
+    let notes = body.split_once("## What's new").map(|x| x.1).unwrap_or(&body).trim().to_string();
+    Ok(Release { version, notes, changelog: None, assets })
 }
 
 fn curl() -> std::process::Command {
@@ -120,7 +108,14 @@ fn fetch(url: &str) -> Result<String, String> {
 pub fn latest() -> Result<Release, String> {
     match test_feed() {
         Some(u) => parse_release(&fetch(&u)?, None),
-        None => parse_release(&fetch(API)?, Some(DOWNLOADS)),
+        None => {
+            let mut r = parse_release(&fetch(API)?, Some(DOWNLOADS))?;
+            if newer(&r.version, CURRENT) {
+                // (without it, the release notes have to do)
+                r.changelog = fetch(&format!("{SOURCE}/v{}/CHANGELOG.md", r.version)).ok();
+            }
+            Ok(r)
+        }
     }
 }
 
@@ -558,6 +553,9 @@ impl Prefs {
 
 // ---------------------------------------------------------------- in the app
 
+/// The button that opens the changelog.
+const CHANGES: &str = "📖  Changelog";
+
 enum State {
     Idle,
     /// Asked for from the menu (or quietly at startup).
@@ -610,6 +608,21 @@ impl Updater {
             State::Idle | State::UpToDate | State::Failed(_) => self.check(ctx),
             _ => {}
         }
+    }
+
+    /// Is the window open?
+    pub fn shown(&self) -> bool {
+        self.show
+    }
+
+    /// The same as Later.
+    pub fn hide(&mut self) {
+        self.show = false;
+    }
+
+    /// The newer version that was found.
+    pub fn found(&self) -> Option<&Release> {
+        self.release.as_ref()
     }
 
     pub fn menu_label(&self) -> String {
@@ -726,6 +739,7 @@ impl App {
             Cancel,
             Restart,
             Page,
+            Changes,
         }
         let mut act = Do::Nothing;
         egui::Window::new("Update CamTux").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -743,9 +757,14 @@ impl App {
                 }
                 State::UpToDate => {
                     ui.label(format!("You have the latest version, {CURRENT}."));
-                    if ui.button("OK").clicked() {
-                        act = Do::Close;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            act = Do::Close;
+                        }
+                        if ui.button(CHANGES).clicked() {
+                            act = Do::Changes;
+                        }
+                    });
                 }
                 State::Available => {
                     ui.label(RichText::new(format!("CamTux {version} is available")).size(16.0).strong());
@@ -756,7 +775,7 @@ impl App {
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(&r.notes).size(12.0));
+                            crate::changelog::show_notes(ui, &r.notes);
                         });
                     }
                     ui.add_space(6.0);
@@ -770,6 +789,11 @@ impl App {
                         if ui.button("Skip this version").on_hover_text("Don't ask about it again (the Help menu still has it)").clicked() {
                             act = Do::Skip;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(CHANGES).on_hover_text("What changed in every version").clicked() {
+                                act = Do::Changes;
+                            }
+                        });
                     });
                 }
                 State::Loading(p, size, _) => {
@@ -784,6 +808,11 @@ impl App {
                         if ui.button("Hide").on_hover_text("Keep working; CamTux says when it's ready").clicked() {
                             act = Do::Close;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(CHANGES).clicked() {
+                                act = Do::Changes;
+                            }
+                        });
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
@@ -808,6 +837,11 @@ impl App {
                         if ui.button("Later").clicked() {
                             act = Do::Close;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(CHANGES).clicked() {
+                                act = Do::Changes;
+                            }
+                        });
                     });
                 }
                 State::Failed(e) => {
@@ -832,6 +866,7 @@ impl App {
                 self.updater.prefs.save();
                 self.updater.show = false;
             }
+            Do::Changes => self.open_changelog(),
             Do::Cancel => self.updater.stop(),
             Do::Restart => self.restart_for_update(ctx),
             Do::Page => {
@@ -878,20 +913,12 @@ mod tests {
             {"name":"SHA256SUMS.txt","size":5,"browser_download_url":"https://evil.example/SHA256SUMS.txt"},
             {"name":"../x","size":5,"browser_download_url":"https://github.com/Triwarr/camtux/releases/download/v9.1.0/x"}]}"###;
         let r = parse_release(j, Some(DOWNLOADS)).unwrap();
-        assert_eq!((r.version.as_str(), r.notes.as_str(), r.assets.len()), ("9.1.0", "Fast things", 1));
+        assert_eq!((r.version.as_str(), r.notes.as_str(), r.assets.len()), ("9.1.0", "**Fast** things", 1));
         assert!(parse_release("{}", None).is_err() && parse_release("<html>", None).is_err());
         let s = format!("{}  a.zip\n{} *b.exe\nshort  c\n", "A".repeat(64), "b".repeat(64));
         assert_eq!(expected_sum(&s, "a.zip"), Some("a".repeat(64)));
         assert_eq!(expected_sum(&s, "b.exe"), Some("b".repeat(64)));
         assert!(expected_sum(&s, "c").is_none() && expected_sum(&s, "zip").is_none());
-    }
-
-    #[test]
-    fn notes_read_as_plain_text() {
-        let md = "\n**Quick** ([#3](https://x/3)) and\nmore ([#2](https://x/2)).\n- one `code`\n  goes on\n- two:\n  - sub\n    more\n\nEnd";
-        assert_eq!(plain_notes(md), "Quick (#3) and more (#2).\n•  one code goes on\n•  two:\n      •  sub more\n\nEnd");
-        assert_eq!(plain_notes("a ](b [c"), "a ](b [c");
-        assert_eq!(plain_notes(""), "");
     }
 
     #[test]
@@ -943,7 +970,7 @@ mod tests {
     }
 
     fn rel(v: &str) -> Release {
-        Release { version: v.into(), notes: String::new(), assets: vec![] }
+        Release { version: v.into(), notes: String::new(), changelog: None, assets: vec![] }
     }
 
     #[test]
