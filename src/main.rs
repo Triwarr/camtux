@@ -10,6 +10,7 @@ mod color;
 mod emoji;
 mod export;
 mod extras;
+mod guide;
 mod help;
 mod library;
 mod links;

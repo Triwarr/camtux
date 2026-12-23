@@ -151,9 +151,13 @@ impl App {
             self.show_shortcuts = true;
             ui.close();
         }
-        if ui.button("📖  User guide").on_hover_text("Questions and answers, and how to do things step by step. Opens in your browser.").clicked() {
-            crate::links::open(crate::links::GUIDE);
+        if ui.button("📖  User guide").on_hover_text("Questions and answers, and how to do things step by step").clicked() {
+            self.open_guide("README");
             ui.close();
+        }
+        let mut on = self.tutorial;
+        if ui.checkbox(&mut on, "Enable tutorial").on_hover_text("Small ? marks in every panel that open the page about it").changed() {
+            self.set_tutorial(on);
         }
         if ui.button("💬  Report a problem or idea…").on_hover_text("Opens a new issue on GitHub in your browser, with your version of CamTux and what kind of computer you have filled in. Nothing is sent before you press the button there.").clicked() {
             crate::links::report(false);

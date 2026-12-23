@@ -215,6 +215,7 @@ impl App {
             if ui.button("⚑").on_hover_text("Add marker at the playhead (M)").clicked() {
                 self.add_marker();
             }
+            self.help_mark(ui, "3-edit/cut");
             ui.separator();
             if let Some((a, b)) = self.range {
                 ui.label(RichText::new(format!("Selection {} – {}  ({})", fmt_time(a), fmt_time(b), fmt_time(b - a))).color(ACCENT));

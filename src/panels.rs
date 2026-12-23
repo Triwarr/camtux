@@ -57,7 +57,10 @@ impl App {
             LeftTab::Audio => "Audio",
             LeftTab::Narration => "Voice Narration",
         };
-        ui.label(RichText::new(title).heading().strong());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).heading().strong());
+            self.help_mark(ui, crate::guide::page_of(self.left_tab));
+        });
         ui.add_space(4.0);
         // (each tab stays where it was scrolled to)
         egui::ScrollArea::vertical().id_salt(("tab", self.left_tab as u8)).show(ui, |ui| match self.left_tab {
@@ -811,7 +814,10 @@ impl App {
             self.project.fix_clip(id);
         }
         ui.add_space(4.0);
-        ui.heading("Properties");
+        ui.horizontal(|ui| {
+            ui.heading("Properties");
+            self.help_mark(ui, "3-edit/move-size-crop");
+        });
         ui.separator();
         let Some(id) = self.selected else {
             ui.label(RichText::new("Select a clip on the timeline or canvas to edit it.").weak());

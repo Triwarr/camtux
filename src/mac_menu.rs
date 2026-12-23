@@ -51,7 +51,7 @@ const FILE: &[Entry] = &[
     ("Export…", "e", false, Chosen::Press(Key::E, false)),
 ];
 const RECORD: &[Entry] = &[("New Recording…", "r", false, Chosen::Press(Key::R, false)), ("Start or Stop Recording", "2", true, Chosen::Do("toggle"))];
-const HELP: &[Entry] = &[("Keyboard Shortcuts", "", false, Chosen::Do("shortcuts")), ("User Guide", "", false, Chosen::Do("guide")), ("Report a Problem or Idea…", "", false, Chosen::Do("report")), ("Save Log for a Report…", "", false, Chosen::Do("log")), LINE, ("What’s New", "", false, Chosen::Do("changelog")), ("Check for Updates…", "", false, Chosen::Do("update")), LINE, ("About CamTux", "", false, Chosen::Do("about"))];
+const HELP: &[Entry] = &[("Keyboard Shortcuts", "", false, Chosen::Do("shortcuts")), ("User Guide", "", false, Chosen::Do("guide")), ("Enable or Disable Tutorial", "", false, Chosen::Do("tutorial")), ("Report a Problem or Idea…", "", false, Chosen::Do("report")), ("Save Log for a Report…", "", false, Chosen::Do("log")), LINE, ("What’s New", "", false, Chosen::Do("changelog")), ("Check for Updates…", "", false, Chosen::Do("update")), LINE, ("About CamTux", "", false, Chosen::Do("about"))];
 const OWN: [&[Entry]; 3] = [FILE, RECORD, HELP];
 
 /// Is one of the Mac's own dialogs open? The editor waits for it.

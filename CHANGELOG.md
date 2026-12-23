@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.0 — 2026-12-24
+
+**The user guide is in CamTux**: *Help › User guide*. With all its pictures, a search box, and without
+internet. It is always about the version you have.
+
+**A small ? in every panel** opens the page about that panel. CamTux asks once whether you want them.
+*Help › Enable tutorial* switches them on or off at any time, and updates leave your choice alone.
+
 ## 0.12.0 — 2026-12-24
 
 **Playback on a computer that is slow, busy or hot** ([#3](https://github.com/Triwarr/camtux/issues/3),

@@ -168,6 +168,8 @@ pub struct Settings {
     pub export: Option<ExportDialog>,
     /// Don't offer to report that CamTux was cut off.
     pub never_report: bool,
+    /// The "?" marks (None: not asked yet).
+    pub tutorial: Option<bool>,
 }
 
 impl Settings {
@@ -412,6 +414,10 @@ pub struct App {
     pub show_shortcuts: bool,
     pub show_about: bool,
     pub changelog: Option<crate::changelog::Changelog>,
+    pub guide: Option<crate::guide::Guide>,
+    /// Show the "?" marks; and: that hasn't been asked yet.
+    pub tutorial: bool,
+    pub ask_tutorial: bool,
     /// Background thumbnail worker for the emoji browser.
     pub emoji_worker: Option<EmojiWorker>,
     pub emoji_pending: std::collections::HashSet<String>,
@@ -693,6 +699,9 @@ impl App {
             show_shortcuts: false,
             show_about: false,
             changelog: None,
+            guide: None,
+            tutorial: Settings::load().tutorial.unwrap_or(false),
+            ask_tutorial: !cfg!(test) && Settings::load().tutorial.is_none(),
             emoji_worker: None,
             emoji_pending: Default::default(),
             #[cfg(target_os = "linux")]
@@ -989,11 +998,11 @@ impl App {
 
     /// A question or message is open.
     pub fn asking(&self) -> bool {
-        self.cut_off || self.pack_job.is_some() || self.unpack_ask.is_some() || self.pending.is_some() || self.recover.is_some() || self.error.is_some() || self.quit_export || self.remove_sure.is_some() || !self.leftovers.is_empty()
+        self.ask_tutorial || self.cut_off || self.pack_job.is_some() || self.unpack_ask.is_some() || self.pending.is_some() || self.recover.is_some() || self.error.is_some() || self.quit_export || self.remove_sure.is_some() || !self.leftovers.is_empty()
     }
 
     pub fn remember_settings(&self) {
-        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), never_report: self.never_report }.save();
+        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial) }.save();
     }
 
     /// An export is being made right now.
@@ -2649,10 +2658,12 @@ impl App {
 
     /// Esc closes the topmost window.
     fn close_modal(&mut self) {
-        if self.error.take().is_some() {
+        if self.guide.take().is_some() || self.error.take().is_some() {
         } else if self.pending.take().is_some() {
             self.updater.restart = false;
         } else if std::mem::take(&mut self.cut_off) {
+        } else if self.ask_tutorial {
+            self.set_tutorial(false);
         } else if self.unpack_ask.take().is_some() || self.pack_job.is_some() {
             self.stop_packing();
         } else if self.remove_sure.take().is_some() {
@@ -2690,6 +2701,10 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.show_shortcuts ^= true;
+        }
+        if self.changelog.is_none() && self.guide.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.guide = None;
+            return;
         }
         // (the changelog is on top of the others)
         if self.changelog.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -3212,6 +3227,8 @@ impl App {
         self.scopes_window(ctx);
         self.help_windows(ctx);
         self.pack_windows(ctx);
+        self.tutorial_window(ctx);
+        self.guide_window(ctx);
         self.update_window(ctx);
         self.changelog_window(ctx);
         if let Some(file) = self.recover.clone() {
@@ -3345,7 +3362,10 @@ impl App {
             let mut open = true;
             egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
                 let room = (ctx.content_rect().height() - 110.0).max(200.0);
-                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| self.record_dialog_ui(ui));
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| self.help_mark(ui, "2-record/screen"));
+                    self.record_dialog_ui(ui)
+                });
             });
             if !open {
                 self.rec_dialog = false;
@@ -3374,6 +3394,7 @@ impl App {
             egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).show(ctx, |ui| {
                 // (the same size for every kind: the buttons stay put)
                 ui.set_min_size(egui::vec2(420.0, 270.0));
+                ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| self.help_mark(ui, "7-export-save/export"));
                 let (pw, ph) = (self.project.width as f32, self.project.height as f32);
                 let d = self.export_dialog.as_mut().unwrap();
                 ui.label(RichText::new("Video").weak().small());
@@ -3555,6 +3576,7 @@ impl App {
         if self.project_dialog {
             let mut open = true;
             egui::Window::new("Project settings").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+                self.help_mark(ui, "3-edit/project-size");
                 let p = &mut self.project;
                 let (mut nw, mut nh) = (p.width, p.height);
                 ui.horizontal_wrapped(|ui| {
@@ -3937,7 +3959,8 @@ impl eframe::App for App {
                     "changelog" => self.open_changelog(),
                     "update" => self.updater.open(&ctx),
                     "about" => self.show_about = true,
-                    "guide" => crate::links::open(crate::links::GUIDE),
+                    "guide" => self.open_guide("README"),
+                    "tutorial" => self.set_tutorial(!self.tutorial),
                     "report" => crate::links::report(false),
                     "log" => self.save_log(),
                     "pack" => self.pack_dialog(),

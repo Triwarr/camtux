@@ -23,7 +23,7 @@ enum Block {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Span {
+pub enum Span {
     Plain(String),
     Bold(String),
     Code(String),
@@ -80,14 +80,15 @@ fn blocks(lines: &[&str]) -> Vec<Block> {
     }
     raw.into_iter()
         .map(|(k, s)| match k {
-            Raw::Title => Block::Title(spans(&s)),
-            Raw::Text => Block::Text(spans(&s)),
-            Raw::Item(n) => Block::Item(n.min(3), spans(&s)),
+            Raw::Title => Block::Title(spans(&s, false)),
+            Raw::Text => Block::Text(spans(&s, false)),
+            Raw::Item(n) => Block::Item(n.min(3), spans(&s, false)),
         })
         .collect()
 }
 
-fn spans(s: &str) -> Vec<Span> {
+/// `inside`: links that don't lead to the web are kept as well.
+pub fn spans(s: &str, inside: bool) -> Vec<Span> {
     let mut out: Vec<Span> = vec![];
     let mut plain = String::new();
     let mut rest = s;
@@ -99,7 +100,7 @@ fn spans(s: &str) -> Vec<Span> {
         } else if let Some(r) = rest.strip_prefix('[') {
             r.split_once("](").and_then(|(text, r)| r.split_once(')').map(|(to, b)| (text, to, b))).filter(|(text, ..)| !text.contains(['[', ']'])).map(|(text, to, b)| {
                 // (only the web: a changelog has no business opening files)
-                let span = if to.starts_with("https://") { Span::Link(text.into(), to.into()) } else { Span::Plain(text.into()) };
+                let span = if inside || to.starts_with("https://") { Span::Link(text.into(), to.into()) } else { Span::Plain(text.into()) };
                 (span, b)
             })
         } else {
