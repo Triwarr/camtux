@@ -56,9 +56,9 @@
     },
     {
       "id": 902,
-      "path": "/Users/runner/Movies/CamTux/narration/narration-2026-12-23_11-28-28.wav",
+      "path": "/Users/runner/Movies/CamTux/narration/narration-2026-12-23_11-31-05.wav",
       "kind": "Audio",
-      "duration": 6.389333,
+      "duration": 5.184,
       "width": 0,
       "height": 0,
       "has_audio": true,
@@ -1320,9 +1320,9 @@
       "clips": [
         {
           "id": 903,
-          "start": 0.0,
-          "duration": 6.386816625,
-          "src_in": 0.002516375,
+          "start": 2.0,
+          "duration": 5.184,
+          "src_in": 0.0,
           "content": {
             "Media": {
               "media_id": 902
