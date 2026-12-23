@@ -33,5 +33,9 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-cliclick c:680,136; sleep 1; cliclick c:72,78; shot ac1 1.5
-P=$(pgrep -x camtux | head -1); ps -o pid,stat,%cpu,time,command -p $P; sample $P 2 -file $OUT/sample.txt >/dev/null 2>&1; head -90 $OUT/sample.txt | cut -c1-170
+area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
+cliclick c:365,78; sleep 1; pgrep -f "Capture screen" >/dev/null && echo "still recording after 2nd click on red button"
+cliclick c:511,38; sleep 1; cliclick c:365,78; sleep 2; pgrep -f "Capture screen" >/dev/null && echo "still recording after 3rd click"
+hot; shot ah1 5; pgrep -f "Capture screen" >/dev/null || echo "stopped by shortcut"
+cliclick c:343,78 w:1500 c:400,622; sleep 9; cliclick c:933,738; shot ah2 3; cliclick c:365,78; sleep 3;  pgrep -f "Capture screen" >/dev/null && echo "thumbnail route: still recording after red button"; shot ah3 0
+quitc; shot ah4 5; left
