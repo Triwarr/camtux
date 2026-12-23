@@ -67,4 +67,7 @@ for n,l in ((n,l) for n,l in snd.items() if l):
 P
 }
 listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
-cliclick c:412,355 w:1000; for i in 1 2; do listen 16 cs$i; sleep 1.5; cliclick c:498,355; sleep 16; cliclick c:412,355 w:500; done
+fresh; screenok; rm -rf ~/Library/Application\ Support/camtux/autosave; cp ~/demo-orig.camtux ~/demo/demo.camtux
+open ~/demo/demo.camtux; sleep 6; ~/scroll 36 250 -20 20; sleep 1.5; cliclick c:36,346 w:1000 c:151,292; shot bh1 3; cliclick c:452,323; shot bh2 1; (say "hello hello hello" &); shot bh3 4; hot; shot bh4 3; tcc
+ffmpeg -hide_banner -i "$(ls -t ~/Movies/CamTux/narration/*.wav | head -1)" -af volumedetect -f null - 2>&1 | grep -E "Duration|max_vol"
+echo "second take, already refused"; cliclick c:151,292; sleep 3; shot bh5 0; hot; shot bh6 3
