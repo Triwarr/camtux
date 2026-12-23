@@ -1,7 +1,0 @@
-== recording-2026-12-23_11-35-29: cursor.json microphone.wav screen.mp4 system-audio.wav 
-   screen.mp4 3.933333 1024,768,30/1,118
-   microphone.wav 4.277333 
-   system-audio.wav 4.256000 
-23766   ??  R      0:02.33 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-2026-12-23_11-35-29/screen.mp4 -an -sn -vf tpad=stop=-1:stop_mode=clone,fps=30.000000:start_time=0,scale=320:240:flags=bilinear,format=rgba -f rawvideo -
---left
-exit 0
