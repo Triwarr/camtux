@@ -1,0 +1,8 @@
+29:33: execution error: CamTux got an error: User canceled. (-128)
+t1        0
+t2        0
+t3        0
+t4        0
+t5        0
+drwxr-xr-x   3 runner  staff   96 Dec 23 10:37 CamTux.app
+exit 0

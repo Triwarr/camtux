@@ -1,4 +1,0 @@
-45828     1    02:14 /Applications/CamTux.app/Contents/MacOS/camtux
-46173 45828    02:04 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -protocol_whitelist file,pipe,fd -i /Users/runner/clips/long.mp4 -an -sn 
-46176 45828    02:04 ffmpeg -hide_banner -loglevel error -nostdin -ss 0.000000 -t 300.192188 -protocol_whitelist file,pipe,fd -i /Users/runner/clips/l
-exit 0
