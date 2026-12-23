@@ -1,0 +1,4 @@
+83374    00:42 /Applications/CamTux.app/Contents/MacOS/camtux
+84476    00:15 /System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService
+
+exit 0
