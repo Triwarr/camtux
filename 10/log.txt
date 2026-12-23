@@ -1,0 +1,5 @@
+[1m[92m   Compiling[0m unicode-bidi v0.3.18
+ls: target/release/camtux: No such file or directory
+ 9:10  up 12 mins, 1 user, load averages: 8.24 10.33 9.34
+238
+exit 0

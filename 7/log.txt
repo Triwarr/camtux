@@ -1,5 +1,0 @@
-[1m[92m   Compiling[0m url v2.5.9
-[1m[92m   Compiling[0m egui v0.38.1
-ls: target/release/camtux: No such file or directory
- 9:07  up 9 mins, 1 user, load averages: 8.02 12.17 9.67
-exit 0
