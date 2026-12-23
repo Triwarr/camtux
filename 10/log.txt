@@ -1,0 +1,6 @@
+TextEdit
+/Users/runner/Movies/CamTux/*/*.mp4
+/Users/runner/Movies/CamTux/*/*.mp4: No such file or directory
+/Users/runner/Movies/CamTux/*/*.wav
+/Users/runner/Movies/CamTux/*/*.wav: No such file or directory
+exit 0
