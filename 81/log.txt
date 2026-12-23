@@ -1,0 +1,2 @@
+{"tag_name": "v999.0.0", "body": "## What's new\n\ntest", "assets": [{"name": "CamTux-999.0.0-macos.dmg", "size": 67978158, "browser_download_url": "http://127.0.0.1:8765/CamTux-999.0.0-macos.dmg"}, {"name": "SHA256SUMS.txt", "size": 91, "browser_download_url": "http://127.0.0.1:8765/SHA256SUMS.txt"}]}
+exit 0
