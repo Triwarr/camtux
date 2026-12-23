@@ -1,0 +1,23 @@
+ProductName:		macOS
+ProductVersion:		26.7.3
+BlackHole 2ch
+Null Audio Device
+BlackHole 2ch
+Null Audio Device
+/usr/local/bin/cliclick
+kTCCServiceAudioCapture|/usr/local/bin/cliclick|2
+kTCCServiceAudioCapture|/opt/hca/hosted-compute-agent|2
++ true
+assets
+build.rs
+Cargo.lock
+Cargo.toml
+CHANGELOG.md
+docs
+install.sh
+LICENSE
+packaging
+README.md
+setup.log
+src
+exit 0
