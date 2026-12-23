@@ -3538,7 +3538,8 @@ impl App {
                         let area = matches!(s.region, Region::Area(..));
                         if ui.selectable_label(area, "An area").clicked() && !area {
                             let (x, y) = self.screens.first().map(|s| (s.area.0, s.area.1)).unwrap_or((0, 0));
-                            s.region = Region::Area(x, y, 1280, 720);
+                            let (w, h) = self.screens.iter().find(|s| (s.area.0, s.area.1) == (x, y)).map_or((1280, 720), |s| (s.area.2.min(1280), s.area.3.min(720)));
+                            s.region = Region::Area(x, y, w & !1, h & !1);
                         }
                     });
                     if let Region::Area(x, y, w, h) = &mut s.region {
@@ -3554,7 +3555,7 @@ impl App {
                             take_picture = true;
                         }
                         if let Some((tex, desk)) = &self.area_shot {
-                            let k = (420.0 / desk.2.max(1) as f32).min(ui.ctx().content_rect().height() * 0.27 / desk.3.max(1) as f32);
+                            let k = (420.0 / desk.2.max(1) as f32).min((ui.ctx().content_rect().height() * 0.27).min((ui.ctx().content_rect().height() - 600.0).max(70.0)) / desk.3.max(1) as f32);
                             let (r, resp) = ui.allocate_exact_size(egui::vec2(desk.2 as f32 * k, desk.3 as f32 * k), Sense::click_and_drag());
                             ui.painter().image(tex.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_gray(130));
                             let at = |p: Pos2| ((desk.0 as f32 + (p.x - r.left()) / k).round() as i32, (desk.1 as f32 + (p.y - r.top()) / k).round() as i32);

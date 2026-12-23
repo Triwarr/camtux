@@ -34,6 +34,9 @@ codesign --force --sign - --identifier com.triwarr.camtux "$A"
 codesign --verify --deep --strict "$A"
 ln -s /Applications "$S/Applications"
 cp "packaging/macos/First start.txt" "$S/"
+# (only how its window looks: an image without it works as well)
+python3 -m venv "$S.venv" && "$S.venv/bin/pip" -q install ds_store && "$S.venv/bin/python" packaging/macos/layout.py "$S" || echo "no layout"
+rm -rf "$S.venv"
 D="$DIST/CamTux-$V-macos.dmg"
 rm -f "$D"
 for i in 1 2 3 4 5; do hdiutil create -volname "CamTux $V" -srcfolder "$S" -format UDZO -imagekey zlib-level=9 -ov "$D" && break; sleep 5; done
