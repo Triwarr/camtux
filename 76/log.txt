@@ -1,0 +1,35 @@
+78935   ??  S      0:01.54 /Applications/CamTux.app/Contents/MacOS/camtux
+79726   ??  S      0:00.07 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-2026-12-23_11-16-04/screen.mp4 -an -sn -vf tpad=stop=-1:stop_mode=clone,fps=30.000000:start_time=0,scale=320:240:flags=bilinear,format=rgba -f rawvideo -
+--left
+[in#0 @ 0x12f004e90] Selected pixel format (yuv420p) is not supported by the input device.
+[in#0 @ 0x12f004e90] Supported pixel formats:
+[in#0 @ 0x12f004e90]   uyvy422
+[in#0 @ 0x12f004e90]   bgr0
+[in#0 @ 0x12f004e90] Overriding selected pixel format to use uyvy422 instead.
+  Stream #0:0: Video: rawvideo (UYVY / 0x59565955), uyvy422, 1024x768, 30 fps, 30 tbr, 1000k tbn, start 5671.269500
+Stream mapping:
+  Stream #0:0 -> #0:0 (rawvideo (native) -> png (native))
+  Stream #0:0: Video: png, rgb24(pc, gbr/unknown/unknown, progressive), 1024x768, q=2-31, 200 kb/s, 30 fps, 30 tbn
+[out#0/image2 @ 0x600001904600] video:82KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+2026-12-23 11:17:12.887 ffmpeg[81931:438000] WARNING: Add NSCameraUseContinuityCameraDeviceType to your Info.plist to use AVCaptureDeviceTypeContinuityCamera.
+objc[81931]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+objc[81931]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+2026-12-23 11:17:13.608 ffmpeg[81934:438028] WARNING: Add NSCameraUseContinuityCameraDeviceType to your Info.plist to use AVCaptureDeviceTypeContinuityCamera.
+objc[81934]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+objc[81934]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+2026-12-23 11:17:14.239 ffmpeg[81936:438057] WARNING: Add NSCameraUseContinuityCameraDeviceType to your Info.plist to use AVCaptureDeviceTypeContinuityCamera.
+objc[81936]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+objc[81936]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+2026-12-23 11:17:15.027 ffmpeg[81940:438095] WARNING: Add NSCameraUseContinuityCameraDeviceType to your Info.plist to use AVCaptureDeviceTypeContinuityCamera.
+objc[81940]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+objc[81940]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+objc[81940]: class `NSKVONotifying_AVCaptureScreenInput' not linked into application
+[in#0 @ 0x150605680] Selected pixel format (yuv420p) is not supported by the input device.
+[in#0 @ 0x150605680] Supported pixel formats:
+[in#0 @ 0x150605680]   uyvy422
+[in#0 @ 0x150605680]   yuyv422
+[in#0 @ 0x150605680]   nv12
+[in#0 @ 0x150605680]   0rgb
+[in#0 @ 0x150605680]   bgr0
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+exit 0
