@@ -1,5 +1,0 @@
-A: in the program, output = Null Audio Device (has inputs), everything allowed
-44100,7.906395
-[Parsed_volumedetect_0 @ 0x600000ec4780] max_volume: -91.0 dB
-B: fresh user again, countdown 3, no mic
-exit 0
