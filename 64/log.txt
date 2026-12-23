@@ -1,8 +1,0 @@
-still recording after 2nd click on red button
-still recording after 3rd click
-stopped by shortcut
-thumbnail route: still recording after red button
-55783   ??  S      0:02.12 /Applications/CamTux.app/Contents/MacOS/camtux
-59596   ??  S      0:00.06 ffmpeg -hide_banner -loglevel error -nostdin -threads 2 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-2026-12-23_11-07-12/screen.mp4 -an -sn -vf tpad=stop=-1:stop_mode=clone,fps=30.000000:start_time=0,scale=320:224:flags=bilinear,format=rgba -f rawvideo -
---left
-exit 0
