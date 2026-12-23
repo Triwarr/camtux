@@ -16,8 +16,21 @@ st(){ open -n -a CamTux --env DYLD_INSERT_LIBRARIES=$HOME/tools/fake.dylib ${ENV
 # ex FMTX FMTY PATH : export to a format
 ex(){ echo "$3" > /tmp/panel.txt; key e "command down"; sleep 0.8; cliclick c:$1,$2 w:200; }
 wt(){ for i in $(seq 1 ${2:-120}); do pgrep -x ffmpeg >/dev/null || { sleep 1; pgrep -x ffmpeg >/dev/null || break; }; sleep 0.5; done; }
-cliclick c:826,568; shot of 4; cliclick c:904,568; shot op 5
-T 5 osascript -e 'tell application "Finder" to get name of every window'; T 6 osascript -e 'tell application "Finder" to close every window'; T 5 osascript -e 'tell application "QuickTime Player" to quit' ; pkill -x "QuickTime Player"
-open -a CamTux; cliclick c:962,568; sleep 1; key q "command down"; sleep 3; procs
-ffmpeg -v error -y -t 10 -i ~/clips/sync.mp4 -c copy ~/clips/s10.mp4; st ~/clips/s10.mp4
-i=0; for f in "774 480 mp3" "831 480 m4a" "889 480 ogg" "949 480 flac" "1008 480 wav" "896 427 gif" "836 427 webm"; do set -- $f; ex $1 $2 $HOME/ex/s.$3; shot fm_$3 0.3; done
+cat > /tmp/gb.py <<'P'
+import subprocess
+subprocess.run(['screencapture','-x','-R','752,540,16,240','/tmp/gb.png'])
+b=subprocess.run(['ffmpeg','-v','error','-i','/tmp/gb.png','-f','rawvideo','-pix_fmt','rgb24','-'],capture_output=True).stdout
+h=240; w=len(b)//3//h; r=[y for y in range(h) if (lambda p:p[1]>150 and p[0]<110 and p[2]>120)(b[(y*w+6)*3:(y*w+6)*3+3])]
+print(540+(r[0]+r[-1])//2 if r else 0)
+P
+gb(){ python3 /tmp/gb.py; }
+wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
+ffmpeg -i ~/clips/s10.mp4 -af volumedetect -vn -f null - 2>&1 | grep max_vol; ffmpeg -i ~/ex/s.wav -af volumedetect -vn -f null - 2>&1 | grep max_vol
+rm -f /tmp/ql/*
+# overwrite same file; cancel; range; quality extremes
+ls -la ~/ex/s.mp4
+qn
+st ~/demo/demo.camtux
+Q(){ key e "command down"; sleep 0.8; cliclick c:774,427; sleep 0.3; }
+code 115; Q; echo ~/ex/best.mp4 >/tmp/panel.txt; cliclick dd:883,526 w:200 dm:845,526 w:200 du:845,526; shot qa 0.5; cliclick c:836,687; wf ~/ex/best.mp4 120; sleep 1; shot qa1 0
+code 53; Q; echo ~/ex/small.mp4 >/tmp/panel.txt; cliclick dd:845,526 w:200 dm:950,526 w:200 du:950,526 w:200 c:986,582; shot qb 0.5;  cliclick c:836,687; wf ~/ex/small.mp4 60; sleep 1; code 53; ls -la ~/ex
