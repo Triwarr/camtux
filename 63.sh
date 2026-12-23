@@ -24,4 +24,7 @@ h=240; w=len(b)//3//h; r=[y for y in range(h) if (lambda p:p[1]>150 and p[0]<110
 print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
-shot st 0; ls -la ~/ex; procs; cat /tmp/panel.log | tail -5; time gb
+wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
+cliclick c:984,565; for i in 1 2 3 4; do sleep 1; echo "t$i $(procs | wc -l)"; done; procs; ls -la ~/Desktop
+# real panel again
+open ~/demo/demo.camtux; sleep 6; key e "command down"; sleep 1; cliclick c:774,427 w:200 c:836,687; shot rp 5; T 5 osascript -e 'tell application "System Events" to get name of every window of process "camtux"'; shot rp2 8
