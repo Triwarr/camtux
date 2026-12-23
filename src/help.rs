@@ -30,6 +30,7 @@ const LEFT: &[Group] = &[
         ("Ctrl+Shift+S", "Save as"),
         ("Ctrl+I", "Import media"),
         ("Ctrl+E", "Export"),
+        ("Ctrl+Q", "Quit"),
     ]),
 ];
 
@@ -71,13 +72,15 @@ fn key_cap(ui: &mut egui::Ui, key: &str) {
 
 /// Splits "Ctrl+Shift+S" and "Shift+~drag the ruler" into caps and words.
 fn parts(keys: &str) -> Vec<Vec<(String, bool)>> {
-    let mut v = split_keys(keys);
+    let mut v = split_keys(if cfg!(target_os = "macos") && keys == "Ctrl+Z Ctrl+Y" { "Ctrl+Z Shift+Ctrl+Z" } else if cfg!(target_os = "macos") && keys == "Ctrl+Shift+S" { "Shift+Ctrl+S" } else { keys });
     if cfg!(target_os = "macos") {
         for (k, _) in v.iter_mut().flatten().filter(|k| k.1) {
             *k = match k.as_str() {
                 "Ctrl" | "Cmd" => "⌘".into(),
                 "Shift" => "⇧".into(),
                 "Del" => "⌫".into(),
+                "Home" => "fn ←".into(),
+                "End" => "fn →".into(),
                 k => k.into(),
             };
         }
@@ -104,7 +107,7 @@ fn keys(ui: &mut egui::Ui, text: &str) {
                 ui.add_space(4.0);
             }
             for (j, (k, cap)) in alt.into_iter().rev().enumerate() {
-                if j > 0 {
+                if j > 0 && !cfg!(target_os = "macos") {
                     ui.label(RichText::new("+").size(11.0).color(MUTED));
                 }
                 if cap {

@@ -66,7 +66,7 @@ fn anim_demo(k: AnimKind) -> Project {
 
 fn library_demo(a: &Asset) -> Project {
     let mut p = Project { width: 1920, height: 1080, fps: 30, background: [44, 52, 68, 255], ..Default::default() };
-    library::insert(&mut p, a, 0.0);
+    library::insert(&mut p, a, 0.0, None);
     p
 }
 
@@ -279,11 +279,11 @@ impl App {
     }
 
     fn add_asset(&mut self, a: &Asset) {
-        self.add_asset_at(a, self.playhead);
+        self.add_asset_at(a, self.playhead, None);
     }
 
-    pub fn add_asset_at(&mut self, a: &Asset, t: f64) {
-        let ids = library::insert(&mut self.project, a, t);
+    pub fn add_asset_at(&mut self, a: &Asset, t: f64, on: Option<usize>) {
+        let ids = library::insert(&mut self.project, a, t, on);
         self.selected = ids.last().copied();
         // (its own videos and sounds need a thumbnail and waveform)
         let new: Vec<MediaItem> = self.project.media.iter().filter(|m| !self.asked_assets.contains(&(m.id, m.path.clone()))).cloned().collect();
@@ -609,7 +609,7 @@ impl App {
     // --------------------------------------------------------- cursor effects
 
     pub fn cursor_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Make the mouse easy to follow in screen recordings: highlights, a spotlight, a magnifier and click effects. Works on recordings made by CamTux on X11 or Windows (they carry a cursor log).").weak().small());
+        ui.label(RichText::new("Make the mouse easy to follow in screen recordings: highlights, a spotlight, a magnifier and click effects. Works on recordings made by CamTux on Windows, a Mac or X11 (they carry a cursor log).").weak().small());
         ui.add_space(4.0);
         let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned() else {
             ui.label(RichText::new("Select a screen recording on the timeline.").weak());
@@ -620,7 +620,7 @@ impl App {
             return;
         };
         let Some(log_path) = m.cursor_log.clone() else {
-            ui.label(RichText::new("This clip has no cursor data. Record with CamTux on X11 or Windows to use cursor effects. (Wayland's screen-sharing portal doesn't tell apps where the cursor is, so it's drawn into the video there.)").weak());
+            ui.label(RichText::new(if cfg!(target_os = "linux") { "This clip has no cursor data. Record with CamTux on X11, Windows or a Mac to use cursor effects. (Wayland's screen-sharing portal doesn't tell apps where the cursor is, so it's drawn into the video there.)" } else { "This clip has no cursor data: it wasn't recorded with CamTux (or on Wayland, which doesn't tell where the cursor is)." }).weak());
             return;
         };
         let layer = *self.cursor_layer_cache.entry(m.id).or_insert_with(|| crate::media::cursor_log_cached(&log_path).layer);

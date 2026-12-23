@@ -656,7 +656,7 @@ impl App {
                 },
                 DragNew::Asset(a) => {
                     let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
-                    self.add_asset_at(a, t);
+                    self.add_asset_at(a, t, track_at(p.y));
                 }
             }
         }

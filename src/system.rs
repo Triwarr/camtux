@@ -429,7 +429,10 @@ pub fn keys(s: &str) -> String {
 
 #[cfg(any(test, target_os = "macos"))]
 fn mac_keys(s: &str) -> String {
-    s.replace("Ctrl+Shift+", "⇧⌘").replace("Shift+Cmd+", "⇧⌘").replace("Ctrl+", "⌘").replace("Shift+Space", "⇧Space").replace("Shift+Del", "⇧⌫").replace("(Del)", "(⌫)")
+    if s == "Del" {
+        return "⌫".into();
+    }
+    s.replace("Ctrl+Y", "⇧⌘Z").replace("Ctrl+Shift+", "⇧⌘").replace("Shift+Cmd+", "⇧⌘").replace("Ctrl+", "⌘").replace("Shift+Space", "⇧Space").replace("Shift+Del", "⇧⌫").replace("(Del)", "(⌫)")
 }
 
 #[cfg(test)]
@@ -438,7 +441,7 @@ mod tests {
 
     #[test]
     fn shortcuts_on_a_mac() {
-        for (a, b) in [("Ctrl+Z", "⌘Z"), ("Ctrl+Shift+S", "⇧⌘S"), ("Shift+Cmd+2", "⇧⌘2"), ("Undo (Ctrl+Z)", "Undo (⌘Z)"), ("Shift+Del", "⇧⌫"), ("Delete (Del)", "Delete (⌫)"), ("S", "S")] {
+        for (a, b) in [("Ctrl+Z", "⌘Z"), ("Ctrl+Shift+S", "⇧⌘S"), ("Shift+Cmd+2", "⇧⌘2"), ("Undo (Ctrl+Z)", "Undo (⌘Z)"), ("Shift+Del", "⇧⌫"), ("Delete (Del)", "Delete (⌫)"), ("S", "S"), ("Del", "⌫"), ("Redo (Ctrl+Y)", "Redo (⇧⌘Z)")] {
             assert_eq!(mac_keys(a), b);
         }
     }

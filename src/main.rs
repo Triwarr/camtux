@@ -14,6 +14,8 @@ mod help;
 mod library;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod media;
 mod model;
 mod motion;

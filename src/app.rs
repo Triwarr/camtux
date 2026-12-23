@@ -432,6 +432,12 @@ pub struct App {
     /// recording begins.
     #[cfg(target_os = "macos")]
     mac_asks: Option<Receiver<()>>,
+    /// Chosen in the menu bar.
+    #[cfg(target_os = "macos")]
+    mac_menu: Vec<&'static str>,
+    /// The button is down with Control held.
+    #[cfg(target_os = "macos")]
+    mac_ctrl: bool,
     /// The window title as last set.
     title: String,
 
@@ -684,6 +690,10 @@ impl App {
             front_by: None,
             #[cfg(target_os = "macos")]
             mac_asks: None,
+            #[cfg(target_os = "macos")]
+            mac_menu: vec![],
+            #[cfg(target_os = "macos")]
+            mac_ctrl: false,
             title: String::new(),
             export_dialog: None,
             export_job: None,
@@ -737,9 +747,13 @@ impl App {
     /// and sounds go on the timeline one after the other.
     fn open_files(&mut self, files: Vec<PathBuf>) {
         let is = |p: &Path, ext: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
-        let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| media::MEDIA_EXTS.iter().any(|e| is(p, e)));
+        let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| media::importable().iter().any(|e| is(p, e)));
         let (subs, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| is(p, "srt") || is(p, "vtt"));
-        if let Some(p) = other.iter().find(|p| is(p, PROJECT_EXT)).or(other.first().filter(|_| media.is_empty())) {
+        // (anything else isn't for CamTux, whatever the desktop thinks)
+        if let Some(why) = other.iter().find(|p| !is(p, PROJECT_EXT)).and_then(|p| Some(format!("{}: {}", p.file_name().unwrap_or_default().to_string_lossy(), media::why_not(p)?))) {
+            self.add_error(why);
+        }
+        if let Some(p) = other.iter().find(|p| is(p, PROJECT_EXT)) {
             // same unsaved-changes prompt as File › Open
             if self.dirty() {
                 self.pending = Some(Pending::OpenPath(p.clone()));
@@ -1029,7 +1043,7 @@ impl App {
 
     pub fn import_dialog(&mut self) {
         if let Some(files) = self.dialog()
-            .add_filter("Media", media::MEDIA_EXTS)
+            .add_filter("Media", &media::importable())
             .add_filter("All files", &["*"])
             .pick_files()
         {
@@ -1096,6 +1110,8 @@ impl App {
             self.batches.insert(batch, Batch { at: t, next: 0, total: paths.len(), ready: Default::default() });
         }
         for (nth, path) in paths.into_iter().enumerate() {
+            // an iPhone's photos become JPEGs on the way in
+            let (path, before) = media::from_iphone(path);
             // a file that's already in Media is reused, not imported twice
             let same = |m: &MediaItem| m.path == path || (std::fs::canonicalize(&m.path).ok().is_some() && std::fs::canonicalize(&m.path).ok() == std::fs::canonicalize(&path).ok());
             if let Some(id) = self.project.media.iter().find(|m| same(m)).map(|m| m.id) {
@@ -1120,7 +1136,7 @@ impl App {
                 Placement { track_id: tid, start: t, skip: 0.0, role: Role::Normal, batch: Some((batch, nth)), link: 0 }
             });
             self.import_nth = Some((batch, nth));
-            self.import_one(path, place, None);
+            self.import_one(path, place, before);
         }
     }
 
@@ -2542,6 +2558,7 @@ impl App {
                 (Modifiers::COMMAND, Key::I, "import"),
                 (Modifiers::COMMAND, Key::E, "export"),
                 (Modifiers::COMMAND, Key::R, "record"),
+                (Modifiers::COMMAND, Key::Q, "quit"),
             ] {
                 if i.consume_key(m, k) {
                     file.push(name);
@@ -2571,6 +2588,7 @@ impl App {
                 "new" => self.request(Pending::New, ctx),
                 "import" => self.import_dialog(),
                 "export" => self.open_export_dialog(),
+                "quit" => self.request(Pending::Quit, ctx),
                 _ => self.record_key(),
             }
         }
@@ -2614,6 +2632,7 @@ impl App {
             sc(Modifiers::NONE, Key::S, "split");
             // (before plain Delete, which takes it with Shift as well)
             sc(Modifiers::SHIFT, Key::Delete, "rippledel");
+            sc(Modifiers::SHIFT, Key::Backspace, "rippledel");
             sc(Modifiers::NONE, Key::Delete, "delete");
             sc(Modifiers::NONE, Key::Backspace, "delete");
             sc(Modifiers::NONE, Key::Home, "home");
@@ -2784,7 +2803,7 @@ impl App {
                     self.import_srt();
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.add(egui::Button::new("Quit").shortcut_text(crate::system::keys("Ctrl+Q"))).clicked() {
                     self.request(Pending::Quit, &ctx);
                 }
             });
@@ -3121,7 +3140,13 @@ impl App {
         // unsaved changes
         if let Some(p) = self.pending.clone() {
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label("Save changes to this project first?");
+                let what = match &p {
+                    Pending::Quit => "quitting".to_string(),
+                    Pending::New => "starting a new one".into(),
+                    Pending::Open => "opening another one".into(),
+                    Pending::OpenPath(f) => format!("opening {}", f.file_name().unwrap_or_default().to_string_lossy()),
+                };
+                ui.label(format!("Save the changes to this project before {what}?"));
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
                         self.pending = None;
@@ -3737,6 +3762,16 @@ impl eframe::App for App {
         }
         #[cfg(target_os = "macos")]
         {
+            for w in std::mem::take(&mut self.mac_menu) {
+                match w {
+                    "toggle" => self.toggle_recording(),
+                    "shortcuts" => self.show_shortcuts = true,
+                    "changelog" => self.open_changelog(),
+                    "update" => self.updater.open(&ctx),
+                    "about" => self.show_about = true,
+                    _ => {}
+                }
+            }
             let files = crate::mac::opened();
             if !files.is_empty() {
                 self.open_files(files);
@@ -3780,6 +3815,23 @@ impl eframe::App for App {
         }
         if self.sil_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// A Mac's menu bar, and its Control-click, as what the editor knows.
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (events, names) = crate::mac_menu::events();
+        input.events.extend(events);
+        self.mac_menu.extend(names);
+        for e in &mut input.events {
+            if let egui::Event::PointerButton { button, pressed, modifiers, .. } = e
+                && *button == egui::PointerButton::Primary
+                && if *pressed { modifiers.ctrl } else { self.mac_ctrl }
+            {
+                *button = egui::PointerButton::Secondary;
+                self.mac_ctrl = *pressed;
+            }
         }
     }
 

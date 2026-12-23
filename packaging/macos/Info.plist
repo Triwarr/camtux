@@ -17,7 +17,7 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Triwar Design. GNU GPL v3 or later.</string>
-  <key>NSMicrophoneUsageDescription</key><string>CamTux records your voice when you choose a microphone for a recording or a narration.</string>
+  <key>NSMicrophoneUsageDescription</key><string>CamTux records your voice when you choose a microphone for a recording or a narration. (macOS also asks this when CamTux plays sound through a device that has a microphone in it. Playing works without it.)</string>
   <key>NSCameraUsageDescription</key><string>CamTux records your camera when you choose one for a recording.</string>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>
   <key>NSAudioCaptureUsageDescription</key><string>CamTux records what your Mac plays when you switch on system audio for a recording.</string>

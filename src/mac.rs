@@ -334,6 +334,11 @@ struct Wishes {
 static WISHES: Mutex<Wishes> = Mutex::new(Wishes { open: vec![], quit: false });
 static WAKE: OnceLock<Pressed> = OnceLock::new();
 
+/// Have the editor look what there is to do.
+pub fn wake() {
+    wish(|_| {});
+}
+
 fn wish(f: impl FnOnce(&mut Wishes)) {
     if let Ok(mut w) = WISHES.lock() {
         f(&mut w);
@@ -408,6 +413,9 @@ pub fn before_window() {
         let name = NSString::from_str("NSApplicationWillFinishLaunchingNotification");
         let _: () = msg_send![&*center, addObserver: &*f, selector: sel!(willFinishLaunching:), name: &*name, object: std::ptr::null::<AnyObject>()];
         std::mem::forget(f);
+        // (the menu says "Quit camtux" otherwise)
+        let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+        let _: () = msg_send![&*info, setProcessName: &*NSString::from_str("CamTux")];
     }
 }
 
@@ -420,6 +428,19 @@ impl Files {
 /// `applicationShouldTerminate:` — not before CamTux has asked about unsaved
 /// work and finished a recording.
 unsafe extern "C-unwind" fn should_terminate(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyObject) -> usize {
+    // one of the Mac's dialogs is open, and the editor is waiting inside it:
+    // that goes first
+    if let Some(d) = crate::mac_menu::dialog() {
+        // SAFETY: only what the dialog says it can do.
+        unsafe {
+            let can: bool = msg_send![&*d, respondsToSelector: sel!(cancel:)];
+            if can {
+                let _: () = msg_send![&*d, cancel: std::ptr::null::<AnyObject>()];
+            }
+        }
+        wish(|w| w.quit = true);
+        return 0;
+    }
     if FREE.load(Ordering::SeqCst) {
         // (at once: anything else would hold up logging out or a restart)
         crate::app::App::end_session();
@@ -447,7 +468,9 @@ pub fn with_window(wake: impl Fn() + Send + Sync + 'static) {
         let Some(d) = delegate else { return };
         let imp: Imp = std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize, Imp>(should_terminate);
         objc2::ffi::class_addMethod(d.class() as *const AnyClass as *mut AnyClass, sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr());
+        crate::mac_menu::teach(d.class() as *const AnyClass as *mut AnyClass);
         // (it looks at what the delegate can do when that is set)
         let _: () = msg_send![&*app, setDelegate: &*d];
     }
+    crate::mac_menu::build();
 }
