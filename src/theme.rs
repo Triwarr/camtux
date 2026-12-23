@@ -42,7 +42,21 @@ fn load_ui_font(ctx: &egui::Context) {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // the system's own font, and its symbols
+        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
+            defs.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
+        }
+        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
+            defs.font_data.insert("symbols".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+                defs.families.entry(fam).or_default().push("symbols".into());
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
     for fam in ["Inter:medium", "Inter", "Cantarell", "Noto Sans", "Fira Sans", "DejaVu Sans"] {
         let Ok(out) = crate::proc::command("fc-match").args(["-f", "%{family}\n%{file}", "--", fam]).output() else { continue };
         let s = String::from_utf8_lossy(&out.stdout).to_string();

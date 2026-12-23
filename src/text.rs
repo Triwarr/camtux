@@ -449,7 +449,7 @@ fn break_lines(para: &str, adv: &[f32], wrap: f32) -> Vec<(usize, usize)> {
 // ------------------------------------------------------------- finding fonts
 
 /// Font file for a fontconfig-style name ("Noto Serif:italic", "monospace").
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn find_font(family: &str) -> Option<(PathBuf, u32)> {
     if let Ok(out) = crate::proc::command("fc-match").args(["-f", "%{index}|%{file}", "--", family]).output()
         && let Some(f) = fc_line(&String::from_utf8_lossy(&out.stdout))
@@ -469,7 +469,7 @@ fn find_font(family: &str) -> Option<(PathBuf, u32)> {
 }
 
 /// "index|file" (the index's upper half is a named style of a variable font).
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn fc_line(l: &str) -> Option<(PathBuf, u32)> {
     let (i, f) = l.trim().split_once('|')?;
     let p = PathBuf::from(f);
@@ -477,7 +477,7 @@ fn fc_line(l: &str) -> Option<(PathBuf, u32)> {
 }
 
 /// Fonts that may have `c`, best first.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn fonts_with(c: char, bold: bool) -> Vec<(PathBuf, u32)> {
     let want = format!("sans-serif{}:charset={:x}", if bold { ":bold" } else { "" }, c as u32);
     // (-s: the first few, since the best match may be a picture font)
@@ -572,8 +572,84 @@ pub fn windows_font(family: &str) -> Option<(PathBuf, u32)> {
         .filter(|(p, _)| p.is_file())
 }
 
+// ---- the Mac: no fontconfig either
+
+/// Where macOS keeps fonts, the usual ones first.
+#[cfg(target_os = "macos")]
+fn font_folders() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = ["/System/Library/Fonts/Supplemental", "/System/Library/Fonts", "/Library/Fonts"].map(PathBuf::from).to_vec();
+    v.extend(dirs::home_dir().map(|h| h.join("Library/Fonts")));
+    v
+}
+
+#[cfg(target_os = "macos")]
+fn find_font(family: &str) -> Option<(PathBuf, u32)> {
+    mac_font(family).or_else(|| ["Arial Bold.ttf", "Arial.ttf"].iter().map(|f| PathBuf::from("/System/Library/Fonts/Supplemental").join(f)).chain([PathBuf::from("/System/Library/Fonts/Helvetica.ttc")]).find(|p| p.is_file()).map(|p| (p, 0)))
+}
+
+/// What macOS has for other scripts and symbols.
+#[cfg(target_os = "macos")]
+fn fonts_with(_c: char, bold: bool) -> Vec<(PathBuf, u32)> {
+    let heavy = ["Hiragino Sans GB.ttc", "STHeiti Medium.ttc"];
+    let all = [
+        "SFNS.ttf", "SFHebrew.ttf", "SFArabic.ttf", "SFArmenian.ttf", "SFGeorgian.ttf", "Hiragino Sans GB.ttc", "AppleSDGothicNeo.ttc", "ヒラギノ角ゴシック W4.ttc", "STHeiti Light.ttc", "GeezaPro.ttc", "ArialHB.ttc", "Kohinoor.ttc", "KohinoorBangla.ttc", "KohinoorGujarati.ttc", "KohinoorTelugu.ttc", "Thonburi.ttc", "ThonburiUI.ttc",
+        "MuktaMahee.ttc", "NotoSansArmenian.ttc", "NotoSansKannada.ttc", "NotoSansMyanmar.ttc", "NotoSansOriya.ttc", "Tamil Sangam MN.ttc", "Malayalam Sangam MN.ttc", "Sinhala Sangam MN.ttc", "Khmer Sangam MN.ttf", "Lao Sangam MN.ttf", "Kefa.ttc", "Kailasa.ttc", "Apple Symbols.ttf", "ZapfDingbats.ttf", "Menlo.ttc", "Arial Unicode.ttf",
+    ];
+    let order = if bold { heavy.iter().chain(&all).copied().collect::<Vec<_>>() } else { all.to_vec() };
+    let dirs = font_folders();
+    order.into_iter().filter_map(|f| dirs.iter().map(|d| d.join(f)).find(|p| p.is_file())).map(|p| (p, 0)).collect()
+}
+
+/// Find a font file by family name: the common ones by their file, the
+/// others by the names inside the files.
+#[cfg(target_os = "macos")]
+pub fn mac_font(family: &str) -> Option<(PathBuf, u32)> {
+    let (base, bold, italic) = parse_family(family);
+    let style = match (bold, italic) {
+        (false, false) => "",
+        (true, false) => " Bold",
+        (false, true) => " Italic",
+        (true, true) => " Bold Italic",
+    };
+    let usual = ["Arial", "Georgia", "Verdana", "Trebuchet MS", "Times New Roman", "Courier New"];
+    if let Some(n) = usual.iter().find(|n| n.to_lowercase() == base) {
+        let p = PathBuf::from("/System/Library/Fonts/Supplemental").join(format!("{n}{style}.ttf"));
+        if p.is_file() {
+            return Some((p, 0));
+        }
+    }
+    /// Family, bold, italic, file, face.
+    type Known = (String, bool, bool, PathBuf, u32);
+    static INDEX: OnceLock<Vec<Known>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let mut v = vec![];
+        for f in font_folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()) {
+            let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            // (the big ones are emoji and Chinese: `fonts_with` knows those)
+            if !["ttf", "otf", "ttc"].contains(&ext.as_str()) || std::fs::metadata(&f).is_ok_and(|m| m.len() > 40 << 20) {
+                continue;
+            }
+            let Ok(data) = std::fs::read(&f) else { continue };
+            for i in 0..ttf_parser::fonts_in_collection(&data).unwrap_or(1) {
+                let Ok(face) = ttf_parser::Face::parse(&data, i) else { continue };
+                let mut names: Vec<String> = face.names().into_iter().filter(|n| [ttf_parser::name_id::FAMILY, ttf_parser::name_id::TYPOGRAPHIC_FAMILY].contains(&n.name_id)).filter_map(|n| n.to_string()).map(|n| n.to_lowercase()).collect();
+                names.sort();
+                names.dedup();
+                // (a medium or a condensed one isn't meant)
+                let plain = [ttf_parser::Weight::Normal, ttf_parser::Weight::Bold].contains(&face.weight()) && face.width() == ttf_parser::Width::Normal;
+                for n in names.into_iter().filter(|_| plain) {
+                    v.push((n, face.is_bold(), face.is_italic(), f.clone(), i));
+                }
+            }
+        }
+        v
+    });
+    let of = |b: Option<bool>, i: Option<bool>| index.iter().find(|x| x.0 == base && b.is_none_or(|b| b == x.1) && i.is_none_or(|i| i == x.2)).map(|x| (x.3.clone(), x.4));
+    of(Some(bold), Some(italic)).or_else(|| of(Some(bold), None)).or_else(|| of(None, None))
+}
+
 /// Family name, bold and italic of a fontconfig-style name.
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 fn parse_family(family: &str) -> (String, bool, bool) {
     let mut parts = family.split(':');
     let base = parts.next().unwrap_or("").trim().to_lowercase();
@@ -581,9 +657,21 @@ fn parse_family(family: &str) -> (String, bool, bool) {
     let bold = styles.iter().any(|s| s.contains("bold"));
     let italic = styles.iter().any(|s| s.contains("italic") || s.contains("oblique"));
     let base = match base.as_str() {
-        "" | "sans" | "sans-serif" | "system-ui" => "segoe ui",
+        "" | "sans" | "sans-serif" | "system-ui" => {
+            if cfg!(windows) {
+                "segoe ui"
+            } else {
+                "arial"
+            }
+        }
         "serif" => "georgia",
-        "monospace" | "mono" => "consolas",
+        "monospace" | "mono" => {
+            if cfg!(windows) {
+                "consolas"
+            } else {
+                "menlo"
+            }
+        }
         b => b,
     };
     (base.to_string(), bold, italic)

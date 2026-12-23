@@ -213,7 +213,7 @@ impl App {
         });
         match crate::extras::whisper_engine() {
             None => {
-                ui.label(RichText::new(if cfg!(windows) { "Auto captions need Whisper: the button says how to get it." } else { "Auto captions need Whisper: paru -S whisper.cpp  (or pipx install openai-whisper)" }).small().weak());
+                ui.label(RichText::new(if cfg!(windows) { "Auto captions need Whisper: the button says how to get it." } else if cfg!(target_os = "macos") { "Auto captions need Whisper: brew install whisper-cpp" } else { "Auto captions need Whisper: paru -S whisper.cpp  (or pipx install openai-whisper)" }).small().weak());
             }
             Some("whisper") => {}
             Some(_) => {

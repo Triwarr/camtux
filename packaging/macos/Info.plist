@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>CamTux</string>
+  <key>CFBundleDisplayName</key><string>CamTux</string>
+  <key>CFBundleIdentifier</key><string>com.triwarr.camtux</string>
+  <key>CFBundleExecutable</key><string>camtux</string>
+  <key>CFBundleIconFile</key><string>CamTux</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>LSMinimumSystemVersion</key><string>14.2</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Triwar Design. GNU GPL v3 or later.</string>
+  <key>NSMicrophoneUsageDescription</key><string>CamTux records your voice when you choose a microphone for a recording or a narration.</string>
+  <key>NSCameraUsageDescription</key><string>CamTux records your camera when you choose one for a recording.</string>
+  <key>NSCameraUseContinuityCameraDeviceType</key><true/>
+  <key>NSAudioCaptureUsageDescription</key><string>CamTux records what your Mac plays when you switch on system audio for a recording.</string>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.triwarr.camtux.project</string>
+      <key>UTTypeDescription</key><string>CamTux project</string>
+      <key>UTTypeIconFile</key><string>CamTux</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>camtux</string></array></dict>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>CamTux project</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>com.triwarr.camtux.project</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Video, sound or picture</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.movie</string><string>public.audio</string><string>public.image</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>

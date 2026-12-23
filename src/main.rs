@@ -11,6 +11,8 @@ mod export;
 mod extras;
 mod help;
 mod library;
+#[cfg(target_os = "macos")]
+mod mac;
 mod media;
 mod model;
 mod motion;
@@ -21,6 +23,8 @@ mod proc;
 mod proxy;
 mod record;
 mod render;
+#[cfg(any(windows, target_os = "macos"))]
+mod sound_card;
 mod sound_in;
 mod studio;
 mod system;
@@ -45,8 +49,8 @@ Usage:
   camtux --update          download and install the latest release
   camtux --new-window      open a second CamTux next to the running one
 
-Ctrl+Shift+F9 starts and stops a recording in any program. Where that isn't
-possible (Wayland), bind --toggle-record to a key in your desktop settings.";
+Ctrl+Shift+F9 (on a Mac Shift+Cmd+2) starts and stops a recording in any
+program. Where that isn't possible (Wayland), bind --toggle-record to a key in your desktop settings.";
 
 /// Print to the terminal CamTux was started from. (A program with a window
 /// has none of its own on Windows.)
@@ -81,21 +85,25 @@ fn keep_crash_notes() {
 
 /// Tools installed per-user (whisper-cli, CamTux itself) live in
 /// ~/.local/bin, which app launchers don't always put on PATH. On Windows
-/// the tools CamTux ships with (ffmpeg, ffprobe, ffplay) sit next to it.
+/// and the Mac the tools CamTux ships with (ffmpeg, ffprobe) sit next to it.
 fn add_user_bin_to_path() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let Some(bin) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) else { return };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let Some(bin) = dirs::home_dir().map(|h| h.join(".local").join("bin")) else { return };
     let path = std::env::var_os("PATH").unwrap_or_default();
     if std::env::split_paths(&path).any(|p| p == bin) {
         return;
     }
     let mut parts: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
-    if cfg!(windows) {
-        parts.insert(0, bin);
-    } else {
+    if cfg!(target_os = "linux") {
         parts.push(bin);
+    } else {
+        parts.insert(0, bin);
+    }
+    // (Homebrew: a program started from the Dock doesn't have it)
+    if cfg!(target_os = "macos") {
+        parts.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
     }
     if let Ok(new) = std::env::join_paths(parts) {
         // SAFETY: called at the very start of main, before any thread exists.
@@ -189,6 +197,8 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    mac::before_window();
     let file = open.clone();
     let r = eframe::run_native("CamTux", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open)))));
     if let Err(e) = &r {

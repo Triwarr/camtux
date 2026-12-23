@@ -75,7 +75,9 @@ pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn open(path: &Path) {
     #[cfg(windows)]
     let _ = Command::new("explorer").arg(path).spawn();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let _ = command("open").arg(path).spawn();
+    #[cfg(target_os = "linux")]
     let _ = command("xdg-open").arg(path).spawn();
 }
 

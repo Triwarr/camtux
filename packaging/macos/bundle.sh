@@ -1,0 +1,41 @@
+#!/bin/bash
+# Puts CamTux.app and its disk image together.
+#
+#   packaging/macos/bundle.sh CAMTUX_BINARY FFMPEG_DIR DIST_DIR
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+BIN=$1 FF=$2 DIST=$3
+V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+mkdir -p "$DIST"
+S=$(mktemp -d)
+A=$S/CamTux.app
+mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
+sed "s/@VERSION@/$V/g" packaging/macos/Info.plist > "$A/Contents/Info.plist"
+plutil -lint "$A/Contents/Info.plist"
+printf 'APPL????' > "$A/Contents/PkgInfo"
+cp "$BIN" "$A/Contents/MacOS/camtux"
+cp "$FF/ffmpeg" "$FF/ffprobe" "$A/Contents/MacOS/"
+chmod 755 "$A/Contents/MacOS/"*
+cp LICENSE "$A/Contents/Resources/LICENSE.txt"
+cp "$FF/FFMPEG-LICENSE.txt" "$A/Contents/Resources/"
+cp "$FF/SOURCES.txt" "$A/Contents/Resources/FFMPEG-SOURCES.txt"
+# the icon, in every size (Mac icons leave some air around them)
+I=$S/CamTux.iconset
+mkdir "$I"
+for s in 16 32 128 256 512; do
+  sips -z $s $s assets/icons/camtux-1024.png --out "$I/icon_${s}x$s.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) assets/icons/camtux-1024.png --out "$I/icon_${s}x$s@2x.png" >/dev/null
+done
+iconutil -c icns "$I" -o "$A/Contents/Resources/CamTux.icns"
+rm -r "$I"
+# (signed by nobody in particular: enough for macOS to run it)
+for t in ffmpeg ffprobe; do codesign --force --sign - "$A/Contents/MacOS/$t"; done
+codesign --force --sign - --identifier com.triwarr.camtux "$A"
+codesign --verify --deep --strict "$A"
+ln -s /Applications "$S/Applications"
+cp "packaging/macos/First start.txt" "$S/"
+D="$DIST/CamTux-$V-macos.dmg"
+rm -f "$D"
+for i in 1 2 3 4 5; do hdiutil create -volname "CamTux $V" -srcfolder "$S" -format UDZO -imagekey zlib-level=9 -ov "$D" && break; sleep 5; done
+rm -rf "$S"
+ls -la "$D"

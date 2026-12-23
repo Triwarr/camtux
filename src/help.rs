@@ -71,6 +71,21 @@ fn key_cap(ui: &mut egui::Ui, key: &str) {
 
 /// Splits "Ctrl+Shift+S" and "Shift+~drag the ruler" into caps and words.
 fn parts(keys: &str) -> Vec<Vec<(String, bool)>> {
+    let mut v = split_keys(keys);
+    if cfg!(target_os = "macos") {
+        for (k, _) in v.iter_mut().flatten().filter(|k| k.1) {
+            *k = match k.as_str() {
+                "Ctrl" | "Cmd" => "⌘".into(),
+                "Shift" => "⇧".into(),
+                "Del" => "⌫".into(),
+                k => k.into(),
+            };
+        }
+    }
+    v
+}
+
+fn split_keys(keys: &str) -> Vec<Vec<(String, bool)>> {
     // words are one alternative, spaces and all
     if let Some((before, word)) = keys.split_once('~') {
         let mut v: Vec<(String, bool)> = before.split('+').filter(|k| !k.is_empty()).map(|k| (k.to_string(), true)).collect();
@@ -213,10 +228,10 @@ mod tests {
 
     #[test]
     fn shortcuts_read_as_keys_and_words() {
-        let p = parts("Ctrl+C Ctrl+V");
+        let p = split_keys("Ctrl+C Ctrl+V");
         assert_eq!(p.len(), 2);
         assert_eq!(p[0], [("Ctrl".into(), true), ("C".into(), true)]);
-        assert_eq!(parts("Shift+~drag the ruler"), [vec![("Shift".into(), true), ("drag the ruler".into(), false)]]);
+        assert_eq!(split_keys("Shift+~drag the ruler"), [vec![("Shift".into(), true), ("drag the ruler".into(), false)]]);
         assert_eq!(parts("[ ]").len(), 2);
     }
 }

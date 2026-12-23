@@ -197,6 +197,11 @@ fn hotkey(ctx: &egui::Context) -> Receiver<()> {
         return channel().1;
     }
     let ctx = ctx.clone();
+    #[cfg(target_os = "macos")]
+    {
+        let ctx = ctx.clone();
+        crate::mac::with_window(move || ctx.request_repaint());
+    }
     crate::system::hotkey(move || ctx.request_repaint())
 }
 
@@ -1666,7 +1671,7 @@ impl App {
                     self.project.cut_range(*a, *b, true);
                 }
                 self.range = None;
-                self.status = format!("Removed {} silence{} ({:.1} s). Undo with Ctrl+Z.", v.len(), if v.len() == 1 { "" } else { "s" }, total);
+                self.status = format!("Removed {} silence{} ({:.1} s). Undo with {}.", v.len(), if v.len() == 1 { "" } else { "s" }, total, crate::system::keys("Ctrl+Z"));
             }
             Err(e) => self.error = Some(format!("Silence detection failed: {e}")),
         }
@@ -1938,7 +1943,7 @@ impl App {
         {
             self.tools_rx = None;
             if !ok {
-                self.error = Some("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\nOn CachyOS/Arch: sudo pacman -S ffmpeg".into());
+                self.error = Some(format!("ffmpeg and ffprobe were not found. CamTux uses them for all decoding and encoding.\n\n{}", if cfg!(target_os = "macos") { "They belong inside CamTux.app: download CamTux again, or install them with Homebrew: brew install ffmpeg" } else { "On CachyOS/Arch: sudo pacman -S ffmpeg" }));
             }
         }
     }
@@ -2656,10 +2661,10 @@ impl App {
             ui.menu_button("File", |ui| {
                 ui.set_min_width(230.0);
                 let busy = self.recording_busy();
-                if ui.add_enabled(!busy, egui::Button::new("New project").shortcut_text("Ctrl+N")).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("New project").shortcut_text(crate::system::keys("Ctrl+N"))).clicked() {
                     self.request(Pending::New, &ctx);
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text("Ctrl+O")).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text(crate::system::keys("Ctrl+O"))).clicked() {
                     self.request(Pending::Open, &ctx);
                 }
                 let recents = self.recents.clone();
@@ -2677,21 +2682,21 @@ impl App {
                         }
                     });
                 });
-                if ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
+                if ui.add(egui::Button::new("Save").shortcut_text(crate::system::keys("Ctrl+S"))).clicked() {
                     self.save(false);
                 }
-                if ui.add(egui::Button::new("Save as…").shortcut_text("Ctrl+Shift+S")).clicked() {
+                if ui.add(egui::Button::new("Save as…").shortcut_text(crate::system::keys("Ctrl+Shift+S"))).clicked() {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Import media…").shortcut_text("Ctrl+I")).clicked() {
+                if ui.add(egui::Button::new("Import media…").shortcut_text(crate::system::keys("Ctrl+I"))).clicked() {
                     self.import_dialog();
                 }
                 if ui.button("Project settings…").clicked() {
                     self.project_dialog = true;
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Export…").shortcut_text("Ctrl+E")).clicked() {
+                if ui.add(egui::Button::new("Export…").shortcut_text(crate::system::keys("Ctrl+E"))).clicked() {
                     self.open_export_dialog();
                 }
                 if ui.button("Export current frame as PNG…").clicked() {
@@ -2710,44 +2715,44 @@ impl App {
             });
             ui.menu_button("Edit", |ui| {
                 ui.set_min_width(230.0);
-                if ui.add(egui::Button::new("Undo").shortcut_text("Ctrl+Z")).clicked() {
+                if ui.add(egui::Button::new("Undo").shortcut_text(crate::system::keys("Ctrl+Z"))).clicked() {
                     self.undo();
                 }
-                if ui.add(egui::Button::new("Redo").shortcut_text("Ctrl+Y")).clicked() {
+                if ui.add(egui::Button::new("Redo").shortcut_text(crate::system::keys("Ctrl+Y"))).clicked() {
                     self.redo();
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Split at playhead").shortcut_text("S")).clicked() {
+                if ui.add(egui::Button::new("Split at playhead").shortcut_text(crate::system::keys("S"))).clicked() {
                     self.split_at_playhead();
                 }
-                if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
+                if ui.add(egui::Button::new("Delete").shortcut_text(crate::system::keys("Del"))).clicked() {
                     self.delete_selection();
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text("Ctrl+D")).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text(crate::system::keys("Ctrl+D"))).clicked() {
                     self.duplicate_selected();
                 }
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Separate video and audio")).clicked() {
                     self.separate_audio();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Cut").shortcut_text("Ctrl+X")).on_hover_text("With a range selected: that part of every track, and what comes after closes up").clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Cut").shortcut_text(crate::system::keys("Ctrl+X"))).on_hover_text("With a range selected: that part of every track, and what comes after closes up").clicked() {
                     let ctx = ui.ctx().clone();
                     self.cut(&ctx);
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text(crate::system::keys("Ctrl+C"))).clicked() {
                     let ctx = ui.ctx().clone();
                     self.copy_selected(&ctx);
                 }
-                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text("Ctrl+V")).clicked() {
+                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text(crate::system::keys("Ctrl+V"))).clicked() {
                     self.paste();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text("Shift+Del")).clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text(crate::system::keys("Shift+Del"))).clicked() {
                     self.ripple_delete_selection();
                 }
-                if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text("F")).clicked() {
+                if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text(crate::system::keys("F"))).clicked() {
                     self.freeze_frame(3.0);
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Add marker").shortcut_text("M")).clicked() {
+                if ui.add(egui::Button::new("Add marker").shortcut_text(crate::system::keys("M"))).clicked() {
                     self.add_marker();
                 }
                 ui.separator();
@@ -2757,11 +2762,11 @@ impl App {
             });
             ui.menu_button("Record", |ui| {
                 ui.set_min_width(200.0);
-                if ui.add(egui::Button::new("New recording…").shortcut_text("Ctrl+R")).clicked() {
+                if ui.add(egui::Button::new("New recording…").shortcut_text(crate::system::keys("Ctrl+R"))).clicked() {
                     self.open_record_dialog();
                 }
                 if crate::system::hotkey_works() {
-                    ui.label(RichText::new(format!("{} starts and stops\na recording in any program.", crate::system::HOTKEY)).small().weak());
+                    ui.label(RichText::new(format!("{} starts and stops\na recording in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
                 }
             });
             ui.menu_button("Help", |ui| self.help_menu(ui));
@@ -2797,7 +2802,7 @@ impl App {
                     }
                 }
                 RecState::Idle => {
-                    if ui.add(theme::record("⏺  Record".into())).on_hover_text("New recording (Ctrl+R)").clicked() {
+                    if ui.add(theme::record("⏺  Record".into())).on_hover_text(crate::system::keys("New recording (Ctrl+R)")).clicked() {
                         self.open_record_dialog();
                     }
                 }
@@ -2823,7 +2828,7 @@ impl App {
                 }
             }
             ui.add_space(4.0);
-            let tool = |ui: &mut egui::Ui, icon: &str, tip: &str| ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false).min_size(egui::vec2(32.0, 28.0))).on_hover_text(tip);
+            let tool = |ui: &mut egui::Ui, icon: &str, tip: &str| ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false).min_size(egui::vec2(32.0, 28.0))).on_hover_text(crate::system::keys(tip));
             if ui.add(egui::Button::new("⬆  Import")).clicked() {
                 self.import_dialog();
             }
@@ -2842,7 +2847,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(16.0, 6.0);
-                if ui.add(theme::primary("Export  ⮕")).on_hover_text("Export video or audio (Ctrl+E)").clicked() {
+                if ui.add(theme::primary("Export  ⮕")).on_hover_text(crate::system::keys("Export video or audio (Ctrl+E)")).clicked() {
                     self.open_export_dialog();
                 }
                 let chip = egui::Button::new(
@@ -3342,7 +3347,8 @@ impl App {
                         for i in 0..self.screens.len().max(1) {
                             ui.selectable_value(&mut s.region, Region::Screen(i), name(Region::Screen(i)));
                         }
-                        if self.screens.len() > 1 {
+                        // (on a Mac each screen is recorded by itself)
+                        if self.screens.len() > 1 && !cfg!(target_os = "macos") {
                             ui.selectable_value(&mut s.region, Region::All, name(Region::All));
                         }
                         let area = matches!(s.region, Region::Area(..));
@@ -3495,7 +3501,7 @@ impl App {
         }
         ui.add_space(8.0);
         if crate::system::hotkey_works() {
-            ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.", crate::system::HOTKEY)).small().weak());
+            ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
         } else {
             ui.label(RichText::new("Stop with the red button or Ctrl+R in CamTux. To stop from any program, bind this command to a key in your desktop's settings:").small().weak());
             ui.horizontal(|ui| {
@@ -3654,6 +3660,17 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            let files = crate::mac::opened();
+            if !files.is_empty() {
+                self.open_files(files);
+            }
+            if crate::mac::wants_to_quit() {
+                self.restore_window = true;
+                self.request(Pending::Quit, &ctx);
+            }
+        }
         self.poll_lookups(&ctx);
         self.poll_missing();
         self.poll_imports(&ctx);
@@ -3709,7 +3726,11 @@ impl eframe::App for App {
         // (during a drag the window isn't told where the pointer is)
         let pointer = if x11_hover || !dropped.is_empty() {
             let place = ctx.input(|i| (i.viewport().inner_rect, i.pixels_per_point));
-            crate::system::pointer().zip(place.0).map(|((x, y), r)| egui::pos2(x as f32 / place.1, y as f32 / place.1) - r.min.to_vec2()).or(pointer)
+            crate::system::pointer().zip(place.0).map(|((x, y), r)| {
+                // (a Mac counts in points, like egui)
+                let k = if cfg!(target_os = "macos") { 1.0 } else { place.1 };
+                egui::pos2(x as f32 / k, y as f32 / k) - r.min.to_vec2()
+            }).or(pointer)
         } else {
             pointer
         };

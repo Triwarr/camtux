@@ -8,7 +8,7 @@
 //!   on separate timeline tracks.
 //! * Windows: see `record_win.rs` (gdigrab, WASAPI, DirectShow).
 // (the Linux recorders use more of this module's shared pieces)
-#![cfg_attr(windows, allow(unused_imports, dead_code))]
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
 
 #[cfg(target_os = "linux")]
 use anyhow::anyhow;
@@ -34,6 +34,12 @@ use std::time::{Duration, Instant};
 mod win;
 #[cfg(windows)]
 pub use win::*;
+
+#[cfg(target_os = "macos")]
+#[path = "record_mac.rs"]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::*;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -682,8 +688,8 @@ fn audio_cmd(kind: &str, device: &str, out: &Path) -> Command {
     // (also when an update has replaced the file on the disk)
     #[cfg(target_os = "linux")]
     let exe = PathBuf::from("/proc/self/exe");
-    #[cfg(windows)]
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("camtux.exe"));
+    #[cfg(not(target_os = "linux"))]
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(if cfg!(windows) { "camtux.exe" } else { "camtux" }));
     let mut c = crate::proc::command(exe);
     if cfg!(test) {
         // the tests are a program of their own
@@ -698,8 +704,8 @@ fn audio_cmd(kind: &str, device: &str, out: &Path) -> Command {
 /// `camtux --capture-audio <mic|system> <device|default> <out.wav>`: record
 /// until "q" (or end of input) on stdin. Returns the exit code.
 pub fn capture_audio_main(kind: &str, device: &str, out: &Path) -> i32 {
-    #[cfg(windows)]
-    let done = win::capture_audio(kind, device, out);
+    #[cfg(not(target_os = "linux"))]
+    let done = crate::sound_card::capture(kind, device, out);
     #[cfg(target_os = "linux")]
     let done = crate::sound_in::capture(kind, device, out);
     match done {
@@ -1199,17 +1205,20 @@ fn fmt_secs(s: u64) -> String {
 /// Width, height, RGBA, and the part of the desktop it shows.
 pub type DesktopPicture = (usize, usize, Vec<u8>, (i32, i32, u32, u32));
 
+/// Left, top, width and height of all screens together.
+fn whole_desktop(s: &[crate::system::Screen]) -> Option<(i32, i32, u32, u32)> {
+    let x0 = s.iter().map(|s| s.area.0).min()?;
+    let y0 = s.iter().map(|s| s.area.1).min()?;
+    let x1 = s.iter().map(|s| s.area.0 + s.area.2 as i32).max()?;
+    let y1 = s.iter().map(|s| s.area.1 + s.area.3 as i32).max()?;
+    let (w, h) = ((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
+    (w >= 16 && h >= 16).then_some((x0, y0, w, h))
+}
+
 /// A small picture of the whole desktop, to choose an area on.
+#[cfg(not(target_os = "macos"))]
 pub fn picture_of_desktop() -> Result<DesktopPicture, String> {
-    let s = crate::system::screens();
-    let x0 = s.iter().map(|s| s.area.0).min().unwrap_or(0);
-    let y0 = s.iter().map(|s| s.area.1).min().unwrap_or(0);
-    let x1 = s.iter().map(|s| s.area.0 + s.area.2 as i32).max().unwrap_or(0);
-    let y1 = s.iter().map(|s| s.area.1 + s.area.3 as i32).max().unwrap_or(0);
-    let (dw, dh) = ((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
-    if dw < 16 || dh < 16 {
-        return Err("The screens couldn't be found".into());
-    }
+    let (x0, y0, dw, dh) = whole_desktop(&crate::system::screens()).ok_or("The screens couldn't be found")?;
     let (w, h) = (960usize, ((960.0 * dh as f64 / dw as f64) as usize).clamp(16, 4000));
     let mut c = crate::media::ffmpeg();
     let size = format!("{dw}x{dh}");
@@ -1479,7 +1488,7 @@ impl Recording {
 
 // ------------------------------------------------------------ global toggle
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 /// Per-user socket location: $XDG_RUNTIME_DIR, or a private 0700 directory
 /// in the user's cache (never a world-shared path like /tmp).
 fn socket_path() -> Option<PathBuf> {
@@ -1493,7 +1502,7 @@ fn socket_path() -> Option<PathBuf> {
     Some(d.join("camtux.sock"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 /// Send a command to a running CamTux (`camtux --toggle-record`).
 pub fn ipc_send(cmd: &str) -> bool {
     let Some(path) = socket_path() else { return false };
@@ -1503,7 +1512,7 @@ pub fn ipc_send(cmd: &str) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 /// Listen for commands; each received message is forwarded on the channel.
 /// A socket that still belongs to another running instance is left alone.
 pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {

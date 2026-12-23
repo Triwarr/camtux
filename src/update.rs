@@ -136,6 +136,8 @@ enum Kind {
     WinInstalled(PathBuf),
     /// The unzipped portable Windows package (its folder).
     WinPortable(PathBuf),
+    /// CamTux.app on a Mac, in a folder where it can be replaced.
+    MacApp(PathBuf),
     /// Anything else (system-wide, built by hand somewhere): the package is
     /// only downloaded.
     Other,
@@ -173,9 +175,28 @@ fn kind() -> Kind {
     static K: std::sync::OnceLock<Kind> = std::sync::OnceLock::new();
     K.get_or_init(|| {
         let Ok(exe) = std::env::current_exe() else { return Kind::Other };
+        if cfg!(target_os = "macos") {
+            return bundle_of(&exe).filter(|a| mac_replaceable(a)).map(Kind::MacApp).unwrap_or(Kind::Other);
+        }
         kind_of(&exe, std::env::var_os("APPIMAGE").map(PathBuf::from), dirs::home_dir(), cfg!(windows))
     })
     .clone()
+}
+
+/// The CamTux.app a program is in: CamTux.app/Contents/MacOS/camtux.
+pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let app = exe.parent()?.parent()?.parent()?;
+    app.extension().is_some_and(|e| e == "app").then(|| app.to_path_buf())
+}
+
+/// Can this CamTux.app be replaced where it is? (Not on its disk image, nor
+/// where macOS runs a freshly downloaded one from: a hidden, read-only copy.)
+fn mac_replaceable(app: &Path) -> bool {
+    !app.starts_with("/Volumes") && !app.components().any(|c| c.as_os_str() == "AppTranslocation") && app.parent().is_some_and(writable)
+}
+
+fn mac_package(v: &str) -> String {
+    format!("CamTux-{v}-macos.dmg")
 }
 
 fn asset_name(k: &Kind, v: &str) -> String {
@@ -184,6 +205,8 @@ fn asset_name(k: &Kind, v: &str) -> String {
         Kind::LinuxUser(_) => format!("camtux-{v}-linux-x86_64.tar.gz"),
         Kind::WinInstalled(_) => format!("CamTux-{v}-windows-x64-setup.exe"),
         Kind::WinPortable(_) => format!("CamTux-{v}-windows-x64-portable.zip"),
+        Kind::MacApp(_) => mac_package(v),
+        Kind::Other if cfg!(target_os = "macos") => mac_package(v),
         Kind::Other if cfg!(windows) => format!("CamTux-{v}-windows-x64-setup.exe"),
         Kind::Other => format!("camtux-{v}-linux-x86_64.tar.gz"),
     }
@@ -313,12 +336,51 @@ fn install(k: &Kind, part: &Path, named: &Path) -> Result<Ready, String> {
             let _ = std::fs::remove_dir_all(&tmp);
             r
         }
+        Kind::MacApp(app) => install_mac(part, app).map(|()| Ready::Restart(app.clone())),
         Kind::Other => {
             let _ = std::fs::remove_file(named);
             crate::proc::rename(part, named).map_err(say("The download couldn't be saved"))?;
             Ok(Ready::Saved(named.to_path_buf()))
         }
     }
+}
+
+/// Copy CamTux.app from the disk image `dmg` over `app`.
+fn install_mac(dmg: &Path, app: &Path) -> Result<(), String> {
+    let id = std::process::id();
+    let quiet = |mut c: std::process::Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let mount = std::env::temp_dir().join(format!("camtux-update-{id}"));
+    std::fs::create_dir_all(&mount).map_err(say("The update couldn't be opened"))?;
+    let mut c = crate::proc::command("hdiutil");
+    c.args(["attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen", "-mountpoint"]).arg(&mount).arg(dmg);
+    if !quiet(c) {
+        let _ = std::fs::remove_dir(&mount);
+        return Err("The update couldn't be opened.".into());
+    }
+    // next to the old one first, so that changing places takes no time
+    let dir = app.parent().map(Path::to_path_buf).unwrap_or_default();
+    let (new, old) = (dir.join(format!(".CamTux-new-{id}.app")), dir.join(format!(".CamTux-old-{id}.app")));
+    let mut c = crate::proc::command("ditto");
+    c.arg(mount.join("CamTux.app")).arg(&new);
+    let copied = quiet(c) && new.join("Contents/MacOS/camtux").is_file();
+    let mut c = crate::proc::command("hdiutil");
+    c.args(["detach", "-force"]).arg(&mount);
+    let _ = quiet(c);
+    let _ = std::fs::remove_dir(&mount);
+    let r = if copied {
+        std::fs::rename(app, &old).map_err(say("CamTux.app couldn't be replaced")).and_then(|()| {
+            std::fs::rename(&new, app).map_err(|e| {
+                let _ = std::fs::rename(&old, app);
+                format!("CamTux.app couldn't be replaced: {e}")
+            })
+        })
+    } else {
+        Err("The update couldn't be copied.".into())
+    };
+    let _ = std::fs::remove_dir_all(&new);
+    // (this program goes on running from the old one's open file)
+    let _ = std::fs::remove_dir_all(&old);
+    r
 }
 
 /// Unpack a .tar.gz or .zip into a new folder inside `dir`.
@@ -411,6 +473,12 @@ fn clean_dir(d: &Path, which: impl Fn(&str) -> bool) {
 /// last thing before this one ends.
 pub fn hand_over(r: &Ready, open: Option<&Path>) {
     let mut c = match r {
+        Ready::Restart(app) if app.extension().is_some_and(|e| e == "app") => {
+            let mut c = crate::proc::command("open");
+            // (a file goes along the way the Finder hands it over)
+            c.args(["-n", "--env", "CAMTUX_RESTARTED=1", "-a"]).arg(app).args(open);
+            c
+        }
         Ready::Restart(exe) => {
             let mut c = crate::proc::command(exe);
             c.args(open).env("CAMTUX_RESTARTED", "1");
@@ -722,7 +790,7 @@ impl App {
                 State::Ready(Ready::Saved(p)) => {
                     ui.label(format!("CamTux {version} is downloaded:"));
                     ui.label(RichText::new(p.display().to_string()).monospace().size(11.0));
-                    ui.label(if cfg!(windows) { "Close CamTux and run it to update." } else { "This CamTux isn't installed in your home folder, so it can't replace itself: unpack the package and run ./install.sh (with sudo and --system for a system-wide CamTux)." });
+                    ui.label(if cfg!(windows) { "Close CamTux and run it to update." } else if cfg!(target_os = "macos") { "Close CamTux, open the disk image and drag CamTux to Applications." } else { "This CamTux isn't installed in your home folder, so it can't replace itself: unpack the package and run ./install.sh (with sudo and --system for a system-wide CamTux)." });
                     if ui.button("OK").clicked() {
                         act = Do::Close;
                     }

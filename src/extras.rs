@@ -422,6 +422,11 @@ impl App {
                      2. Unzip it, and put everything that is in it next to camtux.exe\n\
                      3. Start CamTux again, and click \"Download speech model\" in the Annotations tab\n\n\
                      After that everything happens on this computer; nothing is sent anywhere."
+                } else if cfg!(target_os = "macos") {
+                    "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
+                     1. In Terminal, with Homebrew:  brew install whisper-cpp\n\
+                     2. Start CamTux again, and click \"Download speech model\" in the Annotations tab\n\n\
+                     After that everything happens on this computer; nothing is sent anywhere."
                 } else {
                     "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
                      Easiest on CachyOS/Arch:  paru -S whisper.cpp   (or yay)\n\
@@ -811,7 +816,7 @@ impl App {
                                 }
                             }
                             c.sort_envelope();
-                            self.status = format!("The music is quieter under {n} stretch{} of speech.{}", if n == 1 { "" } else { "es" }, if had { " This replaced the clip's earlier volume points (Ctrl+Z brings them back)." } else { "" });
+                            self.status = format!("The music is quieter under {n} stretch{} of speech.{}", if n == 1 { "" } else { "es" }, if had { " This replaced the clip's earlier volume points (undo brings them back)." } else { "" });
                         }
                     }
                     Err(e) => self.error = Some(format!("Ducking failed:\n{e}")),
