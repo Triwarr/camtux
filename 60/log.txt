@@ -1,0 +1,23 @@
+== /Users/runner/ex/s.flac: estimated duration: 10.005000 sec
+opens with: /System/Applications/QuickTime Player.app
+== /Users/runner/ex/s.gif: Fail: AudioFileOpenURL failed
+s.gif.png
+opens with: /System/Applications/Preview.app
+== /Users/runner/ex/s.m4a: estimated duration: 10.005000 sec
+opens with: /System/Applications/Music.app
+== /Users/runner/ex/s.mp3: estimated duration: 10.032000 sec
+opens with: /System/Applications/Music.app
+== /Users/runner/ex/s.mp4: estimated duration: 10.005000 sec
+s.mp4.png
+opens with: /System/Applications/QuickTime Player.app
+== /Users/runner/ex/s.ogg: estimated duration: 10.005000 sec
+opens with: /Applications/Microsoft Edge.app
+== /Users/runner/ex/s.wav: estimated duration: 10.005000 sec
+opens with: /System/Applications/Music.app
+== /Users/runner/ex/s.webm: Fail: AudioFileOpenURL failed
+opens with: /Applications/Microsoft Edge.app
+camtux: /Applications/CamTux.app
+kMDItemContentType = "com.triwarr.camtux.project"
+kMDItemKind        = "CamTux project"
+CamTux project
+exit 0
