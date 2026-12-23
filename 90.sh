@@ -66,5 +66,5 @@ for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-~/scroll 215 280 -20 40; sleep 0.5; cliclick c:166,309 w:600 c:209,213 w:700; shot bb1 0.3; cliclick c:200,281; sleep 0.8; shot bb2 0.3
-~/scroll 215 280 20 40; ~/scroll 215 280 -20 5; shot bb3 0.6
+listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
+cliclick c:36,346; shot bf1 1.5; 
