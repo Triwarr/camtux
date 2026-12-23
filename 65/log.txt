@@ -1,7 +1,0 @@
-/Users/runner/Library/Application Support/camtux/autosave:
-total 0
-drwxr-xr-x  3 runner  staff   96 Dec 23 11:21 .
-drwxr-xr-x  6 runner  staff  192 Dec 23 11:09 ..
--rw-r--r--  1 runner  staff    0 Dec 23 11:21 autosave-17940-1798024906258852000.lock
-4
-exit 0

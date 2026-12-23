@@ -1,0 +1,6 @@
+cmdQ playing clean: all gone after 1/2 s
+red button playing clean: all gone after 1/2 s
+osascript playing clean: all gone after 1/2 s
+cmdQ playing dirty, dont save: all gone after 1/2 s
+23108     1    00:08 /Applications/CamTux.app/Contents/MacOS/camtux
+exit 0
