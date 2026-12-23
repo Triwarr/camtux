@@ -25,10 +25,6 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-W(){ for i in 1 2 3 4 5 6 7 8; do sleep 0.5; [ -z "$(procs)" ] && { echo "$1: all gone after $i/2 s"; return; }; done; echo "$1: LEFT"; procs; }
-cliclick rc:1470,1035 w:1200 c:1470,949; shot dq1 2; cliclick c:906,555; W "dock quit dirty"
-open ~/demo/demo.camtux; sleep 5; cliclick rc:1470,1035 w:1200 c:1470,949; W "dock quit clean"
-# opening another project with unsaved changes open
-cp ~/demo/demo.camtux ~/demo/second.camtux
-open ~/demo/demo.camtux; sleep 5; cliclick c:960,900; key l; sleep 1; key k; key s; sleep 1; open ~/demo/second.camtux; shot op1 2
-cliclick c:850,555; sleep 2; shot op2 0; python3 -c "import json;print([len(t['clips']) for t in json.load(open('$HOME/demo/demo.camtux'))['tracks']])"
+code 53; qn; open ~/demo/demo.camtux; sleep 5
+cliclick c:571,95; shot h1 1; code 53; code 122; shot h2 1.2; code 53; sleep 0.5
+cliclick c:571,95 ; sleep 0.8; shot h3 0
