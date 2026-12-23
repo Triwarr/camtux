@@ -1,0 +1,3 @@
+"disk5" ejected.
+13827   ??  S      0:00.42 /Volumes/CamTux 0.11.0/CamTux.app/Contents/MacOS/camtux
+exit 0
