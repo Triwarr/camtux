@@ -1,0 +1,20 @@
+upd: gaps 0.000 s
+44195     1    00:10 /Applications/CamTux.app/Contents/MacOS/camtux
+true
+drwxr-xr-x   3 runner  staff   96 Dec 23 10:37 CamTux.app
+Dec 23 10:37:06 2026
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-app-test-13697
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-card-13697
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-card-9514
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-gen-media-13697
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-loop-13697.wav
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-loop-9514.wav
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-rec-13697
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-rec-9514
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-safe-test
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-test
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-test-pictures
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-unplug-13697
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-unplug-9514
+/var/folders/sc/k_jj0cw97xl3c58x9snpn7480000gn/T//camtux-user-test-13697
+exit 0
