@@ -43,9 +43,30 @@ P
 begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
 brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
 key() { osascript -e "tell application \"System Events\" to key code $1"; }
-begin '{"countdown":5,"minimize":false}'
-hot; sleep 1; key 53; shot ar1 1; sleep 5; pgrep -f "Capture screen" >/dev/null && echo "ESC (osascript) DID NOT cancel" || echo "Esc cancelled"
-hot; sleep 1; cliclick kp:esc; shot ar2 1; sleep 5; pgrep -f "Capture screen" >/dev/null && { echo "cliclick esc did not cancel"; hot; sleep 5; } || echo "cliclick esc cancelled"
-begin '{"countdown":3,"minimize":false}'
-cliclick c:343,78 w:1500 c:400,594 w:5000; open -a TextEdit; sleep 1.5; cliclick -e 100 m:200,200 w:400 m:400,300 w:400 c:300,250 w:400 m:500,400 w:500; shot ar3 0; open -a CamTux; sleep 1.5; shot ar4 0; cliclick c:357,78; shot ar5 5; brief 1; left | cut -c1-90
-d=$(latest); ffmpeg -v error -y -i $d/screen.mp4 -vf "select='eq(mod(n,20),0)',crop=720:520:0:0,scale=480:-1,tile=4x5" -frames:v 1 $OUT/tiles.jpg; cat $d/cursor.json | head -c 700
+savep() { osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2.5; osascript -e 'tell application "System Events" to keystroke "g" using {command down, shift down}'; sleep 1.5; osascript -e "tell application \"System Events\" to keystroke \"$HOME/$1\""; sleep 1; cliclick kp:return; sleep 1; cliclick c:670,314; sleep 2; }
+syncrep() { python3 - "$1" "$2" <<'P'
+import json,sys,subprocess,re,os
+d=json.load(open(sys.argv[1])); crop=sys.argv[2]; med={m['id']:m for m in d['media']}
+def run(a): return subprocess.run(a,capture_output=True,text=True).stderr
+scr=[]; snd={}
+for t in d['tracks']:
+  for c in t['clips']:
+    k=c['content'].get('Media'); 
+    if not k: continue
+    m=med[k['media_id']]; p=m['path']; sp=c.get('speed',1) or 1
+    if p.endswith('.mp4'): on=[float(x) for x in re.findall(r'black_end:([\d.]+)',run(['ffmpeg','-hide_banner','-i',p,'-vf',f'crop={crop},blackdetect=d=0.05:pix_th=0.3:pic_th=0.9','-an','-f','null','-']))][:-1]
+    else:
+      o=run(['ffmpeg','-hide_banner','-i',p,'-af','silencedetect=n=-30dB:d=0.3','-f','null','-']); dur=c['src_in']+c['duration']*sp
+      on=[float(x) for x in re.findall(r'silence_end: ([\d.]+)',o)]
+    tl=[c['start']+(x-c['src_in'])/sp for x in on if c['src_in']<=x<c['src_in']+c['duration']*sp-0.05]
+    if p.endswith('.mp4'): scr+=tl
+    else: snd.setdefault(os.path.basename(p),[]).extend(tl)
+print('picture',[round(x,2) for x in scr])
+for n,l in snd.items():
+  print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
+P
+}
+cliclick c:331,459
+for dev in "Apple Virtual Sound Device" "BlackHole 2ch" "Apple Virtual Sound Device"; do n=$((n+1)); echo "#### $dev"
+begin '{"countdown":0,"minimize":true}'; SwitchAudioSource -t output -s "$dev" >/dev/null; sleep 2; hot; sleep 15; hot; sleep 4; savep sy$n; shot aw$n 0; brief 1; syncrep ~/sy$n.camtux 100:60:60:180
+done; SwitchAudioSource -t output -s "BlackHole 2ch"
