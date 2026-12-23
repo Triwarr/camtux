@@ -1,0 +1,3 @@
+xattr: No such file: /Applications/CamTux.app
+The application /Applications/CamTux.app cannot be opened for an unexpected reason, error=Error Domain=NSCocoaErrorDomain Code=260 "The file “CamTux.app” couldn’t be opened because there is no such file." UserInfo={NSURL=file:///Applications/CamTux.app, NSFilePath=/Applications/CamTux.app, NSUnderlyingError=0x60000312a280 {Error Domain=NSPOSIXErrorDomain Code=2 "No such file or directory"}}
+exit 0
