@@ -209,7 +209,7 @@ fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
         // macOS has nothing for this: a small script waits until CamTux is
         // gone, and ends the helpers it left behind (recorders first get a
         // moment to finish)
-        static KEEPER: std::sync::OnceLock<Option<Child>> = OnceLock::new();
+        static KEEPER: std::sync::OnceLock<Option<Child>> = std::sync::OnceLock::new();
         KEEPER.get_or_init(|| {
             let script = "trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
             // SAFETY: a plain query.
