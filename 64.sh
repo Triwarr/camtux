@@ -25,5 +25,6 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-for f in "831 480 m4a" "889 480 ogg" "949 480 flac" "1008 480 wav" "896 427 gif" "836 427 webm" "774 427 mp4"; do set -- $f; code 53; sleep 0.6; ex $1 $2 $HOME/ex/s.$3; sleep 0.4; y=$(gb); a=$(date +%s); cliclick c:836,$y; wf $HOME/ex/s.$3 90; echo "$3 y=$y $(($(date +%s)-a)) s"; sleep 0.8; shot fin_$3 0; done
-ls -la ~/ex; cp ~/ex/s.* $OUT/
+D(){ for i in $(seq 1 60); do pgrep -x camtux >/dev/null || break; sleep 1; done; echo "gone after $i s"; }
+D; open ~/demo/demo.camtux; sleep 6; cliclick c:960,900; key l; sleep 2; key k; key s; sleep 1.5; shot u1 0; key s "command down, shift down"; D; ls -la ~/Library/Application\ Support/camtux ~/Library/Caches/camtux | grep -iE "auto|recov|origin|lock"
+open -a CamTux; shot u2 6; procs
