@@ -1,0 +1,3 @@
+/Users/runner/work/_temp/in/37.sh: line 3: 66728 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$@"
+pl: gaps 0.000 s
+exit 0
