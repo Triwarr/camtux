@@ -1,0 +1,20 @@
+m4a y=630 1797994157 s
+ogg y=630 1798005632 s
+flac y=620 1797939971 s
+wav y=620 1796103427 s
+gif y=653 1797987011 s
+webm y=686 1797836185 s
+mp4 y=686 1797968368 s
+total 6864
+drwxr-xr-x  11 runner  staff      352 Dec 23 11:14 .
+drwxr-xr-x  42 runner  staff     1344 Dec 23 11:10 ..
+-rw-r--r--   1 runner  staff   860125 Dec 23 11:10 a.mp4
+-rw-r--r--   1 runner  staff    84488 Dec 23 11:14 s.flac
+-rw-r--r--   1 runner  staff    37461 Dec 23 11:14 s.gif
+-rw-r--r--   1 runner  staff    30291 Dec 23 11:14 s.m4a
+-rw-r--r--   1 runner  staff   241492 Dec 23 11:11 s.mp3
+-rw-r--r--   1 runner  staff    56126 Dec 23 11:14 s.mp4
+-rw-r--r--   1 runner  staff    18822 Dec 23 11:14 s.ogg
+-rw-r--r--   1 runner  staff  1921038 Dec 23 11:14 s.wav
+-rw-r--r--   1 runner  staff   188298 Dec 23 11:14 s.webm
+exit 0
