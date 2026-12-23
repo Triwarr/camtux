@@ -1,0 +1,5 @@
+test result: ok. 162 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 142.13s
+
+full.done
+[1m[92m  Executable[0m unittests src/main.rs (target/release/deps/camtux-cfa9a662da67286b)
+exit 0
