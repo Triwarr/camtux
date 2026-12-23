@@ -1,6 +1,0 @@
-runner             412   0.4  0.2 34241920  27596   ??  S     9:29AM   0:01.76 /System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
-runner           51049   0.0  0.0 34122388    728   ??  S<   10:48AM   0:00.01 grep -i Dock.app
-runner           18905   0.0  0.2 34224712  32528   ??  Ss   10:32AM   0:00.71 /System/Library/CoreServices/Dock.app/Contents/XPCServices/com.apple.dock.extra.xpc/Contents/MacOS/com.apple.dock.extra
-[0]
-[0]
-exit 0
