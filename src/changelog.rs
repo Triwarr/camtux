@@ -127,7 +127,7 @@ fn spans(s: &str) -> Vec<Span> {
 
 fn line(ui: &mut egui::Ui, spans: &[Span], size: f32) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
         for s in spans {
             match s {
                 Span::Plain(t) => ui.label(RichText::new(t).size(size).color(TEXT)),
@@ -142,6 +142,8 @@ fn line(ui: &mut egui::Ui, spans: &[Span], size: f32) {
 /// One version's changes.
 fn show(ui: &mut egui::Ui, s: &Section, size: f32) {
     ui.spacing_mut().item_spacing.y = 5.0;
+    // (rows as high as their text, not as a button)
+    ui.spacing_mut().interact_size.y = 0.0;
     for (i, b) in s.blocks.iter().enumerate() {
         match b {
             Block::Title(t) => {
@@ -197,6 +199,7 @@ impl Changelog {
 /// The new version's changes, for the update window.
 pub fn show_notes(ui: &mut egui::Ui, notes: &str) {
     let lines: Vec<&str> = notes.lines().collect();
+    ui.set_max_width(ui.available_width() - 14.0);
     show(ui, &Section { version: String::new(), date: String::new(), blocks: blocks(&lines) }, 12.5);
 }
 
