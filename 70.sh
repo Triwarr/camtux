@@ -34,8 +34,4 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cliclick c:541,419 w:800
-osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 3
-osascript -e 'tell application "System Events" to keystroke "g" using {command down, shift down}'; sleep 1.5; osascript -e 'tell application "System Events" to keystroke "/Users/runner/t1"'; sleep 1; cliclick kp:return; sleep 1; shot ai1 0
-cliclick kp:return; sleep 2; shot ai2 0; ls -la ~/*.camtux
-for r in 11-06-25 11-07-12; do d=$(ls -d ~/Movies/CamTux/*$r); echo "== $r"; echo V; von $d/screen.mp4 60:30:400:488 | cut -c1-120; echo M; aon $d/microphone.wav| cut -c1-120; echo S; aon $d/system-audio.wav| cut -c1-120; done
+hot; sleep 3; shot an1 0; pkill -x "QuickTime Player"; sleep 1; open -a "QuickTime Player" ~/clap.mp4; sleep 4; cliclick c:150,250 w:300; osascript -e 'tell application "System Events" to key code 49'; sleep 2; cliclick m:900,600; shot an2 0; date; uptime; pgrep -f "Capture screen" >/dev/null && echo recording
