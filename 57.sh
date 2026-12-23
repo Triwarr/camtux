@@ -11,11 +11,19 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
 qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
-grep -vE "^ +[0-9]+: +0x|^ +at " ~/Library/Caches/camtux/crash.log | cut -c1-600 | head -40; echo; grep -E "^ +[0-9]+:" ~/Library/Caches/camtux/crash.log | cut -c1-140 | head -60
-cd ~/Library/Logs/DiagnosticReports; python3 - <<'P'
-import json,glob
-for f in sorted(glob.glob('iconservicesagent*'))[-2:]+glob.glob('camtux-c*'):
-    t=open(f).read().split('\n',1); d=json.loads(t[1]); print('#',f,d.get('exception'),d.get('termination'),str(d.get('asi'))[:300])
-    th=d['threads'][d.get('faultingThread',0)]; im=d['usedImages']
-    for x in th['frames'][:22]: print('  ',im[x['imageIndex']].get('name'),x.get('symbol'))
+# st [file…]: start CamTux with the stand-in for the file panels
+st(){ open -n -a CamTux --env DYLD_INSERT_LIBRARIES=$HOME/tools/fake.dylib ${ENVS} "$@"; sleep 6; }
+# ex FMTX FMTY PATH : export to a format
+ex(){ echo "$3" > /tmp/panel.txt; key e "command down"; sleep 0.8; cliclick c:$1,$2 w:200; }
+wt(){ for i in $(seq 1 ${2:-120}); do pgrep -x ffmpeg >/dev/null || { sleep 1; pgrep -x ffmpeg >/dev/null || break; }; sleep 0.5; done; }
+cat > /tmp/gb.py <<'P'
+import subprocess
+subprocess.run(['screencapture','-x','-R','752,540,16,240','/tmp/gb.png'])
+b=subprocess.run(['ffmpeg','-v','error','-i','/tmp/gb.png','-f','rawvideo','-pix_fmt','rgb24','-'],capture_output=True).stdout
+h=240; w=len(b)//3//h; r=[y for y in range(h) if (lambda p:p[1]>150 and p[0]<110 and p[2]>120)(b[(y*w+6)*3:(y*w+6)*3+3])]
+print(540+(r[0]+r[-1])//2 if r else 0)
 P
+gb(){ python3 /tmp/gb.py; }
+code 53; sleep 0.5
+for f in "774 480 mp3" "831 480 m4a" "889 480 ogg" "949 480 flac" "1008 480 wav" "896 427 gif" "836 427 webm" "774 427 mp4"; do set -- $f; ex $1 $2 $HOME/ex/s.$3; sleep 0.4; y=$(gb); a=$(date +%s); cliclick c:836,$y; sleep 1.5; wt x 200; sleep 0.7; echo "$3 y=$y $(($(date +%s)-a)) s"; shot fin_$3 0; code 53; sleep 0.6; done
+ls -la ~/ex; cp ~/ex/s.* $OUT/; shot after 0
