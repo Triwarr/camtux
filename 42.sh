@@ -10,20 +10,7 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 # me name secs [x y w h] : start measuring; mee name: wait
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
-T 5 osascript -e 'tell application "QuickTime Player" to quit'; sleep 1; pkill -x "QuickTime Player"
-cd ~/tools; cat > pl.swift <<'X'
-import AppKit
-import AVFoundation
-let app = NSApplication.shared; app.setActivationPolicy(.regular)
-let w = NSWindow(contentRect: NSRect(x: 500, y: 400, width: 640, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
-w.level = .floating
-let p = AVPlayer(url: URL(fileURLWithPath: CommandLine.arguments[1]))
-let v = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360)); v.wantsLayer = true
-let l = AVPlayerLayer(player: p); l.frame = v.bounds; v.layer!.addSublayer(l); w.contentView = v
-w.makeKeyAndOrderFront(nil)
-DispatchQueue.main.asyncAfter(deadline: .now() + 2) { p.play() }
-DispatchQueue.main.asyncAfter(deadline: .now() + Double(CommandLine.arguments[2])!) { exit(0) }
-app.run()
-X
-T 100 swiftc -O pl.swift -o pl 2>&1 | grep error
-(T 40 ./pl ~/clips/sync.mp4 25 >/dev/null 2>&1 &); sleep 1; shot pl 0; me pl 20 780 450 64 36; shot pl2 1; mee pl
+qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
+qn
+for f in hevc.mp4 prores.mov uhd.mp4 vfr.mp4; do n=${f%.*}
+open -a CamTux ~/clips/$f; sleep 6; me f_$n 14 700 300 64 36; code 49; sleep 5; shot f_$n 0; mee f_$n; uptime | cut -c20-; code 49; qn; done
