@@ -11,6 +11,4 @@ capend(){ for i in $(seq 1 80); do [ -f /tmp/$1.done ] && break; sleep 0.5; done
 me(){ rm -f /tmp/meas.ready /tmp/$1.mdone; (T $(($2+15)) ~/tools/meas ${3:-800} ${4:-250} ${5:-200} ${6:-112} $2 $OUT/$1.wav $OUT/$1.csv >/tmp/$1.mlog 2>&1; touch /tmp/$1.mdone) & for i in $(seq 1 40); do [ -f /tmp/meas.ready ] && break; sleep 0.25; done; }
 mee(){ for i in $(seq 1 200); do [ -f /tmp/$1.mdone ] && break; sleep 0.5; done; echo "$1: $(cat /tmp/$1.mlog)"; }
 qn(){ T 6 osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1; sleep 1.2; cliclick c:906,555; for i in $(seq 1 20); do pgrep -x camtux >/dev/null || break; sleep 0.5; done; sleep 1; procs; }
-qn
-for f in hevc.mp4 prores.mov uhd.mp4 vfr.mp4; do n=${f%.*}
-open -a CamTux ~/clips/$f; sleep 6; me f_$n 14 700 300 64 36; code 49; sleep 5; shot f_$n 0; mee f_$n; uptime | cut -c20-; code 49; qn; done
+shot y0 0; ps -Ao pid,etime,comm | grep -iE "openandsave|camtux" | head; T 8 osascript -e 'tell application "System Events" to get name of every window of process "camtux"'
