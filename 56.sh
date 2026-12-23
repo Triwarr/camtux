@@ -33,5 +33,4 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-cliclick c:571,323; shot u1 1; beep; cliclick c:312,451; shot u2 2; beep; sleep 1; hot; shot u3 4; info; aon "$(latest)system-audio.wav"; ls -la ~/Library/Application\ Support/camtux/autosave; f=$(ls -t ~/Library/Application\ Support/camtux/autosave/* | head -1); head -c 1500 "$f"
-mkclap; ls -la ~/clap.mp4
+cliclick c:552,309; shot z1 1.2; shot z2 3
