@@ -1,0 +1,48 @@
+-rw-------@  1 runner  _analyticsusers  36958 Dec 23 10:57 AudiovisualThumbnailExtension-2026-12-23-105755.ips
+-rw-------@  1 runner  _analyticsusers  48306 Dec 23 10:58 camtux-2026-12-23-105837.ips
+-rw-------@  1 runner  _analyticsusers  14796 Dec 15 04:50 localspeechrecognition-2026-12-15-045058.ips
+drwxrwx---   2 runner  _analyticsusers     64 Dec 15 04:57 Retired
+{'codes': '0x0000000000000000, 0x0000000000000000', 'rawCodes': [0, 0], 'type': 'EXC_CRASH', 'signal': 'SIGABRT'} {'flags': 0, 'code': 6, 'namespace': 'SIGNAL', 'indicator': 'Abort trap: 6', 'byProc': 'camtux', 'byPid': 63866} {'libsystem_c.dylib': ['abort() called']}
+libsystem_kernel.dylib __pthread_kill
+libsystem_pthread.dylib pthread_kill
+libsystem_c.dylib abort
+camtux _RNvNtNtNtCs6mizfLQjnpr_3std3sys3pal4unix14abort_internal
+camtux _RNvNtCs6mizfLQjnpr_3std7process5abort
+camtux _RNvNtCs6mizfLQjnpr_3std9panicking15panic_with_hook
+camtux _RNCNvNtCs6mizfLQjnpr_3std9panicking13panic_handler0B5_
+camtux _RINvNtNtCs6mizfLQjnpr_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_9panicking13panic_handler0zEB6_
+camtux _RNvCs8NmtnyK3jgT_7___rustc17rust_begin_unwind
+camtux _RNvNtCs9EnIXG81vIV_4core9panicking18panic_nounwind_fmt
+camtux _RNvNtCs9EnIXG81vIV_4core9panicking14panic_nounwind
+camtux _RNvNtCs9EnIXG81vIV_4core9panicking19panic_cannot_unwind
+camtux _RNvMsi_NtNtNtCs23QgjpXtJhj_5winit13platform_impl5macos9app_stateNtB5_19ApplicationDelegate18app_will_terminat
+CoreFoundation __CFNOTIFICATIONCENTER_IS_CALLING_OUT_TO_AN_OBSERVER__
+CoreFoundation ___CFXRegistrationPost_block_invoke
+CoreFoundation _CFXRegistrationPost
+CoreFoundation _CFXNotificationPost
+Foundation -[NSNotificationCenter postNotificationName:object:userInfo:]
+AppKit -[NSApplication terminate:]
+AppKit -[NSApplication(NSResponder) sendAction:to:from:]
+AppKit -[NSMenuItem _corePerformAction]
+AppKit _NSMenuPerformActionWithHighlighting
+AppKit -[NSMenu _performKeyEquivalentForItemAtIndex:]
+AppKit -[NSMenu performKeyEquivalent:]
+AppKit routeKeyEquivalent
+ViewBridge __86-[NSRemoteView potentialCommandEquivalentHitServiceApp:eventOwner:fullDispatch:reply:]_block_invoke_2
+ViewBridge simulateAppSendEvent
+ViewBridge __86-[NSRemoteView potentialCommandEquivalentHitServiceApp:eventOwner:fullDispatch:reply:]_block_invoke
+ViewBridge -[NSRemoteView potentialCommandEquivalentHitServiceApp:eventOwner:fullDispatch:reply:]
+CoreFoundation __invoking___
+CoreFoundation -[NSInvocation invoke]
+ViewBridge __deferNSXPCInvocationOntoMainThread_block_invoke
+ViewBridge __wrapBlockWithVoucher_block_invoke
+ViewBridge deferredBlockOpportunity_block_invoke_2
+CoreFoundation __CFRUNLOOP_IS_CALLING_OUT_TO_A_BLOCK__
+CoreFoundation __CFRunLoopDoBlocks
+CoreFoundation __CFRunLoopRun
+CoreFoundation CFRunLoopRunSpecific
+HIToolbox RunCurrentEventLoopInMode
+HIToolbox ReceiveNextEventCommon
+75243     1 01:07:40 208.0 ffmpeg -hide_banner -loglevel error -nostdin -threads 3 -protocol_whitelist file,pipe,fd -i /Users/runner/Movies/CamTux/recording-202
+95877     1    00:15   0.0 /Applications/CamTux.app/Contents/MacOS/camtux
+exit 0

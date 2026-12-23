@@ -1,2 +1,0 @@
-10:57  up  1:59, 1 user, load averages: 8.68 7.35 8.50
-exit 0
