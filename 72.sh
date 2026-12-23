@@ -34,6 +34,16 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-osascript -e 'tell application "TextEdit" to quit'; sleep 1
-cliclick c:343,78 w:1500; shot ak0 0; cliclick c:552,309; sleep 5; shot ak1 0
-hot; sleep 6; hot; sleep 4; shot ak2 0; cliclick c:343,78; shot ak3 2
+# conf '{"countdown":0}' : change record settings, only while CamTux is closed
+conf() { python3 - "$1" <<'P'
+import json,sys,os
+f=os.path.expanduser('~/Library/Application Support/camtux/settings.json'); d=json.load(open(f)); d['record'].update(json.loads(sys.argv[1])); json.dump(d,open(f,'w'))
+P
+}
+begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
+brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
+WS='{"region":{"Screen":0},"fps":30,"countdown":0,"minimize":true,"mic":"default","system_audio":true,"record_screen":true}'
+begin "$WS"; N0=$(ls ~/Movies/CamTux | wc -l)
+echo "A: stop after 0.8 s"; hot; sleep 0.8; hot; shot ap1 5; brief 1
+echo "B: at once again, twice in a row"; hot; sleep 4; hot; sleep 0.3; hot; sleep 6; shot ap2 0;  hot; sleep 4; hot; shot ap3 5; echo $N0 $(ls ~/Movies/CamTux | wc -l); brief 3
+echo "C: double press"; hot; hot; shot ap4 5; left | cut -c1-90; echo $(ls ~/Movies/CamTux | wc -l); brief 1
