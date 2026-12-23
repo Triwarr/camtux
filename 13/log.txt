@@ -1,0 +1,8 @@
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 5m 51s
+installed
+[1m[92m  Executable[0m unittests src/main.rs (target/release/deps/camtux-cfa9a662da67286b)
+test app::user_tests::the_shortcuts_window_reads_well ... FAILED
+test export::click_tests::failed_or_empty_tracks_are_not_retried ... ok
+test export::click_tests::failed_windows_are_retried_during_playback ... ok
+ls: full.done: No such file or directory
+exit 1
