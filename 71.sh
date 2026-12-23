@@ -34,4 +34,6 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-cliclick c:670,314 w:2000; shot aj1 0; ls -la ~/*.camtux; cp ~/t1.camtux $OUT/
+date; uptime; hot; shot ao1 6; info; d=$(latest); V=$(von "$d/screen.mp4" 100:60:60:100); echo "V $V" | tr ' ' '\n' | sed -n '2,6p;$!d' ; echo "$V" | tr ' ' '\n' | grep . > $OUT/v.txt; aon "$d/microphone.wav" | tr ' ' '\n' | grep . > $OUT/m.txt;  aon "$d/system-audio.wav" | tr ' ' '\n' | grep . > $OUT/s.txt
+ffmpeg -v error -y -ss 20 -i "$d/screen.mp4" -frames:v 1 $OUT/longf.jpg; ffprobe -v error -select_streams v -show_entries packet=pts_time -of csv=p=0 "$d/screen.mp4" > $OUT/pts.txt
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 3; cp ~/t1.camtux $OUT/
