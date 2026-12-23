@@ -1218,8 +1218,9 @@ pub fn speech_wav(p: &Project, from: f64, to: f64, wav: &std::path::Path) -> any
     }
     let (gargs, gfile) = graph_args(&g.filter);
     let _gfile = gfile.map(TempFile);
-    let st = media::ffmpeg().arg("-y").args(&g.inputs).args(&gargs).args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]).arg(wav).status()?;
-    anyhow::ensure!(st.success(), "could not mix the audio");
+    let mut c = media::ffmpeg();
+    c.arg("-y").args(&g.inputs).args(&gargs).args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]).arg(wav);
+    anyhow::ensure!(crate::system::run(c)?.status.success(), "could not mix the audio");
     Ok(())
 }
 
@@ -1244,7 +1245,7 @@ fn finish_up(child: &mut Child, job: &ExportJob) -> anyhow::Result<Option<std::p
 fn check_sound(out: &std::path::Path, total: f64) -> anyhow::Result<()> {
     let mut c = media::ffprobe();
     c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(out);
-    let secs = c.output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').parse::<f64>().ok());
+    let secs = crate::system::run(c).ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').parse::<f64>().ok());
     match secs {
         Some(s) if s < total * 0.9 - 0.5 => anyhow::bail!("The video was made, but its sound stops after {s:.1} of {total:.1} seconds. Please report this at https://github.com/Triwarr/camtux/issues, with your project if you can."),
         _ => Ok(()),
@@ -1468,15 +1469,14 @@ pub fn detect_silences(p: &Project, clip: &Clip, noise_db: f32, min_len: f32, pa
     if !media::is_safe_media_path(&m.path) {
         anyhow::bail!("media file is missing or not allowed: {}", m.path.display());
     }
-    let out = crate::proc::command("ffmpeg")
-        .stdin(Stdio::null())
-        .args(["-hide_banner", "-nostdin", "-loglevel", "info"])
+    let mut c = crate::proc::command("ffmpeg");
+    c.args(["-hide_banner", "-nostdin", "-loglevel", "info"])
         .args(["-ss", &format!("{:.4}", clip.src_in), "-t", &format!("{:.4}", clip.src_len())])
         .args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
         .arg(&m.path)
         // (as it will sound: a hum that noise removal takes away is silence)
-        .args(["-vn", "-af", &format!("{}silencedetect=noise={noise_db}dB:d={min_len}", if clip.audio_fx.noise_reduction { "aresample=48000,apad=pad_len=1200,afftdn=nf=-25,atrim=start_sample=1200,asetpts=N/SR/TB," } else { "" }), "-f", "null", "-"])
-        .output()?;
+        .args(["-vn", "-af", &format!("{}silencedetect=noise={noise_db}dB:d={min_len}", if clip.audio_fx.noise_reduction { "aresample=48000,apad=pad_len=1200,afftdn=nf=-25,atrim=start_sample=1200,asetpts=N/SR/TB," } else { "" }), "-f", "null", "-"]);
+    let out = crate::system::run(c)?;
     let log = String::from_utf8_lossy(&out.stderr);
     let mut res = vec![];
     let mut start: Option<f64> = None;

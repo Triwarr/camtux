@@ -251,6 +251,8 @@ jobs:
           if (Get-ChildItem porttest/CamTux -Force -Filter *camtux-*) { Write-Error "the update left files behind" }
           Stop-Process -Id $p.Id
           Stop-Process -Id $feed.Id, $badfeed.Id
+          Start-Sleep -Seconds 2
+          if (Get-Process ffmpeg, ffprobe, camtux -ErrorAction SilentlyContinue) { Write-Error "CamTux left something running" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

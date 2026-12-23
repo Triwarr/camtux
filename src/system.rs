@@ -145,6 +145,13 @@ pub fn spawn_helper(c: Command) -> std::io::Result<Child> {
     spawn_with(c, false)
 }
 
+/// Run a helper to its end, and take what it says. It goes with CamTux too.
+pub fn run(mut c: Command) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    spawn_helper(c)?.wait_with_output()
+}
+
 /// `gently`: it may finish its file when CamTux is gone.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
@@ -200,11 +207,11 @@ fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
     #[cfg(target_os = "macos")]
     {
         // macOS has nothing for this: a small script waits until CamTux is
-        // gone, and ends every ffmpeg it left behind (recorders first get a
+        // gone, and ends the helpers it left behind (recorders first get a
         // moment to finish)
         static KEEPER: std::sync::OnceLock<Option<Child>> = OnceLock::new();
         KEEPER.get_or_init(|| {
-            let script = "trap '' INT TERM HUP; read x; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
+            let script = "trap '' INT TERM HUP; read x; pkill -KILL -P 1 -g $1 -x 'ffprobe|curl|tar|whisper.*|[Pp]ython.*'; pkill -INT -P 1 -g $1 -x ffmpeg; for i in 1 2 3 4 5; do sleep 1; pgrep -P 1 -g $1 -x ffmpeg >/dev/null || exit; done; pkill -KILL -P 1 -g $1 -x ffmpeg";
             // SAFETY: a plain query.
             let group = unsafe { libc::getpgrp() }.to_string();
             let null = std::process::Stdio::null;

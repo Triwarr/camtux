@@ -453,18 +453,18 @@ impl App {
                 let wav = dir.join("speech.wav");
                 export::speech_wav(&p, from, to, &wav)?;
                 let srt = if engine == "whisper" {
-                    let out = crate::proc::command("whisper")
-                        .arg(&wav)
-                        .args(["--model", "base", "--output_format", "srt", "--output_dir"])
-                        .arg(&dir)
-                        .output()?;
+                    let mut c = crate::proc::command("whisper");
+                    c.arg(&wav).args(["--model", "base", "--output_format", "srt", "--output_dir"]).arg(&dir);
+                    let out = crate::system::run(c)?;
                     if !out.status.success() {
                         anyhow::bail!("whisper failed: {}", String::from_utf8_lossy(&out.stderr));
                     }
                     dir.join("speech.srt")
                 } else {
                     let base = dir.join("speech");
-                    let out = crate::proc::command(engine).arg("-m").arg(&model).arg("-f").arg(&wav).args(["-l", "auto", "-osrt", "-of"]).arg(&base).output()?;
+                    let mut c = crate::proc::command(engine);
+                    c.arg("-m").arg(&model).arg("-f").arg(&wav).args(["-l", "auto", "-osrt", "-of"]).arg(&base);
+                    let out = crate::system::run(c)?;
                     if !out.status.success() {
                         anyhow::bail!("{engine} failed: {}", String::from_utf8_lossy(&out.stderr));
                     }
@@ -487,7 +487,9 @@ impl App {
             let Some(dir) = path.parent() else { return Err("bad model path".into()) };
             let _ = std::fs::create_dir_all(dir);
             let tmp = path.with_extension("part");
-            let r = crate::proc::command("curl").args(["-L", "--fail", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL).status();
+            let mut c = crate::proc::command("curl");
+            c.args(["-L", "--fail", "--silent", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL);
+            let r = crate::system::run(c).map(|o| o.status);
             let r = match r {
                 Ok(s) if s.success() => {
                     let sum = crate::proc::sha256_file(&tmp);

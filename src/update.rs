@@ -98,7 +98,11 @@ fn curl() -> std::process::Command {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
-    let out = curl().args(["--max-time", "30", "--max-filesize", "4000000"]).arg(url).output().map_err(|_| "curl is needed to look for updates, and it isn't installed.".to_string())?;
+    let out = {
+        let mut c = curl();
+        c.args(["--max-time", "30", "--max-filesize", "4000000"]).arg(url);
+        crate::system::run(c).map_err(|_| "curl is needed to look for updates, and it isn't installed.".to_string())?
+    };
     if !out.status.success() {
         return Err(format!("GitHub couldn't be reached.\n{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -234,14 +238,10 @@ fn expected_sum(sums: &str, name: &str) -> Option<String> {
 }
 
 fn download(a: &Asset, to: &Path, pr: &Progress) -> Result<(), String> {
-    let mut child = curl()
-        // give up when it stalls, not when it is slow
-        .args(["--speed-limit", "1000", "--speed-time", "45", "--retry", "2", "-o"])
-        .arg(to)
-        .arg(&a.url)
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl couldn't be started: {e}"))?;
+    let mut c = curl();
+    // give up when it stalls, not when it is slow
+    c.args(["--speed-limit", "1000", "--speed-time", "45", "--retry", "2", "-o"]).arg(to).arg(&a.url).stderr(Stdio::piped());
+    let mut child = crate::system::spawn_helper(c).map_err(|e| format!("curl couldn't be started: {e}"))?;
     loop {
         if pr.cancel.load(Ordering::SeqCst) {
             let _ = child.kill();

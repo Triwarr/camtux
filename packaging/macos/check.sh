@@ -41,6 +41,7 @@ open "$APP"; sleep 10; shot started
 osascript -e 'tell application id "com.triwarr.camtux" to quit' || true
 sleep 3
 [ "$(running)" = 0 ] || die "CamTux doesn't quit"
+sleep 4; if pgrep -lx 'ffmpeg|ffprobe' || pgrep -lf camtux-keeper; then die "CamTux left something running"; fi
 
 # it updates itself, and only with the right checksum
 python3 packaging/test-feed.py "$DIST" 8765 & F1=$!
