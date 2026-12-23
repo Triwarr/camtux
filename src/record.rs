@@ -1625,6 +1625,62 @@ mod sync_tests {
     }
 }
 
+#[cfg(all(test, not(target_os = "linux")))]
+mod sound_tests {
+    use super::*;
+
+    /// Sound is recorded where it is heard: a tone played by CamTux's own
+    /// player, whose moment is known. (CAMTUX_SOUND_TEST: needs a virtual
+    /// sound card that feeds what is played back in as a microphone.)
+    #[test]
+    fn recorded_sound_is_on_time() {
+        if std::env::var_os("CAMTUX_SOUND_TEST").is_none() {
+            return;
+        }
+        let _one = crate::player::LOUD.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("camtux-tap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = dir.join("tone.wav");
+        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,1,1.5),0.5*sin(2*PI*880*t),0)':s=48000:d=2"]).arg(&tone).status().unwrap().success());
+        let mut p = crate::model::Project::default();
+        p.media.push(crate::media::probe(&tone, 1).unwrap());
+        let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 2.0);
+        p.tracks[0].clips.push(c);
+        for kind in ["mic", "system"] {
+            let out = dir.join(format!("{kind}.wav"));
+            let mut child = crate::system::spawn_tied(audio_cmd(kind, "default", &out)).unwrap();
+            let m = super::Monitor::of(&mut child);
+            let t = Instant::now();
+            while m.first.lock().unwrap().is_none() {
+                assert!(t.elapsed().as_secs() < 10, "nothing comes: {}", m.said());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+            let gate = crate::player::Gate::new(1);
+            let mut a = crate::export::AudioPreview::with_player(crate::player::Player::new());
+            a.start(&p, 0.0, &gate);
+            std::thread::sleep(Duration::from_millis(3000));
+            a.stop();
+            super::stop_narration(child);
+            let first = m.first.lock().unwrap().unwrap();
+            let heard = gate.start().expect("it played") + Duration::from_secs(1);
+            let o = crate::media::ffmpeg().arg("-i").arg(&out).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
+            let s: Vec<f32> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            let at = s.iter().position(|x| x.abs() > 0.05).map(|i| i as f64 / 48000.0);
+            // (the test machine's sound card for Windows can't be listened along with)
+            if cfg!(windows) && kind == "system" && at.is_none() {
+                eprintln!("SOUND system: {} samples, all silent", s.len());
+                continue;
+            }
+            let at = at.expect("the tone was recorded");
+            let should = heard.duration_since(first).as_secs_f64();
+            eprintln!("SOUND {kind} heard at {should:.3}, recorded at {at:.3}: {:+.0} ms ({})", (at - should) * 1000.0, m.said());
+            assert!((at - should).abs() < 0.06, "{at} instead of {should}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(test)]
 mod take_tests {
     use super::*;

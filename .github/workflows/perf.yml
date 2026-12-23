@@ -71,6 +71,7 @@ jobs:
           cargo test --release player:: -- --nocapture --test-threads=1
           cargo test --release preview_speed -- --nocapture
           cargo test --release record_screen -- --nocapture
+          cargo test --release recorded_sound -- --nocapture
       - name: Everything
         if: always()
         shell: bash

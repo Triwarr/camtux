@@ -276,10 +276,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         // (it stops when stdin ends; in a test stdin is closed or empty)
         match h.join().unwrap() {
-            Ok(()) => {
-                let m = crate::media::probe(&wav, 1).unwrap();
-                eprintln!("loopback wav: {} s", m.duration);
-            }
+            // (nothing at all, when it was told to stop before the first sound)
+            Ok(()) => match crate::media::probe(&wav, 1) {
+                Ok(m) => eprintln!("loopback wav: {} s", m.duration),
+                Err(e) => eprintln!("loopback: {} bytes, {e:#}", std::fs::metadata(&wav).unwrap().len()),
+            },
             Err(e) => eprintln!("no audio device on this machine: {e:#}"),
         }
         let s = super::RecordSettings { mic: None, system_audio: false, countdown: 0, out_root: std::env::temp_dir().join("camtux-rec"), ..Default::default() };

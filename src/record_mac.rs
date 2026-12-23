@@ -238,48 +238,6 @@ mod tests {
         assert!(parse_cameras("nothing").is_empty());
     }
 
-    /// What the Mac plays is recorded where it is heard: a tone played by
-    /// CamTux's own player, whose moment is known.
-    #[test]
-    fn system_audio_is_on_time() {
-        if std::env::var_os("CAMTUX_SOUND_TEST").is_none() {
-            return;
-        }
-        let _one = crate::player::LOUD.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("camtux-tap-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let tone = dir.join("tone.wav");
-        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,1,1.5),0.5*sin(2*PI*880*t),0)':s=48000:d=2"]).arg(&tone).status().unwrap().success());
-        let mut p = crate::model::Project::default();
-        p.media.push(crate::media::probe(&tone, 1).unwrap());
-        let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 2.0);
-        p.tracks[0].clips.push(c);
-        let out = dir.join("tap.wav");
-        let mut child = crate::system::spawn_tied(audio_cmd("system", "default", &out)).unwrap();
-        let m = super::super::Monitor::of(&mut child);
-        let t = Instant::now();
-        while m.first.lock().unwrap().is_none() {
-            assert!(t.elapsed().as_secs() < 10, "nothing comes: {}", m.said());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(1000));
-        let gate = crate::player::Gate::new(1);
-        let mut a = crate::export::AudioPreview::with_player(crate::player::Player::new());
-        a.start(&p, 0.0, &gate);
-        std::thread::sleep(Duration::from_millis(3000));
-        a.stop();
-        super::super::stop_narration(child);
-        let first = m.first.lock().unwrap().unwrap();
-        let heard = gate.start().expect("it played") + Duration::from_secs(1);
-        let o = crate::media::ffmpeg().arg("-i").arg(&out).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
-        let s: Vec<f32> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        let at = s.iter().position(|x| x.abs() > 0.05).expect("the tone was recorded") as f64 / 48000.0;
-        let should = heard.duration_since(first).as_secs_f64();
-        eprintln!("TAP heard at {should:.3}, recorded at {at:.3}: {:+.0} ms ({})", (at - should) * 1000.0, m.said());
-        assert!((at - should).abs() < 0.06, "{at} instead of {should}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// The screen, the microphone and what the Mac plays, all at once
     /// (CAMTUX_REC_TEST: needs the permissions, and a virtual sound card that
     /// feeds what is played back in as a microphone).
