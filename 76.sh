@@ -34,6 +34,24 @@ for f in fs[-1:]:
 P
 }
 area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
-date; uptime; hot; shot ao1 6; info; d=$(latest); V=$(von "$d/screen.mp4" 100:60:60:100); echo "V $V" | tr ' ' '\n' | sed -n '2,6p;$!d' ; echo "$V" | tr ' ' '\n' | grep . > $OUT/v.txt; aon "$d/microphone.wav" | tr ' ' '\n' | grep . > $OUT/m.txt;  aon "$d/system-audio.wav" | tr ' ' '\n' | grep . > $OUT/s.txt
-ffmpeg -v error -y -ss 20 -i "$d/screen.mp4" -frames:v 1 $OUT/longf.jpg; ffprobe -v error -select_streams v -show_entries packet=pts_time -of csv=p=0 "$d/screen.mp4" > $OUT/pts.txt
-osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 3; cp ~/t1.camtux $OUT/
+# conf '{"countdown":0}' : change record settings, only while CamTux is closed
+conf() { python3 - "$1" <<'P'
+import json,sys,os
+f=os.path.expanduser('~/Library/Application Support/camtux/settings.json'); d=json.load(open(f)); d['record'].update(json.loads(sys.argv[1])); json.dump(d,open(f,'w'))
+P
+}
+begin() { pkill -x camtux; sleep 1; rm -rf ~/Library/Application\ Support/camtux/autosave; conf "$1"; open -a CamTux; sleep 4; }
+brief() { local d; for d in $(ls -d ~/Movies/CamTux/*/ | tail -${1:-1}); do echo "== $(basename $d): $(ls $d | tr '\n' ' ')"; for f in $d/*.mp4 $d/*.wav; do [ -f $f ] && echo "   $(basename $f) $(ffprobe -v error -show_entries format=duration -of csv=p=0 $f) $(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames,avg_frame_rate -of csv=p=0 $f)"; done; done; }
+key() { osascript -e "tell application \"System Events\" to key code $1"; }
+quitc; sleep 1; cliclick c:541,419; sleep 1; left
+python3 - <<'P'
+import struct,zlib,os
+W,H=900,500; cols=[(255,255,255),(218,218,218),(128,128,128),(40,40,40),(255,0,0),(0,255,0),(0,0,255),(232,72,72),(56,189,164)]
+row=lambda c:b'\0'+b''.join(bytes(cols[x*len(cols)//W]) for x in range(W))
+raw=row(0)*H; c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d))
+open(os.path.expanduser('~/patch.png'),'wb').write(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>IIBBBBB',W,H,8,2,0,0,0))+c(b'IDAT',zlib.compress(raw))+c(b'IEND',b''))
+P
+pkill -x "QuickTime Player"; pkill -x TextEdit; open -a Preview ~/patch.png; shot at1 4; screencapture -x $OUT/scr.png
+ffmpeg -hide_banner -y -f avfoundation -framerate 30 -i "Capture screen 0:none" -frames:v 1 -vf "scale=in_color_matrix=auto:out_color_matrix=bt709,format=rgb24" $OUT/def.png 2>&1 | grep -iE "pixel|Stream|yuv|uyvy|bgr" | head
+for p in bgr0 uyvy422 nv12; do ffmpeg -hide_banner -v error -y -f avfoundation -pixel_format $p -framerate 30 -i "Capture screen 0:none" -frames:v 1 -vf format=rgb24 $OUT/$p.png 2>&1 | head -3; done
+ffmpeg -hide_banner -v error -y -f avfoundation -framerate 30 -i "Capture screen 0:none" -frames:v 1 -vf "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24" $OUT/def709.png
