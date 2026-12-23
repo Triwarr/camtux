@@ -262,51 +262,35 @@ jobs:
           name: windows
           path: dist/*
 
-  mac-ffmpeg:
-    uses: ./.github/workflows/mac-ffmpeg.yml
-
-  mac:
-    needs: mac-ffmpeg
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v4
-        with:
-          name: mac-ffmpeg
-          path: ff
-      - name: Build
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '14.2'
-        run: |
-          set -euo pipefail
-          for t in aarch64 x86_64; do cargo build --release --locked --target $t-apple-darwin; done
-          lipo -create target/{aarch64,x86_64}-apple-darwin/release/camtux -output camtux-universal
-          strip camtux-universal
-          chmod +x ff/ffmpeg ff/ffprobe
-      - name: Package
-        run: packaging/macos/bundle.sh camtux-universal ff dist
-      - name: Check the package
-        run: packaging/macos/check.sh dist shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac-screenshots
-          path: shots/*
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac
-          path: dist/*
-
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [linux, windows, mac]
+  # The Mac package of this commit is usually there already (the Mac workflow
+  # makes it on every push): GitHub's Macs can be hard to get.
+  mac-ready:
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=mac&per_page=100" --jq "[.artifacts[] | select((.expired | not) and .workflow_run.head_sha == \"$GITHUB_SHA\") | .workflow_run.id][0] // empty")
+          echo "run=$RUN" | tee -a "$GITHUB_OUTPUT"
+
+  mac:
+    needs: mac-ready
+    if: needs.mac-ready.outputs.run == ''
+    uses: ./.github/workflows/mac-package.yml
+
+  publish:
+    if: >-
+      !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
+      && (needs.mac-ready.outputs.run != '' || needs.mac.result == 'success')
+    needs: [linux, windows, mac-ready, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
@@ -315,6 +299,13 @@ jobs:
           pattern: '{linux,windows,mac}'
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: needs.mac-ready.outputs.run != ''
+        with:
+          name: mac
+          path: dist
+          run-id: ${{ needs.mac-ready.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -328,6 +319,8 @@ jobs:
             TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           fi
           V=${TAG#v}
+          ls -la dist
+          test -f "dist/CamTux-$V-macos.dmg"
           (cd dist && sha256sum * > SHA256SUMS.txt)
           {
             echo "## Downloads"

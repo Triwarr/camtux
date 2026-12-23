@@ -1,7 +1,7 @@
-name: Mac ffmpeg
+name: Mac package
 
-# The ffmpeg inside CamTux.app, built from source (once: it is kept until the
-# script changes). The Mac and Release workflows use it.
+# Builds CamTux.app and its disk image, and tries them. The ffmpeg inside is
+# built from source, once: it is kept until its script changes.
 on:
   workflow_call:
 
@@ -65,3 +65,40 @@ jobs:
         with:
           name: mac-ffmpeg
           path: ff
+
+  package:
+    needs: ffmpeg
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-ffmpeg
+          path: ff
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.2'
+        run: |
+          set -euo pipefail
+          for t in aarch64 x86_64; do cargo build --release --locked --target $t-apple-darwin; done
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/camtux -output camtux-universal
+          strip camtux-universal
+          chmod +x ff/ffmpeg ff/ffprobe
+      - name: Package
+        run: packaging/macos/bundle.sh camtux-universal ff dist
+      - name: Check the package
+        run: packaging/macos/check.sh dist shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: shots/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/*

@@ -15,11 +15,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ffmpeg:
-    uses: ./.github/workflows/mac-ffmpeg.yml
+  mac:
+    uses: ./.github/workflows/mac-package.yml
 
   test:
-    needs: ffmpeg
+    needs: mac
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
