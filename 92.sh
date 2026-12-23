@@ -66,7 +66,9 @@ for n,l in ((n,l) for n,l in snd.items() if l):
   print(n,'later than picture by ms:',[round(1000*(min(l,key=lambda x:abs(x-v))-v)) for v in scr])
 P
 }
-cliclick c:412,355 w:1000
-(ffmpeg -v error -y -f avfoundation -i ":BlackHole 2ch" -t 15 $OUT/p2.wav >/dev/null 2>&1 &) ; sleep 2; cliclick c:498,355; sleep 14; shot bd1 0
-cliclick c:660,434 w:800; shot bd2 0; (ffmpeg -v error -y -f avfoundation -i ":BlackHole 2ch" -t 6 $OUT/p3.wav >/dev/null 2>&1 &) ; sleep 1.5; cliclick c:498,355; sleep 5.5; shot bd3 0
-uptime
+listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
+cp ~/demo/demo.camtux ~/demo-orig.camtux
+cliclick c:93,247 w:500 c:151,292; shot bg1 3; shot bg2 3; cliclick c:151,292; shot bg3 3
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 2; cp ~/demo/demo.camtux $OUT/narr.json; ls -la ~/Movies/CamTux/narration; f=$(ls -t ~/Movies/CamTux/narration/*.wav | head -1); ffmpeg -v error -y -i $f -ar 8000 -ac 1 $OUT/narr.wav; ffmpeg -v error -y -i ~/demo/voice.wav -ar 8000 -ac 1 $OUT/voice.wav
+echo "muted take from 3 s, stopped with the shortcut"; cliclick c:360,434 w:600 c:93,247 w:500 c:151,292; sleep 2; (say "one two three" &); sleep 3; hot; shot bg4 3; ls ~/Movies/CamTux/narration; left | cut -c1-80; uptime
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 1; cp ~/demo/demo.camtux $OUT/narr2.json
