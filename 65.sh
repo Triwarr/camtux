@@ -33,8 +33,9 @@ for f in fs[-1:]:
         for c in t.get('clips',[]): print(t.get('name'),{k:c[k] for k in c if k in('start','duration','in_point','offset','source_in','trim_in','media','media_id','src_in','speed')})
 P
 }
-quitc; shot ad0 2; left; pkill -x camtux; sleep 1
-open -a CamTux; sleep 4; discard; echo "A: yellow button, back by the Dock"
-cliclick c:34,38; sleep 3; shot ad1 0; cliclick c:762,738; sleep 2; cliclick c:72,78; shot ad2 1.5; cliclick kp:esc
-echo "B: area button"
-cliclick c:343,78 w:1500; shot ad3 0; cliclick c:552,309; shot ad4 6; cliclick c:762,738; sleep 3; cliclick m:560,400; shot ad5 1.5; cliclick c:72,78; shot ad6 1
+area() { cliclick c:343,78 w:1500 c:560,275 w:700 c:480,342 w:700; }
+cliclick c:541,419 w:800
+osascript -e 'tell application "System Events" to keystroke "s" using command down'; sleep 3
+osascript -e 'tell application "System Events" to keystroke "g" using {command down, shift down}'; sleep 1.5; osascript -e 'tell application "System Events" to keystroke "/Users/runner/t1"'; sleep 1; cliclick kp:return; sleep 1; shot ai1 0
+cliclick kp:return; sleep 2; shot ai2 0; ls -la ~/*.camtux
+for r in 11-06-25 11-07-12; do d=$(ls -d ~/Movies/CamTux/*$r); echo "== $r"; echo V; von $d/screen.mp4 60:30:400:488 | cut -c1-120; echo M; aon $d/microphone.wav| cut -c1-120; echo S; aon $d/system-audio.wav| cut -c1-120; done
