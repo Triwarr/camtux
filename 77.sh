@@ -25,5 +25,7 @@ print(540+(r[0]+r[-1])//2 if r else 0)
 P
 gb(){ python3 /tmp/gb.py; }
 wf(){ for i in $(seq 1 ${2:-200}); do [ -s "$1" ] && { a=$(stat -f %z "$1"); sleep 0.6; [ "$a" = "$(stat -f %z "$1")" ] && ! pgrep -f "$(basename "$1")" >/dev/null && break; }; sleep 0.4; done; }
-key q "command down"; sleep 2; printf '1\n00:00:01,000 --> 00:00:03,000\nHallo Wörld, one\n\n2\n00:00:04,000 --> 00:00:06,500\nSecond <i>line</i>\nwith two rows\n' > ~/ex/in.srt
-st ~/demo/second.camtux; cliclick c:275,253; shot an1 1.5; cliclick m:450,560; T 4 osascript -e 'tell application "System Events" to scroll' 2>/dev/null; shot an2 1
+cliclick c:618,244; shot n1 1.5; cliclick c:960,900; 
+cliclick m:960,600; python3 - <<'P'
+P
+shot n2 0.5
