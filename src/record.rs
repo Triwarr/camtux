@@ -1675,7 +1675,8 @@ mod sound_tests {
             let at = at.expect("the tone was recorded");
             let should = heard.duration_since(first).as_secs_f64();
             eprintln!("SOUND {kind} heard at {should:.3}, recorded at {at:.3}: {:+.0} ms ({})", (at - should) * 1000.0, m.said());
-            assert!((at - should).abs() < 0.06, "{at} instead of {should}");
+            // (the virtual cable on the Windows test machine takes 50 ms itself)
+            assert!((at - should).abs() < if cfg!(windows) { 0.1 } else { 0.06 }, "{at} instead of {should}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
