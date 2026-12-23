@@ -1,0 +1,18 @@
+/Users/runner/Library/Application Support/com.apple.TCC/TCC.db
+kTCCServiceScreenCapture|com.triwarr.camtux|2|4
+kTCCServiceCamera|com.triwarr.camtux|2|4
+kTCCServiceAudioCapture|com.triwarr.camtux|2|4
+kTCCServiceAccessibility|com.triwarr.camtux|2|4
+kTCCServicePostEvent|com.triwarr.camtux|2|4
+kTCCServiceSystemPolicyAllFiles|com.triwarr.camtux|2|4
+kTCCServiceMicrophone|com.triwarr.camtux|2|2
+/Library/Application Support/com.apple.TCC/TCC.db
+kTCCServiceMicrophone|com.triwarr.camtux|2|4
+kTCCServiceCamera|com.triwarr.camtux|2|4
+kTCCServiceAudioCapture|com.triwarr.camtux|2|4
+kTCCServiceAccessibility|com.triwarr.camtux|2|4
+kTCCServicePostEvent|com.triwarr.camtux|2|4
+kTCCServiceSystemPolicyAllFiles|com.triwarr.camtux|2|4
+kTCCServiceScreenCapture|com.triwarr.camtux|2|4
+72428 ffmpeg
+exit 0
