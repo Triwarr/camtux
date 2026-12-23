@@ -67,7 +67,4 @@ for n,l in ((n,l) for n,l in snd.items() if l):
 P
 }
 listen() { ( (sleep $1; echo q) | /Applications/CamTux.app/Contents/MacOS/camtux --capture-audio mic "BlackHole 2ch" $OUT/$2.wav >/dev/null 2>&1 & ); }
-cd $REPO && bash packaging/macos/ci-setup.sh > ~/setup.log 2>&1; tcc | wc -l; SwitchAudioSource -c
-begin '{"countdown":0,"minimize":true,"mic":"default","system_audio":true,"record_screen":true,"region":{"Screen":0}}'
-echo "1: idle, red close button"; cliclick c:14,38; sleep 2; left | cut -c1-110
-begin '{}'; echo "2: AppleEvent quit (= Dock menu Quit) during a recording"; hot; sleep 5; (osascript -e 'tell application "CamTux" to quit' >/dev/null 2>&1 &); sleep 5; shot bk1 0; left | cut -c1-110; brief 1
+open -a CamTux; shot fin1 4; hot; sleep 8; hot; shot fin2 4; brief 1; pkill -x camtux; rm -rf ~/Library/Application\ Support/camtux/autosave/*; sleep 1; left
