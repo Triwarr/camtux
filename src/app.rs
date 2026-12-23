@@ -4610,8 +4610,8 @@ mod user_tests {
         u.key(Key::F1, NONE);
         u.wait(3);
         assert!(u.sees("Split"), "{:?}", u.seen.iter().map(|s| &s.0).collect::<Vec<_>>());
-        // "Ctrl" stands left of "S"
-        let ctrl: Vec<_> = u.seen.iter().filter(|s| s.0 == "Ctrl").map(|s| s.1).collect();
+        // "Ctrl" stands left of "S" ("⌘" on a Mac)
+        let ctrl: Vec<_> = u.seen.iter().filter(|s| s.0 == if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }).map(|s| s.1).collect();
         let s: Vec<_> = u.seen.iter().filter(|s| s.0 == "S").map(|s| s.1).collect();
         assert!(ctrl.iter().any(|c| s.iter().any(|s| (s.center().y - c.center().y).abs() < 4.0 && s.left() > c.right() && s.left() - c.right() < 40.0)), "{ctrl:?} {s:?}");
         u.key(Key::Escape, NONE);

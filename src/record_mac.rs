@@ -242,12 +242,13 @@ mod tests {
         if std::env::var_os("CAMTUX_REC_TEST").is_none() {
             return;
         }
+        // (an area with the menu bar in it: the desktop itself can be black)
         let dir = std::env::temp_dir().join(format!("camtux-rec-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // 0.2 s of a tone after 0.3 s
         let beep = dir.join("beep.wav");
         assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,0.3,0.5),0.5*sin(2*PI*880*t),0)':s=48000:d=0.8"]).arg(&beep).status().unwrap().success());
-        let s = RecordSettings { mic: Some("default".into()), system_audio: true, countdown: 0, fps: 30, region: Region::Area(100, 80, 640, 360), out_root: dir.clone(), ..Default::default() };
+        let s = RecordSettings { mic: Some("default".into()), system_audio: true, countdown: 0, fps: 30, region: Region::Area(100, 0, 640, 360), out_root: dir.clone(), ..Default::default() };
         let t0 = Instant::now();
         let mut r = start(&s).expect("start");
         eprintln!("REC started in {:.2} s, warnings {:?}", t0.elapsed().as_secs_f64(), r.warnings);
