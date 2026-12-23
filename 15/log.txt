@@ -1,0 +1,10 @@
+== arm64: x264
+== arm64: libvpx
+[notice] To update, run: /Users/runner/work/camtux/camtux/work/tools/bin/python3.14 -m pip install --upgrade pip
+/System/Library/Fonts/SFNS.ttf 1681 {'●': 'uni25CF', '→': 'uni2192'}
+[('wdth', 30.0, 100.0, 150.0), ('opsz', 17.0, 28.0, 96.0), ('GRAD', 400.0, 400.0, 1000.0), ('wght', 1.0, 400.0, 1000.0)]
+/System/Library/Fonts/Apple Symbols.ttf 3641 {'◧': 'uni25E7', '⌖': 'uni2316', '♫': 'uni266B', '◉': 'uni25C9', '⬆': 'uni2B06', '●': 'uni25CF', '→': 'uni2192', '⚑': 'uni2691'}
+/System/Library/Fonts/ZapfDingbats.ttf 220 {'✦': 'a33', '➚': 'a192', '✂': 'a2', '●': 'a71', '→': 'a161'}
+/System/Library/Fonts/Supplemental/Arial Unicode.ttf 38917 {'✦': 'uni2726', '➚': 'uni279A', '◧': 'uni25E7', '⌖': 'uni2316', '♫': 'musicalnotedbl', '◉': 'uni25C9', '✂': 'uni2702', '●': 'H18533', '→': 'arrowright'}
+/System/Library/Fonts/LastResort.otf 1114112 {'✦': 'lastresorttemplate', '➚': 'lastresorttemplate', '🎞': 'lastresorttemplate', '📚': 'lastresorttemplate', '◧': 'lastresorttemplate', '✨': 'lastresorttemplate', '⌖': 'lastresorttemplate', '♫': 'lastresorttemplate', '◉': 'lastresorttemplate', '⏮': 'lastresorttemplate', '⬆': 'lastresorttemplate', '✂': 'lastresorttemplate', '🗑': 'lastresorttemplate', '🔊': 'lastresorttemplate', '👁': 'lastresorttemplate', '🔒': 'lastresorttemplate', '●': 'lastresorttemplate', '→': 'lastresorttemplate', '🧲': 'lastresorttemplate', '⚑': 'lastresorttemplate'}
+exit 0
