@@ -1,5 +1,0 @@
-b37fc61 WIP: Mac package in its own workflow
-cargo 0
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 3m 53s
-installed with ff
-exit 0
