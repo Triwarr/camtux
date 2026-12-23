@@ -1,2 +1,0 @@
-after cut/paste field=[ไทย हिन्दी Ελλ Жук]
-exit 0
