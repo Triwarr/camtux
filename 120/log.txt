@@ -1,0 +1,2 @@
+packaging/macos/desk-server.sh: line 32: 92745 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$(cat "in/$n.limit" 2>/dev/null || echo 120)" bash "$RUNNER_TEMP/in/$n.sh"
+exit 142
