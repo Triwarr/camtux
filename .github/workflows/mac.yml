@@ -1,0 +1,39 @@
+name: Mac
+on:
+  push:
+    branches: [mac-port]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Probe
+        run: |
+          set -x
+          sw_vers; uname -m; sysctl -n hw.ncpu; csrutil status || true
+          system_profiler SPDisplaysDataType | head -40
+          brew install ffmpeg >/dev/null 2>&1; ffmpeg -version | head -1
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,client_type,auth_value from access" | head -60 || true
+          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,client_type,auth_value from access" | head -60 || true
+          cat ~/Library/Group\ Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist | plutil -p - || true
+          ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -20 || true
+          brew install blackhole-2ch 2>&1 | tail -3; sudo launchctl kickstart -k system/com.apple.audio.coreaudiod || sudo killall coreaudiod || true; sleep 3
+          system_profiler SPAudioDataType | head -40
+          (perl -e 'alarm 25; exec @ARGV' ffmpeg -hide_banner -y -f avfoundation -capture_cursor 1 -framerate 30 -i "Capture screen 0" -t 4 -c:v libx264 -preset ultrafast -progress pipe:2 s.mp4 2>&1 | tail -40) || true
+          ffprobe -v error -show_entries stream=width,height,nb_frames,duration,r_frame_rate,avg_frame_rate,pix_fmt s.mp4 || true
+          screencapture -x shot.png; ls -la shot.png s.mp4 || true
+          ffmpeg -loglevel error -y -i s.mp4 -frames:v 1 f.png || true
+          pkg-config --version; which nasm cmake meson || true
+          ls /usr/local/lib/*.a /opt/homebrew/lib/*.a 2>/dev/null | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.os }}
+          path: |
+            *.png
+            *.mp4
