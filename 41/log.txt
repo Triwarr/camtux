@@ -1,2 +1,0 @@
-after dont save:
-exit 0
