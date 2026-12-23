@@ -1,0 +1,21 @@
+2026-12-23 10:44:56.488362+0000 0x881cf    Error       0x7389c              150    0    tccd: [com.apple.TCC:access] Request message contains a target_token to accessing_process (TCCDProcess: identifier=com.triwarr.camtux, pid=63866, auid=501, euid=501, binary
+2026-12-23 10:44:56.492501+0000 0x86f52    Default     0x7389d              425    0    tccd: [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=1778.173, attribution={accessing={TCCDProcess: identifier=com.triwarr.camtux, pid=63866, auid=501, euid=501, binary_
+2026-12-23 10:44:56.494348+0000 0x86f52    Default     0x7389d              425    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=1778.173, subject=com.triwarr.camtux,
+2026-12-23 10:44:56.495974+0000 0x86f52    Default     0x7389d              425    0    tccd: [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.triwarr.camtux, type: 0: 0x7f7e16023e10 at /Applications/CamTux.app
+	service="kTCCServiceMicrophone"
+2026-12-23 10:44:56.789867+0000 0x881fe    Default     0x7389e              425    0    tccd: [com.apple.TCC:access] AUTHREQ_CTX: msgID=1778.174, function=<private>, service=kTCCServiceMicrophone, preflight=no, query=1, client_dict=(null), daemon_dict=<private
+2026-12-23 10:44:56.789908+0000 0x881fe    Default     0x7389e              425    0    tccd: [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=1778.174, attribution={accessing={TCCDProcess: identifier=com.triwarr.camtux, pid=63866, auid=501, euid=501, binary_
+2026-12-23 10:44:56.791715+0000 0x881fe    Default     0x7389e              425    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=1778.174, subject=com.triwarr.camtux,
+2026-12-23 10:44:56.793234+0000 0x881fe    Default     0x7389e              425    0    tccd: [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.triwarr.camtux, type: 0: 0x7f7e1611f130 at /Applications/CamTux.app
+2026-12-23 10:44:56.795031+0000 0x881fe    Default     0x7389e              425    0    tccd: [com.apple.TCC:access] Failed to match existing code requirement for subject com.triwarr.camtux and service kTCCServiceMicrophone
+2026-12-23 10:44:56.802879+0000 0x881fe    Default     0x7389e              425    0    tccd: [com.apple.TCC:access] AUTHREQ_PROMPTING: msgID=1778.174, service=kTCCServiceMicrophone, subject=Sub:{com.triwarr.camtux}Resp:{TCCDProcess: identifier=com.triwarr.cam
+	service="kTCCServiceMicrophone"
+2026-12-23 10:47:25.914550+0000 0x89db8    Default     0x8e03b              150    0    tccd: [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=158.697, attribution={accessing={TCCDProcess: identifier=com.triwarr.camtux, pid=63866, auid=501, euid=501, binary_p
+2026-12-23 10:47:25.914600+0000 0x89db8    Default     0x8e03b              150    0    tccd: [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=158, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.fr
+2026-12-23 10:47:25.917858+0000 0x89db8    Default     0x8e03b              150    0    tccd: [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=158.697, subject=com.triwarr.camtux,
+BlackHole 2ch
+Null Audio Device
+BlackHole 2ch
+Null Audio Device
+BlackHole 2ch
+exit 0
