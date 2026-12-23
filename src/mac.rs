@@ -143,6 +143,32 @@ pub fn may_see_screen() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
 }
 
+/// From macOS 15 on there is a second question ("… is requesting to bypass the
+/// system private window picker"), when a program really looks at the screen,
+/// and again every few weeks. It is asked for here, while the user still
+/// chooses what to record, so that it doesn't end up in the recording.
+pub fn ask_early() {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    // SAFETY: a plain query.
+    if !version_is(15, 0) || !unsafe { CGPreflightScreenCaptureAccess() } || ASKED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut c = crate::proc::command("ffmpeg");
+        c.args(["-v", "quiet", "-f", "avfoundation", "-framerate", "30", "-i", "Capture screen 0:none", "-frames:v", "1", "-f", "null", "-"]);
+        let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    });
+}
+
+/// Bring CamTux in front of the other programs.
+pub fn come_forward() {
+    // SAFETY: called on the main thread; documented calls.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
+    }
+}
+
 /// Is this the CamTux of an app bundle?
 fn bundled() -> bool {
     app_bundle().is_some()

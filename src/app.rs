@@ -424,6 +424,9 @@ pub struct App {
     tools_rx: Option<Receiver<bool>>,
     /// The recording was stopped: bring the window back.
     restore_window: bool,
+    /// The window was brought back, and should be in front by then.
+    #[cfg(target_os = "macos")]
+    front_by: Option<Instant>,
     /// The window title as last set.
     title: String,
 
@@ -671,6 +674,8 @@ impl App {
             want_devices: false,
             tools_rx: None,
             restore_window: false,
+            #[cfg(target_os = "macos")]
+            front_by: None,
             title: String::new(),
             export_dialog: None,
             export_job: None,
@@ -1846,6 +1851,8 @@ impl App {
         self.want_devices = true;
         self.screens = if record::is_wayland() { vec![] } else { crate::system::screens() };
         self.rec_dialog = true;
+        #[cfg(target_os = "macos")]
+        crate::mac::ask_early();
     }
 
     /// Look for microphones, outputs and cameras in the background.
@@ -2076,6 +2083,21 @@ impl App {
         if std::mem::take(&mut self.restore_window) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            #[cfg(target_os = "macos")]
+            {
+                self.front_by = Some(Instant::now() + std::time::Duration::from_secs(2));
+            }
+        }
+        // (a window that is still on its way out of the Dock can't be focused)
+        #[cfg(target_os = "macos")]
+        if let Some(t) = self.front_by {
+            if Instant::now() > t || ctx.input(|i| i.viewport().focused == Some(true)) {
+                self.front_by = None;
+            } else {
+                crate::mac::come_forward();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
         }
         if let RecState::Countdown(until) = self.rec_state {
             if Instant::now() >= until {
@@ -3485,10 +3507,8 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             std::thread::spawn(move || {
                 // (until the window is out of the picture)
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                std::thread::sleep(std::time::Duration::from_millis(if cfg!(target_os = "macos") { 1000 } else { 600 }));
                 let _ = tx.send(record::picture_of_desktop());
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
             });
             self.area_rx = Some(rx);
@@ -3497,6 +3517,7 @@ impl App {
             && let Ok(r) = rx.try_recv()
         {
             self.area_rx = None;
+            self.restore_window = true;
             match r {
                 Ok((w, h, rgba, desk)) => {
                     let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);

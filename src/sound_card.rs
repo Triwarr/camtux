@@ -91,9 +91,20 @@ where
     T: cpal::SizedSample + Send + 'static,
     i16: cpal::FromSample<T>,
 {
+    // On a Mac that is very busy some sound can be left out; its clock tells.
+    #[cfg(target_os = "macos")]
+    let (mut next, frame) = (None::<cpal::StreamInstant>, 1.0 / (cfg.channels.max(1) as f64 * cfg.sample_rate.max(1) as f64));
     let stream = dev.build_input_stream::<T, _, _>(
         *cfg,
-        move |data: &[T], _| {
+        move |data: &[T], _info| {
+            #[cfg(target_os = "macos")]
+            {
+                let at = _info.timestamp().capture;
+                if next.is_some_and(|n| at.saturating_duration_since(n) > Duration::from_millis(15)) {
+                    let _ = tx.send(vec![]);
+                }
+                next = at.checked_add(Duration::from_secs_f64(data.len() as f64 * frame));
+            }
             let _ = tx.send(data.iter().map(|&s| s.to_sample::<i16>()).collect());
         },
         move |e| {
