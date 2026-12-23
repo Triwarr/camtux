@@ -1,3 +1,0 @@
-
-[1m[92m   Compiling[0m camtux v0.11.0 (/Users/runner/work/camtux/camtux)
-exit 1
