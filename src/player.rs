@@ -1004,6 +1004,8 @@ pub mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             let l = lock(&heard).clone();
+            // (where the clock has gone with the sound)
+            let start = gate.start().unwrap_or(start);
             let at = |i: usize| from + l[i].0.saturating_duration_since(start).as_secs_f64();
             let on = l.iter().position(|s| s.1.abs() > 0.1).expect("a tone");
             let off = l.iter().rposition(|s| s.1.abs() > 0.1).unwrap();
@@ -1211,9 +1213,12 @@ pub mod tests {
         let at = (l[turn].0 - start).as_secs_f64();
         assert!((1.0..3.0).contains(&at), "changed at {at}");
         assert!(l[turn..].iter().all(|x| x.1 < 0.0), "it went back");
+        let gave = gate.start().unwrap().saturating_duration_since(start).as_secs_f64();
         for x in l.iter().step_by(4000) {
             let (is, should) = ((x.1.abs() as f64 - 0.1) * 40.0 - 1.0, x.0.saturating_duration_since(start).as_secs_f64());
-            assert!((is - should).abs() < 0.08, "heard {is:.3} at {should:.3}");
+            // (on a busy computer this test's "sound card" is late, and the
+            // clock goes along with it)
+            assert!((-0.08 - gave.max(0.0)..0.08).contains(&(is - should)), "heard {is:.3} at {should:.3}, the clock gave way {gave:.3}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

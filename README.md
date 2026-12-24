@@ -235,8 +235,8 @@ double-click a point to remove it.
 
 | Module | Role |
 | --- | --- |
-| `model.rs` | Project, tracks, clips, annotations, zoom keys; split / ripple-cut; undo history |
-| `render.rs` | Compositor (tiny-skia): video frames, shapes, blur, zoom |
+| `model/` | The project: tracks, clips (`clip.rs`), texts and shapes, transitions, looks; editing (`edits.rs`), the project file (`file.rs`), undo (`history.rs`) |
+| `render/` | Compositor (tiny-skia): videos (`decoder.rs`, `videos.rs`), texts, cursor effects, looks and shapes (`paint.rs`), zoom and placing |
 | `text.rs` | Text: fonts and fallbacks, shaping, right-to-left, wrapping, emoji |
 | `player.rs` | Playback in step: one clock for picture and sound, the sound card |
 | `sound_in.rs` | The sound recorder: a second copy of CamTux that writes a microphone or an output to a file |
@@ -248,7 +248,7 @@ double-click a point to remove it.
 | `preview.rs` | Background threads rendering preview frames: quick ones for scrubbing and playback, exact ones when the playhead rests |
 | `update.rs` | Updates from GitHub releases: check, download, checksum, install, restart |
 | `proxy.rs` | Preview copies of videos: built in the background, cached, cleaned up |
-| `export.rs` | Audio mix graph (ffmpeg filter_complex: speed, envelopes, effects), click sounds, all exports, silence detection, audio preview |
+| `export/` | Exports (`video.rs`), the sound mix as an ffmpeg graph (`mix.rs`), click sounds (`clicks.rs`), the sound of playback (`heard.rs`) |
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
@@ -262,7 +262,8 @@ double-click a point to remove it.
 | `links.rs`, `log.rs` | Opening web pages, problem reports; the log with timings and the kind of computer |
 | `guide.rs` | The user guide inside CamTux (from `docs/guide`), and the "?" marks |
 | `pack.rs` | A project with all its media in one file: packing, unpacking |
-| `app.rs`, `timeline.rs`, `canvas.rs`, `panels.rs` | egui user interface |
+| `app/` | The editor: state (`mod.rs`), one frame (`frame.rs`), playback, editing, recording, importing, project files, exporting, menus and top bar (`toolbar.rs`), shortcuts, dialogs |
+| `timeline.rs`, `canvas.rs`, `panels.rs` | The timeline, the canvas, the panels at the sides |
 
 Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos folder) as separate files
 (`screen.mp4`, `microphone.wav`, `system-audio.wav`, `webcam.mp4`).

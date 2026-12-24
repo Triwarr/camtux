@@ -1,0 +1,1053 @@
+//! The window as somebody uses it: the mouse and the keyboard, and what is on the
+//! screen afterwards.
+
+use super::*;
+use eframe::App as _;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
+
+struct User {
+    a: App,
+    ctx: egui::Context,
+    t: f64,
+    at: Pos2,
+    mods: Modifiers,
+    /// Every text on the screen, and where.
+    seen: Vec<(String, egui::Rect)>,
+    size: egui::Vec2,
+    tessellate: bool,
+    triangles: usize,
+    _g: std::sync::MutexGuard<'static, ()>,
+}
+
+const NONE: Modifiers = Modifiers::NONE;
+const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
+
+impl User {
+    fn new() -> Self {
+        let g = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = std::env::temp_dir().join(format!("camtux-user-test-{}", std::process::id()));
+        crate::extras::STATE_OVERRIDE.with(|s| *s.borrow_mut() = Some(state));
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut a = App::new(&cc, vec![]);
+        (a.recover, a.recover_lock) = (None, None);
+        a.project.add_track();
+        let mut u = User { a, ctx, t: 0.0, at: pos2(5.0, 5.0), mods: NONE, seen: vec![], size: egui::vec2(1440.0, 900.0), tessellate: false, triangles: 0, _g: g };
+        u.wait(4);
+        u
+    }
+    fn step(&mut self, mut events: Vec<Event>) {
+        self.t += 1.0 / 60.0;
+        events.insert(0, Event::ModifiersChanged(self.mods));
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.t), events, focused: true, ..Default::default() };
+        let mut f = eframe::Frame::_new_kittest();
+        let mut o = self.ctx.run_ui(input, |ui| {
+            let c = ui.ctx().clone();
+            self.a.logic(&c, &mut f);
+            self.a.ui(ui, &mut f);
+        });
+        o.textures_delta.clear();
+        if self.tessellate {
+            self.triangles = self.ctx.tessellate(o.shapes.clone(), 1.0).iter().map(|p| if let egui::epaint::Primitive::Mesh(m) = &p.primitive { m.indices.len() / 3 } else { 0 }).sum();
+        }
+        self.seen.clear();
+        fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                egui::Shape::Text(t) => {
+                    let r = t.visual_bounding_rect();
+                    if clip.intersects(r) {
+                        out.push((t.galley.text().to_string(), r));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for s in &o.shapes {
+            walk(&s.shape, s.clip_rect, &mut self.seen);
+        }
+    }
+    fn wait(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.step(vec![]);
+        }
+    }
+    fn mv(&mut self, p: Pos2) {
+        self.at = p;
+        self.step(vec![Event::PointerMoved(p)]);
+    }
+    fn button(&mut self, b: PointerButton, pressed: bool) {
+        self.step(vec![Event::PointerButton { pos: self.at, button: b, pressed, modifiers: self.mods }]);
+    }
+    fn click(&mut self, p: Pos2) {
+        self.mv(p);
+        self.button(PointerButton::Primary, true);
+        self.button(PointerButton::Primary, false);
+        self.t += 0.6; // (not a double click with the next one)
+        self.wait(2);
+    }
+    fn drag_with(&mut self, b: PointerButton, from: Pos2, to: Pos2) {
+        self.grab(b, from, to);
+        self.button(b, false);
+        self.t += 0.6;
+        self.wait(2);
+    }
+    fn grab(&mut self, b: PointerButton, from: Pos2, to: Pos2) {
+        self.mv(from);
+        self.button(b, true);
+        for i in 1..=6 {
+            self.mv(from + (to - from) * (i as f32 / 6.0));
+        }
+    }
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.drag_with(PointerButton::Primary, from, to);
+    }
+    fn key(&mut self, key: Key, m: Modifiers) {
+        self.mods = m;
+        for pressed in [true, false] {
+            self.step(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: m }]);
+        }
+        self.mods = NONE;
+        self.wait(2);
+    }
+    fn type_text(&mut self, s: &str) {
+        for c in s.chars() {
+            self.step(vec![Event::Text(c.to_string())]);
+        }
+    }
+    /// Where a text stands on the screen.
+    #[track_caller]
+    fn find(&self, s: &str) -> Pos2 {
+        self.seen.iter().find(|x| x.0 == s).unwrap_or_else(|| panic!("no {s:?} on the screen: {:?}", self.seen.iter().map(|s| &s.0).collect::<Vec<_>>())).1.center()
+    }
+    /// What stands to the right of a label.
+    #[track_caller]
+    fn beside(&self, s: &str) -> Pos2 {
+        let l = self.seen.iter().find(|x| x.0 == s).unwrap_or_else(|| panic!("no {s:?}")).1;
+        self.seen.iter().filter(|x| x.1.left() > l.right() && (x.1.center().y - l.center().y).abs() < 8.0).min_by(|a, b| a.1.left().total_cmp(&b.1.left())).unwrap().1.center()
+    }
+    /// The one that is furthest down (a tile, not the search box above).
+    fn lowest(&self, s: &str) -> egui::Rect {
+        self.seen.iter().filter(|x| x.0 == s).max_by(|a, b| a.1.top().total_cmp(&b.1.top())).unwrap_or_else(|| panic!("no {s:?} on the screen: {:?}", self.seen.iter().map(|s| &s.0).collect::<Vec<_>>())).1
+    }
+    fn sees(&self, s: &str) -> bool {
+        self.seen.iter().any(|x| x.0.contains(s))
+    }
+    fn text(&mut self, text: &str, track: usize, start: f64, dur: f64) -> Id {
+        let mut c = self.a.project.make_clip(ClipContent::Text(TextAnn { text: text.into(), ..Default::default() }), start, dur);
+        let id = c.id;
+        c.start = start;
+        self.a.project.tracks[track].clips.push(c);
+        self.wait(1);
+        // (that is not one of the user's edits)
+        self.a.history.clear();
+        self.a.saved = self.a.project.clone();
+        self.wait(1);
+        id
+    }
+    /// A place on the timeline.
+    fn tl(&self, t: f64, track: usize) -> Pos2 {
+        let m = self.a.tl_map.as_ref().unwrap();
+        pos2(m.x(t), m.y(track))
+    }
+    fn clip(&self, id: Id) -> &Clip {
+        self.a.project.clip(id).unwrap()
+    }
+    fn words(&self, id: Id) -> String {
+        match &self.clip(id).content {
+            ClipContent::Text(t) => t.text.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// A number typed for one clip never ends up in another one.
+#[test]
+fn typed_numbers_stay_with_their_clip() {
+    let mut u = User::new();
+    let (a, b) = (u.text("A", 0, 0.0, 5.0), u.text("B", 1, 0.0, 5.0));
+    u.click(u.tl(2.0, 0));
+    assert_eq!(u.a.selected, Some(a));
+    let field = u.find("5.00");
+    u.click(field);
+    u.key(Key::A, CTRL);
+    u.type_text("2");
+    // no Enter: straight on to the other clip
+    u.click(u.tl(3.0, 1));
+    assert_eq!(u.a.selected, Some(b));
+    assert!((u.clip(a).duration - 2.0).abs() < 1e-6 && (u.clip(b).duration - 5.0).abs() < 1e-6, "A {} B {}", u.clip(a).duration, u.clip(b).duration);
+    // one step back brings back A's length, and nothing else
+    u.key(Key::Z, CTRL);
+    assert!((u.clip(a).duration - 5.0).abs() < 1e-6);
+}
+
+/// Issues #3 and #4: on a computer where every helper program takes a
+/// second and more to start (busy, or a virus scanner looks at each), the
+/// window never stands still, and what plays stays in step over the cuts.
+#[test]
+fn slow_helpers_dont_break_playback() {
+    let dir = std::env::temp_dir().join(format!("camtux-slow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // (`media::test_delay` holds up everything about this file)
+    let v = dir.join("takes-long-1200.mp4");
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=30,geq=lum='16+floor(T)*7':cb=128:cr=128", "-f", "lavfi", "-i", "sine=d=30", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    let mut u = User::new();
+    let mut m = media::probe(&v, 900).unwrap();
+    m.id = u.a.project.new_id();
+    media::forget_facts(&v);
+    let id = m.id;
+    u.a.project.media.push(m);
+    // every clip begins somewhere else in the file: second 4, 9, 14…
+    for i in 0..5 {
+        let mut c = u.a.project.make_clip(ClipContent::Media { media_id: id }, i as f64 * 2.0, 2.0);
+        c.src_in = 4.0 + i as f64 * 5.0;
+        u.a.project.tracks[0].clips.push(c);
+    }
+    let from = Instant::now();
+    u.key(Key::Space, NONE);
+    let (mut longest, mut last, mut wrong, mut seen, mut serial) = (0.0f64, Instant::now(), vec![], 0, 0);
+    let mut said = false;
+    while u.a.playing.is_some() && from.elapsed().as_secs() < 60 {
+        u.wait(1);
+        said |= u.sees("Getting ready to play");
+        longest = longest.max(last.elapsed().as_secs_f64());
+        last = Instant::now();
+        if u.a.gate.is_none()
+            && u.a.playing.is_some()
+            && let Some(f) = u.a.preview.latest.lock().unwrap().as_ref()
+            && f.serial > serial
+        {
+            serial = f.serial;
+            seen += 1;
+            // which second of the file is it, and which should it be?
+            let i = ((f.h / 2 * f.w + f.w / 2) * 4) as usize;
+            let is = (f.rgba[i] as f64 * 219.0 / 255.0 / 7.0).round();
+            let should = |t: f64| (4.0 + (t / 2.0).floor() * 5.0 + t % 2.0).floor();
+            if ![-0.15, 0.0, 0.1].iter().any(|d| (is - should((f.t + d).clamp(0.0, 9.99))).abs() < 0.6) {
+                wrong.push((f.t, is));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eprintln!("SLOW: {:.1} s for 10 s, {seen} pictures, {} wrong, the window stood still for {longest:.2} s at most", from.elapsed().as_secs_f64(), wrong.len());
+    assert!(u.a.playing.is_none() && u.a.playhead > 9.9, "never came to the end: {}", u.a.playhead);
+    assert!(said, "nothing said that it takes a moment");
+    assert!(longest < 0.8, "the window stood still for {longest} s");
+    assert!(seen > 60 && wrong.len() * 8 < seen, "{} of {seen} pictures were of another moment: {wrong:?}", wrong.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An hour of recording in pieces, with sound on three tracks, texts and
+/// boxes: what one picture of the window costs while the mouse does this
+/// and that. (Issue #3.)
+fn long_project(u: &mut User) {
+    let p = &mut u.a.project;
+    p.tracks.clear();
+    for _ in 0..6 {
+        p.add_track();
+    }
+    for (t, kind) in [(0, MediaKind::Video), (1, MediaKind::Audio), (2, MediaKind::Audio)] {
+        let id = p.new_id();
+        p.media.push(MediaItem { id, path: format!("/nowhere/{id}.mp4").into(), kind, duration: 3600.0, width: 1920, height: 1080, has_audio: true, cursor_log: None, cursor_layer: false });
+        for i in 0..60 {
+            let mut c = p.make_clip(ClipContent::Media { media_id: id }, i as f64 * 60.0, 60.0);
+            c.src_in = i as f64 * 60.0;
+            c.envelope = vec![(c.src_in + 5.0, 1.0), (c.src_in + 9.0, 0.4), (c.src_in + 30.0, 1.0)];
+            p.tracks[t].clips.push(c);
+        }
+        u.a.peaks.insert(id, Arc::new((0..360_000).map(|i| ((i as f32 * 0.37).sin() * 0.5 + 0.5) * 0.8).collect()));
+        u.a.asked_assets.insert((id, format!("/nowhere/{id}.mp4").into()));
+    }
+    for i in 0..200 {
+        u.text(&format!("Text {i}"), 3 + i % 3, (i / 3) as f64 * 20.0, 6.0);
+    }
+    u.a.saved = u.a.project.clone();
+    u.a.frame_base = u.a.project.clone();
+    u.wait(3);
+}
+
+#[test]
+fn editing_is_quick() {
+    let mut u = User::new();
+    long_project(&mut u);
+    u.tessellate = true;
+    // (milliseconds: the middle one, and the worst)
+    let cost = |what: &str, pps: f32, u: &mut User, f: &mut dyn FnMut(&mut User, usize)| {
+        u.a.pps = pps;
+        u.wait(2);
+        let mut v: Vec<f64> = (0..60)
+            .map(|i| {
+                let from = Instant::now();
+                f(u, i);
+                from.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        eprintln!("EDIT {what} at {pps}: {:.2} ms, at most {:.2}, {} triangles", v[30], v[59], u.triangles);
+        v[30]
+    };
+    let mut all = vec![];
+    for pps in [0.35, 4.0, 60.0] {
+        all.push(cost("moving the mouse", pps, &mut u, &mut |u, i| u.mv(u.tl(100.0 + i as f64, 1))));
+        all.push(cost("standing still", pps, &mut u, &mut |u, _| u.step(vec![])));
+    }
+    // none of that has anything drawn again
+    let asked = u.a.preview.requests();
+    u.wait(3);
+    for i in 0..20 {
+        u.mv(u.tl(50.0 + i as f64, 2));
+    }
+    assert_eq!(u.a.preview.requests(), asked, "moving the mouse draws the video's picture again");
+    let from = u.tl(1.0, 0);
+    u.a.pps = 4.0;
+    u.wait(2);
+    u.mv(from);
+    u.button(PointerButton::Primary, true);
+    all.push(cost("dragging a clip", 4.0, &mut u, &mut |u, i| u.mv(from + egui::vec2(i as f32 * 3.0, 0.0))));
+    u.button(PointerButton::Primary, false);
+    all.push(cost("zooming", 4.0, &mut u, &mut |u, i| {
+        u.a.pps = 4.0 + i as f32 * 0.5;
+        u.step(vec![]);
+    }));
+    // (a debug build on a busy test computer: only what is far off)
+    assert!(all.iter().all(|c| *c < 40.0), "{all:?}");
+}
+
+/// Typing, then moving something: two steps to undo, and the keyboard is
+/// the editor's again.
+#[test]
+fn typing_is_a_step_of_its_own() {
+    let mut u = User::new();
+    let (a, b) = (u.text("first", 0, 0.0, 6.0), u.text("second", 1, 0.0, 6.0));
+    u.click(u.tl(3.0, 0));
+    // (the text box in Properties)
+    let boxes: Vec<_> = u.seen.iter().filter(|s| s.0 == "first").map(|s| s.1).collect();
+    let r = boxes.iter().find(|r| r.left() > 1000.0).expect("the text box").center();
+    u.click(r);
+    u.key(Key::A, CTRL);
+    u.type_text("hello");
+    assert_eq!(u.words(a), "hello");
+    // drag the other clip along the timeline right away
+    u.drag(u.tl(3.0, 1), u.tl(5.0, 1));
+    assert!((u.clip(b).start - 2.0).abs() < 0.3, "{}", u.clip(b).start);
+    // the space bar plays, it doesn't type
+    u.key(Key::Space, NONE);
+    assert!(u.a.playing.is_some());
+    u.key(Key::Space, NONE);
+    assert_eq!(u.words(a), "hello");
+    u.key(Key::Z, CTRL);
+    assert_eq!((u.clip(b).start, u.words(a).as_str()), (0.0, "hello"));
+    u.key(Key::Z, CTRL);
+    assert_eq!(u.words(a), "first");
+    // Ctrl+Z in the other clip's text box doesn't bring in this one's
+    u.click(u.tl(3.0, 1));
+    let r = u.seen.iter().filter(|s| s.0 == "second").map(|s| s.1).find(|r| r.left() > 1000.0).unwrap().center();
+    u.click(r);
+    u.key(Key::Z, CTRL);
+    assert_eq!(u.words(b), "second");
+}
+
+/// Del takes away what was picked last.
+#[test]
+fn delete_means_what_was_just_picked() {
+    let mut u = User::new();
+    let a = u.text("A", 0, 0.0, 9.0);
+    u.click(u.tl(3.0, 0));
+    u.a.left_tab = LeftTab::Effects;
+    let z = u.a.project.new_id();
+    u.a.project.zooms.push(ZoomKey { id: z, time: 1.0, ramp: 1.0, scale: 2.0, cx: 900.0, cy: 500.0, auto: false });
+    u.a.selected_zoom = Some(z);
+    u.wait(2);
+    u.key(Key::Delete, NONE);
+    assert!(u.a.project.zooms.is_empty() && u.a.project.clip(a).is_some(), "the clip went instead of the zoom");
+    // a range, then something new: the new one goes, not the range
+    u.a.left_tab = LeftTab::Media;
+    u.drag(u.tl(1.0, 2), u.tl(4.0, 2));
+    assert!(u.a.range.is_some());
+    u.a.add_annotation(ClipContent::Text(TextAnn::default()));
+    u.wait(2);
+    let new = u.a.selected.unwrap();
+    u.key(Key::Delete, NONE);
+    assert!(u.a.project.clip(new).is_none() && (u.clip(a).duration - 9.0).abs() < 1e-6);
+    // and a range with Shift+Del closes its gap
+    u.drag(u.tl(1.0, 2), u.tl(4.0, 2));
+    u.key(Key::Delete, SHIFT);
+    assert!((u.a.project.duration() - 6.0).abs() < 0.3, "{}", u.a.project.duration());
+}
+
+/// Esc while dragging puts everything back; the right button moves
+/// nothing.
+#[test]
+fn drags_can_be_called_off() {
+    let mut u = User::new();
+    let a = u.text("A", 0, 1.0, 5.0);
+    let before = u.a.project.clone();
+    // moving, and trimming
+    for (from, to) in [(3.0, 7.0), (5.97, 4.0), (1.03, 2.5)] {
+        u.grab(PointerButton::Primary, u.tl(from, 0), u.tl(to, 0));
+        u.key(Key::Escape, NONE);
+        u.button(PointerButton::Primary, false);
+        u.wait(2);
+        assert!(u.a.project == before, "from {from}: {:?}", (u.clip(a).start, u.clip(a).duration));
+    }
+    u.key(Key::Z, CTRL);
+    assert!(u.a.project == before, "an undo step was left");
+    u.drag_with(PointerButton::Secondary, u.tl(3.0, 0), u.tl(3.0, 0) + egui::vec2(40.0, 3.0));
+    assert!(u.a.project == before, "the right button moved it");
+    // trimming for real still works
+    u.key(Key::Escape, NONE);
+    u.drag(u.tl(5.97, 0), u.tl(4.0, 0));
+    assert!((u.clip(a).duration - 3.0).abs() < 0.2, "{}", u.clip(a).duration);
+}
+
+/// Nothing changes on a locked track, whichever way it is tried.
+#[test]
+fn a_locked_track_is_locked() {
+    let mut u = User::new();
+    let a = u.text("A", 0, 1.0, 5.0);
+    u.a.project.tracks[0].locked = true;
+    u.wait(2);
+    let before = u.a.project.clone();
+    u.click(u.tl(3.0, 0));
+    assert_eq!(u.a.selected, Some(a));
+    for k in [Key::S, Key::Delete, Key::Backspace] {
+        u.key(k, NONE);
+    }
+    u.key(Key::Delete, SHIFT);
+    u.key(Key::X, CTRL);
+    u.drag(u.tl(3.0, 0), u.tl(6.0, 0));
+    // straight at the clip, as a panel would
+    u.a.project.clip_mut(a).unwrap().opacity = 0.3;
+    u.wait(2);
+    assert!(u.a.project == before);
+    assert!(u.a.status.contains("locked"), "{}", u.a.status);
+    // unlocked it moves again
+    u.a.project.tracks[0].locked = false;
+    u.wait(2);
+    u.drag(u.tl(3.0, 0), u.tl(6.0, 0));
+    assert!(u.clip(a).start > 3.0);
+}
+
+/// Two clips that touch: clicking just right of the seam is about the
+/// right one.
+#[test]
+fn the_seam_belongs_to_both() {
+    let mut u = User::new();
+    let (a, b) = (u.text("A", 0, 0.0, 4.0), u.text("B", 0, 4.0, 4.0));
+    let s = u.tl(4.0, 0);
+    u.click(s + egui::vec2(1.0, 0.0));
+
+    assert_eq!(u.a.selected, Some(b));
+    u.click(s - egui::vec2(1.0, 0.0));
+    assert_eq!(u.a.selected, Some(a));
+    u.drag(s + egui::vec2(2.0, 0.0), u.tl(5.0, 0));
+    assert!((u.clip(b).start - 5.0).abs() < 0.2 && (u.clip(a).duration - 4.0).abs() < 1e-6);
+}
+
+/// Ctrl+S while a number is being typed saves that number.
+#[test]
+fn saving_counts_what_is_being_typed() {
+    let mut u = User::new();
+    let a = u.text("A", 0, 0.0, 5.0);
+    let f = std::env::temp_dir().join(format!("camtux-typed-{}.camtux", std::process::id()));
+    u.a.path = Some(f.clone());
+    u.click(u.tl(2.0, 0));
+    u.click(u.find("5.00"));
+    u.key(Key::A, CTRL);
+    u.type_text("3");
+    u.key(Key::S, CTRL);
+    u.wait(3);
+    assert!((Project::load(&f).unwrap().clip(a).unwrap().duration - 3.0).abs() < 1e-6);
+    assert!(!u.a.dirty());
+    let _ = std::fs::remove_file(&f);
+}
+
+/// Files dropped together keep their order, also when the first takes
+/// longest to read, one can't be read and one is in the project already.
+#[test]
+fn dropped_files_keep_their_order() {
+    let mut u = User::new();
+    let d = std::env::temp_dir().join(format!("camtux-order-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let mut files = vec![];
+    for (i, secs) in [3, 1, 2, 1].into_iter().enumerate() {
+        let f = d.join(format!("{i}.wav"));
+        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", &format!("sine=d={secs}")]).arg(&f).status().unwrap().success());
+        files.push(f);
+    }
+    std::fs::write(d.join("bad.wav"), b"nothing").unwrap();
+    // the last one is known already: it is ready first
+    u.a.import_paths(vec![files[3].clone()], None);
+    let done = |u: &mut User| {
+        let t = Instant::now();
+        while u.a.importing > 0 && t.elapsed().as_secs() < 20 {
+            u.wait(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    done(&mut u);
+    u.a.import_paths(vec![files[0].clone(), files[1].clone(), d.join("bad.wav"), files[2].clone(), files[3].clone()], Some((1.0, 0)));
+    done(&mut u);
+    let mut got: Vec<(f64, String)> = u.a.project.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start, u.a.project.media(c.media_id().unwrap()).unwrap().name())).collect();
+    got.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let want = [(1.0, "0.wav"), (4.0, "1.wav"), (5.0, "2.wav"), (7.0, "3.wav")];
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert!(got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 0.05 && g.1 == w.1), "{got:?}");
+    assert!(u.a.error.as_ref().is_some_and(|e| e.contains("bad.wav")));
+    // Media shows them as they were chosen too
+    let names = |u: &User| u.a.project.media.iter().map(|m| m.name()).collect::<Vec<_>>();
+    assert_eq!(names(&u), ["3.wav", "0.wav", "1.wav", "2.wav"]);
+    // `camtux 2.wav 0.wav 1.wav`, also when CamTux runs already
+    drop(u); // (one at a time)
+    let mut u = User::new();
+    u.a.open_files(vec![files[2].clone(), files[0].clone(), files[1].clone()]);
+    done(&mut u);
+    assert_eq!(names(&u), ["2.wav", "0.wav", "1.wav"]);
+    let on: Vec<(i32, String)> = u.a.project.tracks[0].clips.iter().map(|c| (c.start.round() as i32, u.a.project.media(c.media_id().unwrap()).unwrap().name())).collect();
+    assert_eq!(on, [(0, "2.wav".into()), (2, "0.wav".into()), (5, "1.wav".into())]);
+    // another file in the place of one, and back: its waveform follows
+    let id = u.a.project.media[0].id;
+    u.wait(2);
+    let before = u.a.peaks[&id].len();
+    u.a.relink(id, &files[0]).unwrap();
+    done(&mut u);
+    u.wait(2);
+    assert!(u.a.peaks[&id].len() > before, "the other file's");
+    assert!(u.a.error.take().is_some_and(|e| e.contains("Is it the right one?")));
+    u.wait(2);
+    u.key(Key::Z, CTRL);
+    done(&mut u);
+    assert_eq!((names(&u)[0].as_str(), u.a.peaks[&id].len()), ("2.wav", before));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A recording lands as one: lined up, linked, and undone in one step.
+#[test]
+fn a_recording_arrives_whole() {
+    use record::{RecordedFiles, Source, Take};
+    let mut u = User::new();
+    let d = std::env::temp_dir().join(format!("camtux-arrive-{}", std::process::id())).join("recording-2026-12-22_14-05-31");
+    std::fs::create_dir_all(&d).unwrap();
+    let make = |f: &str, args: &[&str]| {
+        let p = d.join(f);
+        assert!(crate::media::ffmpeg().arg("-y").args(args).arg(&p).status().unwrap().success());
+        p
+    };
+    let screen = make("screen.mp4", &["-f", "lavfi", "-i", "color=red:s=1366x768:r=60:d=4", "-pix_fmt", "yuv420p"]);
+    let again = make("screen-2.mp4", &["-f", "lavfi", "-i", "color=red:s=1366x768:r=60:d=2", "-pix_fmt", "yuv420p"]);
+    let mic = make("microphone.wav", &["-f", "lavfi", "-i", "sine=d=7"]);
+    let sys = make("system-audio.wav", &["-f", "lavfi", "-i", "sine=d=6"]);
+    let take = |source, file: &PathBuf, offset, speed| Take { source, file: file.clone(), offset, speed };
+    u.a.rec_settings.fps = 60;
+    let before = u.a.project.clone();
+    // (the microphone began 0.4 s before the screen, the system 0.1 after)
+    u.a.import_recording(RecordedFiles { dir: d.clone(), takes: vec![take(Source::Microphone, &mic, 0.0, 1.0002), take(Source::Screen, &screen, 0.4, 1.0), take(Source::System, &sys, 0.5, 1.0), take(Source::Screen, &again, 5.0, 1.0)], troubles: vec!["Screen stopped".into()] });
+    assert!(u.a.recording_busy());
+    let t = Instant::now();
+    while u.a.recording_busy() && t.elapsed().as_secs() < 20 {
+        u.wait(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let p = &u.a.project;
+    assert_eq!((p.width, p.height, p.fps), (1366, 768, 60));
+    assert_eq!(p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "Microphone", "System audio"]);
+    let at = |t: usize, c: usize| (p.tracks[t].clips[c].start, p.tracks[t].clips[c].src_in);
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+    assert!(near(at(0, 0), (0.0, 0.0)) && near(at(0, 1), (4.6, 0.0)) && near(at(1, 0), (0.0, 0.4)) && near(at(2, 0), (0.1, 0.0)), "{:?}", [at(0, 0), at(0, 1), at(1, 0), at(2, 0)]);
+    assert_eq!(p.linked(p.tracks[0].clips[0].id).len(), 3);
+    assert_eq!((u.a.selected, u.a.playhead), (Some(p.tracks[0].clips[0].id), 0.0));
+    assert_eq!(p.media[0].name(), "Screen 12-22 14:05");
+    assert!(u.a.error.as_ref().is_some_and(|e| e.contains("Screen stopped")));
+    u.a.error = None;
+    u.wait(2);
+    u.key(Key::Z, CTRL);
+    assert!(u.a.project == before, "one step back takes all of it");
+    let _ = std::fs::remove_dir_all(d.parent().unwrap());
+}
+
+/// Esc calls off the countdown; Ctrl+R opens the window with choices.
+#[test]
+fn a_recording_can_be_called_off() {
+    let mut u = User::new();
+    u.key(Key::R, CTRL);
+    assert!(u.a.rec_dialog && matches!(u.a.rec_state, RecState::Idle));
+    u.key(Key::Escape, NONE);
+    assert!(!u.a.rec_dialog);
+    u.a.begin_recording();
+    u.wait(2);
+    assert!(matches!(u.a.rec_state, RecState::Countdown(_)));
+    u.key(Key::Escape, NONE);
+    assert!(matches!(u.a.rec_state, RecState::Idle));
+    assert!(u.a.rec_rx.is_none() && u.a.rec_at.is_none());
+}
+
+/// Captions: on top, one set, and readable at once.
+#[test]
+fn captions_are_on_top_and_there_once() {
+    let mut u = User::new();
+    u.text("bottom", 0, 0.0, 10.0);
+    let lines = |n: usize| Some((0..n).map(|i| (i as f64 * 2.0, i as f64 * 2.0 + 2.0, format!("line {i}"))).collect::<Vec<_>>());
+    u.a.add_caption(lines(4));
+    // something new covers them; then they are made again
+    let ti = u.a.project.add_track();
+    u.text("cover", ti, 0.0, 10.0);
+    u.a.add_caption(lines(5));
+    let caps = u.a.captions();
+    assert_eq!(caps.len(), 5, "{caps:?}");
+    let track = u.a.project.tracks.iter().position(|t| t.name == "Captions").unwrap();
+    assert_eq!(track, u.a.project.tracks.len() - 1);
+    assert_eq!(u.a.project.tracks[track].clips.len(), 5);
+    // ones that overlap stay on that track
+    u.a.add_caption(Some(vec![(0.0, 3.0, "a".into()), (2.0, 5.0, "b".into()), (2.0, 5.0, "c".into())]));
+    assert!(u.a.project.tracks.iter().filter(|t| t.name != "Captions").all(|t| t.clips.iter().all(|c| !matches!(&c.content, ClipContent::Text(t) if t.caption))));
+}
+
+/// The shortcuts window opens with F1, reads the right way round and
+/// closes with Esc.
+#[test]
+fn the_shortcuts_window_reads_well() {
+    let mut u = User::new();
+    u.key(Key::F1, NONE);
+    u.wait(3);
+    assert!(u.sees("Split"), "{:?}", u.seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+    // "Ctrl" stands left of "S" ("⌘" on a Mac)
+    let ctrl: Vec<_> = u.seen.iter().filter(|s| s.0 == if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }).map(|s| s.1).collect();
+    let s: Vec<_> = u.seen.iter().filter(|s| s.0 == "S").map(|s| s.1).collect();
+    assert!(ctrl.iter().any(|c| s.iter().any(|s| (s.center().y - c.center().y).abs() < 4.0 && s.left() > c.right() && s.left() - c.right() < 40.0)), "{ctrl:?} {s:?}");
+    u.key(Key::Escape, NONE);
+    assert!(!u.a.show_shortcuts);
+}
+
+/// The picture stays where it is, whatever is selected.
+#[test]
+fn nothing_jumps_when_a_clip_is_selected() {
+    let mut u = User::new();
+    u.text("A", 0, 0.0, 5.0);
+    u.wait(5);
+    let (canvas, clip) = (u.a.canvas_rect, u.tl(2.0, 0));
+    u.click(clip);
+    u.wait(5);
+    assert_eq!(u.a.canvas_rect, canvas);
+    assert_eq!(u.tl(2.0, 0), clip, "the clip moved away from under the mouse");
+    for tab in [LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
+        u.a.left_tab = tab;
+        u.wait(4);
+        assert_eq!(u.a.canvas_rect, canvas, "changed by a tab");
+    }
+}
+
+/// Double-clicking a text on the picture: type right away.
+#[test]
+fn double_click_a_text_to_change_it() {
+    let mut u = User::new();
+    let a = u.text("old", 0, 0.0, 5.0);
+    let c = pos2(720.0, 330.0);
+    u.wait(2);
+    // (find it: it is in the middle of the canvas)
+    let mid = u.a.canvas_rect.map(|r| r.center()).unwrap_or(c);
+    u.mv(mid);
+    for _ in 0..2 {
+        u.button(PointerButton::Primary, true);
+        u.button(PointerButton::Primary, false);
+    }
+    u.wait(3);
+    assert_eq!(u.a.selected, Some(a));
+    u.key(Key::A, CTRL);
+    u.type_text("new");
+    assert_eq!(u.words(a), "new");
+}
+
+/// A new project starts at the beginning of the timeline.
+#[test]
+fn a_new_project_is_in_view() {
+    let mut u = User::new();
+    u.text("far", 0, 500.0, 5.0);
+    u.a.seek(502.0);
+    u.wait(5);
+    assert!(u.a.scroll_x > 100.0);
+    u.a.saved = u.a.project.clone();
+    u.key(Key::N, CTRL);
+    assert_eq!((u.a.scroll_x, u.a.playhead), (0.0, 0.0));
+}
+
+/// F: the frozen picture is what was on the screen, pointer included, and
+/// an edit elsewhere meanwhile doesn't matter.
+#[test]
+fn freezing_a_frame() {
+    let dir = std::env::temp_dir().join(format!("camtux-freeze-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = dir.join("v.mp4");
+    assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=c=0x204080:s=320x180:r=10:d=3", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]).arg(&v).status().unwrap().success());
+    let mut u = User::new();
+    let m = crate::media::probe(&v, 500).unwrap();
+    u.a.project.media.push(m);
+    let mut c = u.a.project.make_clip(ClipContent::Media { media_id: 500 }, 0.0, 3.0);
+    c.look.crop = [10.0, 0.0, 0.0, 0.0];
+    let id = c.id;
+    u.a.project.tracks[0].clips.push(c);
+    u.a.selected = Some(id);
+    u.a.playhead = 1.0;
+    u.wait(2);
+    u.key(Key::F, NONE);
+    u.text("meanwhile", 1, 8.0, 1.0);
+    for _ in 0..400 {
+        if u.a.jobs.freeze.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        u.wait(1);
+    }
+    assert!(u.a.error.is_none(), "{:?}", u.a.error);
+    let f = u.a.project.clip(u.a.selected.unwrap()).unwrap().clone();
+    assert_eq!((f.start, f.duration, f.look.crop[0]), (1.0, 3.0, 10.0));
+    let pic = u.a.project.media(f.media_id().unwrap()).unwrap().clone();
+    assert_eq!((pic.width, pic.height), (320, 180));
+    let px = tiny_skia::Pixmap::load_png(&pic.path).unwrap().pixel(160, 90).unwrap();
+    for (is, want) in [px.red(), px.green(), px.blue()].into_iter().zip([0x20i32, 0x40, 0x80]) {
+        assert!((is as i32 - want).abs() <= 6, "{px:?}");
+    }
+    assert_eq!(u.a.project.tracks[0].clips.len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A transition dragged from its panel lands on the end of the clip that
+/// is nearest, a library item where it's dropped.
+#[test]
+fn dragging_from_the_panels() {
+    let mut u = User::new();
+    // (room for a row of tiles, whatever the font)
+    u.size.y = 1200.0;
+    u.wait(3);
+    let id = u.text("one", 0, 1.0, 4.0);
+    u.a.left_tab = LeftTab::Transitions;
+    u.wait(5);
+    // (a short name: long ones are shortened under the tile)
+    let kind = crate::model::TransitionKind::ALL.iter().copied().filter(|k| *k != u.a.trans_kind).min_by_key(|k| k.label().len()).unwrap();
+    let name = kind.label();
+    u.a.trans_search = name.to_string();
+    u.wait(3);
+    let from = u.lowest(name).center() - egui::vec2(0.0, 30.0);
+    u.drag(from, u.tl(4.6, 0));
+    let c = u.a.project.clip(id).unwrap();
+    assert!(c.trans_out.is_some_and(|t| t.kind == kind) && c.trans_in.is_none(), "{:?} {:?}; from {from:?} to {:?}, status {:?}, seen {:?}", c.trans_in, c.trans_out, u.tl(4.6, 0), u.a.status, u.seen);
+    u.drag(from, u.tl(1.3, 0));
+    assert!(u.a.project.clip(id).unwrap().trans_in.is_some());
+    // on nothing: nothing
+    let before = u.a.project.clone();
+    u.drag(from, u.tl(8.0, 0));
+    assert!(before == u.a.project);
+    assert!(u.a.status.contains("Drop a transition on a clip"));
+    // the library
+    u.a.left_tab = LeftTab::Library;
+    u.wait(5);
+    let asset = crate::library::builtins().remove(0);
+    u.a.lib_search = asset.name.clone();
+    u.wait(3);
+    let from = u.lowest(&asset.name).center() - egui::vec2(0.0, 30.0);
+    let n = u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+    u.a.snapping = false;
+    u.drag(from, u.tl(7.0, 0));
+    let new: Vec<_> = u.a.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.id != id).cloned().collect();
+    assert!(new.len() + 1 > n && !new.is_empty());
+    let start = new.iter().map(|c| c.start).fold(f64::MAX, f64::min);
+    assert!((start - 7.0).abs() < 0.1, "{start}");
+}
+
+/// The little bar of a zoom on the ruler: a click brings up its settings.
+#[test]
+fn a_zoom_on_the_ruler_can_be_clicked() {
+    let mut u = User::new();
+    u.text("one", 0, 0.0, 10.0);
+    let z = u.a.project.new_id();
+    u.a.project.zooms.push(ZoomKey { id: z, time: 3.0, ramp: 1.0, scale: 2.0, cx: 900.0, cy: 500.0, auto: false });
+    u.wait(2);
+    let m = u.a.tl_map.unwrap();
+    let p = pos2(u.tl(3.5, 0).x, m.rect.top() + 23.0);
+    u.click(p);
+    assert_eq!(u.a.selected_zoom, Some(z));
+    assert!(u.a.left_tab == LeftTab::Effects);
+    assert!((u.a.playhead - 4.0).abs() < 1e-6, "{}", u.a.playhead);
+}
+
+/// Every panel, for every kind of clip: nothing runs out of its side.
+#[test]
+fn nothing_is_cut_off_in_the_panels() {
+    let dir = std::env::temp_dir().join(format!("camtux-panels-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = dir.join("screen.mp4");
+    assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=8", "-f", "lavfi", "-i", "sine=d=8", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    std::fs::write(dir.join("cursor.json"), r#"{"layer":true,"samples":[[0.0,10.0,10.0,0,1],[1.0,50.0,50.0,1,1],[2.0,50.0,50.0,0,1]],"images":[]}"#).unwrap();
+    let a = dir.join("a.wav");
+    assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "sine=d=8"]).arg(&a).status().unwrap().success());
+    let mut u = User::new();
+    for (i, f) in [(500, &v), (501, &a)] {
+        let m = crate::media::probe(f, i).unwrap();
+        u.a.project.media.push(m);
+    }
+    let mut ids = vec![None];
+    for (n, m) in [500, 501].into_iter().enumerate() {
+        let ti = u.a.project.add_track();
+        let mut c = u.a.project.make_clip(ClipContent::Media { media_id: m }, n as f64 * 10.0, 8.0);
+        c.speed = 1.0;
+        ids.push(Some(c.id));
+        u.a.project.tracks[ti].clips.push(c);
+    }
+    ids.push(Some(u.text("a title", 0, 20.0, 4.0)));
+    for (n, k) in [ShapeKind::Arrow, ShapeKind::Rectangle, ShapeKind::Highlight, ShapeKind::Spotlight, ShapeKind::Blur].iter().enumerate() {
+        let c = u.a.project.make_clip(ClipContent::Shape(ShapeAnn::new(*k)), 30.0 + n as f64 * 5.0, 4.0);
+        ids.push(Some(c.id));
+        u.a.project.tracks[1].clips.push(c);
+    }
+    u.a.add_marker();
+    let mut bad = std::collections::BTreeSet::new();
+    let names = ["Media", "Library", "Annotate", "Transitions", "Behaviors", "Animations", "Effects", "Cursor", "Audio", "Narration"];
+    for (ti, tab) in [LeftTab::Media, LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration].into_iter().enumerate() {
+        for id in &ids {
+            (u.a.left_tab, u.a.selected) = (tab, *id);
+            u.wait(3);
+            // everything in the list, also what is further down
+            for _ in 0..12 {
+                for (panel, r) in [("left", u.a.tools_rect), ("right", egui::Rect::from_min_max(pos2(1140.0, 60.0), pos2(1440.0, 560.0)))] {
+                    for (s, t) in &u.seen {
+                        if r.contains(t.left_center()) && t.right() > r.right() - 6.0 {
+                            bad.insert(format!("{panel} {}: {s:?}", if panel == "left" { names[ti] } else { "Properties" }));
+                        }
+                    }
+                }
+                for at in [u.a.tools_rect.center(), pos2(1290.0, 300.0)] {
+                    u.step(vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -300.0), modifiers: NONE, source: egui::MouseWheelSource::Wheel, phase: egui::TouchPhase::Move }]);
+                }
+                u.wait(1);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "cut off: {bad:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Beta findings: what a quick hand does.
+#[test]
+fn quick_hands() {
+    let mut u = User::new();
+    u.a.snapping = false;
+    let id = u.text("one", 0, 1.0, 2.0);
+    // grabbed, thrown and let go at once: it lands where it was let go
+    let (a, b) = (u.tl(1.5, 0), u.tl(6.5, 0));
+    let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+    u.mv(a);
+    u.step(vec![press(a, true)]);
+    u.mv(a + (b - a) * 0.2);
+    u.step(vec![Event::PointerMoved(b), press(b, false)]);
+    u.t += 0.6;
+    u.wait(2);
+    let s = u.a.project.clip(id).unwrap().start;
+    assert!((s - 6.0).abs() < 0.05, "landed at {s}");
+    // Backspace and Esc in one go while searching: the clip stays
+    u.a.left_tab = LeftTab::Transitions;
+    u.wait(3);
+    u.a.selected = Some(id);
+    let at = u.seen.iter().find(|x| x.0.starts_with("Search")).expect("a search box").1.center();
+    u.click(at);
+    u.type_text("wip");
+    assert_eq!(u.a.trans_search, "wip");
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: NONE };
+    u.step(vec![key(Key::Backspace), key(Key::Escape)]);
+    u.wait(2);
+    assert!(u.a.project.clip(id).is_some(), "deleted the clip");
+    // Esc closes a menu
+    let f = u.find("File");
+    u.click(f);
+    u.wait(2);
+    assert!(u.sees("Open project"));
+    u.key(Key::Escape, NONE);
+    u.wait(3);
+    assert!(!u.sees("Open project"));
+    assert_eq!(u.a.selected, Some(id), "and does nothing else");
+}
+
+/// Numbers in Properties: a double-click means the whole number, Esc
+/// leaves the old one.
+#[test]
+fn typing_numbers() {
+    let mut u = User::new();
+    let id = u.text("one", 0, 1.0, 4.0);
+    u.a.selected = Some(id);
+    u.wait(3);
+    let at = u.beside("Start");
+    u.mv(at);
+    for down in [true, false, true, false] {
+        u.button(PointerButton::Primary, down);
+    }
+    u.wait(2);
+    u.type_text("2.5");
+    u.key(Key::Enter, NONE);
+    u.wait(2);
+    assert!((u.a.project.clip(id).unwrap().start - 2.5).abs() < 1e-6, "{}", u.a.project.clip(id).unwrap().start);
+    let at = u.beside("Start");
+    u.click(at);
+    u.type_text("7");
+    u.key(Key::Escape, NONE);
+    u.wait(2);
+    assert!((u.a.project.clip(id).unwrap().start - 2.5).abs() < 1e-6);
+    assert_eq!(u.a.selected, Some(id));
+}
+
+/// A track gets its name: the menu stays open while it's typed.
+#[test]
+fn naming_a_track() {
+    let mut u = User::new();
+    let at = u.find("Track 1");
+    u.mv(at);
+    for down in [true, false] {
+        u.button(PointerButton::Secondary, down);
+    }
+    u.wait(3);
+    assert!(u.sees("Rename"));
+    u.key(Key::A, CTRL);
+    u.type_text("Voice over");
+    u.wait(2);
+    assert!(u.sees("Rename"));
+    u.key(Key::Enter, NONE);
+    u.wait(3);
+    assert_eq!(u.a.project.tracks[0].name, "Voice over");
+    assert!(u.a.playing.is_none());
+}
+
+/// A range that was cut out can be pasted, everything in its place and
+/// belonging together again.
+#[test]
+fn a_cut_range_can_be_pasted() {
+    let mut u = User::new();
+    let a = u.text("low", 0, 0.0, 10.0);
+    let b = u.text("high", 1, 3.0, 2.0);
+    for id in [a, b] {
+        u.a.project.clip_mut(id).unwrap().link = 77;
+    }
+    u.a.range = Some((2.0, 6.0));
+    let ctx = u.ctx.clone();
+    u.a.cut(&ctx);
+    assert!((u.a.project.duration() - 6.0).abs() < 1e-6);
+    u.a.playhead = 20.0;
+    u.a.paste();
+    let mut new: Vec<_> = u.a.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.start >= 20.0 - 1e-6).cloned().collect();
+    new.sort_by(|a, b| a.start.total_cmp(&b.start));
+    assert_eq!(new.iter().map(|c| (c.start.round(), c.duration.round())).collect::<Vec<_>>(), vec![(20.0, 4.0), (21.0, 2.0)]);
+    assert!(new[0].link == new[1].link && new[0].link != 77 && new[0].link != 0);
+    // each on the track it came from
+    assert!(new.iter().zip([0, 1]).all(|(c, ti)| u.a.project.find_clip(c.id).unwrap().0 == ti));
+}
+
+/// A file that is in use isn't taken away without a word.
+#[test]
+fn removing_a_used_file_asks() {
+    let mut u = User::new();
+    u.a.project.media.push(MediaItem { id: 900, path: "/nowhere/holiday.mp4".into(), kind: MediaKind::Video, duration: 5.0, width: 320, height: 180, has_audio: false, cursor_log: None, cursor_layer: false });
+    let c = u.a.project.make_clip(ClipContent::Media { media_id: 900 }, 0.0, 5.0);
+    u.a.project.tracks[0].clips.push(c);
+    u.a.remove_sure = Some(900);
+    u.wait(3);
+    assert!(u.sees("is used once on the timeline"));
+    let b = u.find("Cancel");
+    u.click(b);
+    assert_eq!((u.a.project.media.len(), u.a.uses(900)), (1, 1));
+    // Esc is Cancel too, and nothing behind the question can be deleted
+    u.a.selected = Some(u.a.project.tracks[0].clips[0].id);
+    u.a.remove_sure = Some(900);
+    u.wait(3);
+    u.key(Key::Delete, NONE);
+    u.key(Key::Escape, NONE);
+    u.wait(2);
+    assert_eq!((u.a.remove_sure, u.a.uses(900), u.a.selected.is_some()), (None, 1, true));
+    u.a.remove_sure = Some(900);
+    u.wait(3);
+    let b = u.find("Remove it and its clip");
+    u.click(b);
+    assert_eq!((u.a.project.media.len(), u.a.uses(900)), (0, 0));
+}
+
+/// Two clicks in a row on something that adds: one of it.
+#[test]
+fn a_double_click_adds_one() {
+    let mut u = User::new();
+    u.size.y = 1200.0;
+    u.a.left_tab = LeftTab::Annotations;
+    u.wait(4);
+    let b = u.find("T   Text callout");
+    u.mv(b);
+    for _ in 0..2 {
+        u.button(PointerButton::Primary, true);
+        u.button(PointerButton::Primary, false);
+    }
+    u.wait(3);
+    assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 1);
+    // and what is said about it goes away again
+    u.a.status = "Added".into();
+    u.wait(2);
+    u.a.status_was.1 = Instant::now().checked_sub(std::time::Duration::from_secs(20)).unwrap();
+    u.wait(2);
+    assert_eq!(u.a.status, "");
+    u.a.status = "Working…".into();
+    u.wait(2);
+    u.a.status_was.1 = Instant::now().checked_sub(std::time::Duration::from_secs(20)).unwrap();
+    u.wait(2);
+    assert_eq!(u.a.status, "Working…");
+}
+
+/// What was recorded together is split together, also with nothing
+/// selected; it gets faster together, and smart focus's zooms with it.
+#[test]
+fn a_recording_stays_together() {
+    let mut u = User::new();
+    for (id, kind, log) in [(900, MediaKind::Video, true), (901, MediaKind::Audio, false)] {
+        u.a.project.media.push(MediaItem { id, path: format!("/nowhere/{id}").into(), kind, duration: 10.0, width: 320, height: 180, has_audio: true, cursor_log: log.then(|| "/nowhere/cursor.json".into()), cursor_layer: false });
+        let mut c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 10.0);
+        c.link = 77;
+        u.a.project.tracks[(id - 900) as usize].clips.push(c);
+    }
+    u.a.selected = None;
+    u.a.playhead = 4.0;
+    u.wait(2);
+    u.key(Key::S, NONE);
+    let links = |u: &User| -> Vec<Vec<Id>> { u.a.project.tracks.iter().map(|t| t.clips.iter().map(|c| c.link).collect()).collect() };
+    let l = links(&u);
+    assert_eq!((l[0].len(), l[1].len()), (2, 2));
+    assert!(l[0] == l[1] && l[0][0] != l[0][1], "{l:?}");
+    // a zoom in the first piece, one in the second
+    for t in [2.0, 6.0] {
+        let id = u.a.project.new_id();
+        u.a.project.zooms.push(crate::model::ZoomKey { id, time: t, ramp: 0.6, scale: 1.8, cx: 100.0, cy: 100.0, auto: true });
+    }
+    u.a.selected = Some(u.a.project.tracks[0].clips[0].id);
+    u.a.left_tab = LeftTab::Audio;
+    u.size.y = 1600.0;
+    u.wait(4);
+    let b = u.find("200%");
+    u.click(b);
+    u.wait(2);
+    let at: Vec<(f64, f64)> = u.a.project.tracks.iter().take(2).flat_map(|t| &t.clips).map(|c| (c.start, c.speed)).collect();
+    assert_eq!(at, [(0.0, 2.0), (2.0, 1.0), (0.0, 2.0), (2.0, 1.0)]);
+    assert_eq!(u.a.project.zooms.iter().map(|z| z.time).collect::<Vec<_>>(), [1.0, 4.0]);
+    // moved: the zooms of the piece that moves go along, the others stay
+    let second = u.a.project.tracks[0].clips[1].id;
+    assert!(u.a.project.move_linked(second, 7.0, 0));
+    assert_eq!(u.a.project.zooms.iter().map(|z| z.time).collect::<Vec<_>>(), [1.0, 9.0]);
+    // a new link never is one that is in use
+    u.a.project.tracks[0].clips[0].link = 5000;
+    u.a.project.next_id = 1;
+    u.a.project.validate();
+    assert!(u.a.project.next_id > 5000);
+}
+
+/// Undo while a frame is being frozen means: don't.
+#[test]
+fn freezing_can_be_called_off() {
+    let mut u = User::new();
+    let id = u.text("one", 0, 0.0, 3.0);
+    let (_tx, rx) = channel();
+    u.a.jobs.freeze = Some(crate::extras::Freeze { clips: vec![], main: id, t: 1.0, secs: 3.0, rx });
+    u.wait(1);
+    u.key(Key::Z, CTRL);
+    assert!(u.a.jobs.freeze.is_none());
+    assert!(u.a.project.clip(id).is_some(), "nothing else is undone");
+}

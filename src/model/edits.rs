@@ -1,0 +1,592 @@
+//! Editing the timeline: placing, splitting, cutting, moving, speed.
+
+use super::*;
+
+impl Project {
+    /// Default placement for media: scale to fit the canvas, centred.
+    pub fn fit_xform(&self, w: u32, h: u32) -> Xform {
+        let s = if w == 0 || h == 0 {
+            1.0
+        } else {
+            (self.width as f32 / w as f32).min(self.height as f32 / h as f32)
+        };
+        Xform { cx: self.width as f32 / 2.0, cy: self.height as f32 / 2.0, scale: s, rotation: 0.0 }
+    }
+
+    pub fn make_clip(&mut self, content: ClipContent, start: f64, duration: f64) -> Clip {
+        let id = self.new_id();
+        let xform = match &content {
+            ClipContent::Media { media_id } => self
+                .media(*media_id)
+                .map(|m| self.fit_xform(m.width, m.height))
+                .unwrap_or_default(),
+            _ => Xform {
+                cx: self.width as f32 / 2.0,
+                cy: self.height as f32 / 2.0,
+                scale: 1.0,
+                rotation: 0.0,
+            },
+        };
+        Clip {
+            id,
+            start,
+            duration,
+            src_in: 0.0,
+            content,
+            xform,
+            opacity: 1.0,
+            volume: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            pinned: false,
+            link: 0,
+            trans_in: None,
+            trans_out: None,
+            audio_fx: AudioFx::default(),
+            cursor: CursorFx::default(),
+            mute_audio: false,
+            hide_video: false,
+            envelope: vec![],
+            speed: 1.0,
+            look: Look::default(),
+            end_xform: None,
+            move_span: full_span(),
+            behavior: None,
+            anims: vec![],
+        }
+    }
+
+    /// Put a clip on the given track at `start`, or the first track (from
+    /// `track` upwards, creating one if needed) where it fits.
+    pub fn place_clip(&mut self, mut clip: Clip, track: usize) -> usize {
+        clip.start = clip.start.max(0.0);
+        let mut ti = track.min(self.tracks.len().saturating_sub(1));
+        loop {
+            if ti >= self.tracks.len() {
+                self.add_track();
+            }
+            let t = &self.tracks[ti];
+            if !t.locked && t.fits(clip.start, clip.duration, None) {
+                break;
+            }
+            ti += 1;
+        }
+        self.tracks[ti].clips.push(clip);
+        self.tracks[ti].sort();
+        ti
+    }
+
+    /// Split the clip at timeline time `t`. Returns the id of the new right half.
+    pub fn split_clip(&mut self, id: Id, t: f64) -> Option<Id> {
+        let (ti, ci) = self.find_clip(id)?;
+        let c = self.tracks[ti].clips[ci].clone();
+        let min = self.min_len();
+        if t <= c.start + min || t >= c.end() - min {
+            return None;
+        }
+        let new_id = self.new_id();
+        let left_dur = t - c.start;
+        let mut right = c.clone();
+        right.id = new_id;
+        right.start = t;
+        right.duration = c.duration - left_dur;
+        right.src_in = c.src_in + left_dur * c.speed;
+        right.trans_in = None;
+        right.fade_in = 0.0;
+        right.typed_before(left_dur);
+        // behaviors: the left half keeps the entrance, the right the exit
+        if let Some(b) = &mut right.behavior {
+            b.in_style = crate::motion::Stage::None;
+        }
+        // animation arrows: the right half starts where the left one was
+        // at the cut, then continues with the later arrows
+        right.anims = c.anims.clone();
+        right.cut_head_anims(left_dur);
+        // a start→end animation: each half keeps its part of the motion
+        right.set_piece_of(&c, left_dur, c.duration);
+        let left = &mut self.tracks[ti].clips[ci];
+        left.set_piece_of(&c, 0.0, left_dur);
+        left.duration = left_dur;
+        left.trans_out = None;
+        left.fade_out = 0.0;
+        if let Some(b) = &mut left.behavior {
+            b.out_style = crate::motion::Stage::None;
+        }
+        left.clip_tail_anims();
+        self.tracks[ti].clips.push(right);
+        self.tracks[ti].sort();
+        Some(new_id)
+    }
+
+    pub fn remove_clip(&mut self, id: Id) -> Option<Clip> {
+        let (ti, ci) = self.find_clip(id)?;
+        Some(self.tracks[ti].clips.remove(ci))
+    }
+
+    /// Remove the time range [a, b) from every unlocked track. With `ripple`,
+    /// everything after `b` moves left to close the gap.
+    pub fn cut_range(&mut self, a: f64, b: f64, ripple: bool) {
+        if b <= a {
+            return;
+        }
+        let gap = b - a;
+        // what a cut takes apart no longer belongs together: the parts after
+        // it become a group of their own
+        let mut after: std::collections::HashMap<Id, Id> = Default::default();
+        let cut: std::collections::BTreeSet<Id> = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.link != 0 && c.start < a && c.end() > b).map(|c| c.link).collect();
+        for l in cut {
+            let n = self.new_id();
+            after.insert(l, n);
+        }
+        for ti in 0..self.tracks.len() {
+            if self.tracks[ti].locked {
+                continue;
+            }
+            let clips = std::mem::take(&mut self.tracks[ti].clips);
+            let mut out = Vec::with_capacity(clips.len() + 1);
+            for c in clips {
+                let (cs, ce) = (c.start, c.end());
+                if ce <= a || cs >= b {
+                    let mut c = c;
+                    if cs >= b {
+                        if ripple {
+                            c.start -= gap;
+                        }
+                        c.link = after.get(&c.link).copied().unwrap_or(c.link);
+                    }
+                    out.push(c);
+                } else if cs >= a && ce <= b {
+                    // fully inside: drop
+                } else if cs < a && ce > b {
+                    // spans the range: keep both sides
+                    let mut left = c.clone();
+                    left.set_piece_of(&c, 0.0, a - cs);
+                    left.duration = a - cs;
+                    left.trans_out = None;
+                    left.fade_out = 0.0;
+                    left.clip_tail_anims();
+                    if let Some(b) = &mut left.behavior {
+                        b.out_style = crate::motion::Stage::None;
+                    }
+                    let mut right = c;
+                    if let Some(b) = &mut right.behavior {
+                        b.in_style = crate::motion::Stage::None;
+                    }
+                    right.typed_before(b - cs);
+                    let cut = b - cs;
+                    let whole = right.clone();
+                    right.set_piece_of(&whole, cut, whole.duration);
+                    right.src_in += cut * right.speed;
+                    right.duration -= cut;
+                    right.cut_head_anims(cut);
+                    right.start = if ripple { a } else { b };
+                    right.link = after.get(&right.link).copied().unwrap_or(right.link);
+                    right.trans_in = None;
+                    right.fade_in = 0.0;
+                    out.push(left);
+                    out.push(right);
+                } else if cs < a {
+                    // overlaps the start of the range: trim tail
+                    let whole = c.clone();
+                    let mut c = c;
+                    c.set_piece_of(&whole, 0.0, a - cs);
+                    c.duration = a - cs;
+                    c.trans_out = None;
+                    c.fade_out = 0.0;
+                    c.clip_tail_anims();
+                    out.push(c);
+                } else {
+                    // overlaps the end of the range: trim head
+                    let mut c = c;
+                    let cut = b - cs;
+                    let whole = c.clone();
+                    c.set_piece_of(&whole, cut, whole.duration);
+                    c.src_in += cut * c.speed;
+                    c.duration -= cut;
+                    c.cut_head_anims(cut);
+                    c.start = if ripple { a } else { b };
+                    c.trans_in = None;
+                    c.fade_in = 0.0;
+                    out.push(c);
+                }
+            }
+            self.tracks[ti].clips = out;
+        }
+        // fresh ids for duplicated halves
+        for ti in 0..self.tracks.len() {
+            let mut seen = std::collections::HashSet::new();
+            for ci in 0..self.tracks[ti].clips.len() {
+                let id = self.tracks[ti].clips[ci].id;
+                if !seen.insert(id) {
+                    let nid = self.new_id();
+                    self.tracks[ti].clips[ci].id = nid;
+                }
+            }
+            self.tracks[ti].sort();
+        }
+        if ripple {
+            self.markers.retain(|m| m.time < a || m.time >= b);
+            for m in &mut self.markers {
+                if m.time >= b {
+                    m.time -= gap;
+                }
+            }
+            for z in &mut self.zooms {
+                if z.time >= b {
+                    z.time -= gap;
+                } else if z.time >= a {
+                    z.time = a;
+                }
+            }
+        }
+    }
+
+    /// Push everything at or after `t` later by `dur` (unlocked tracks).
+    ///
+    /// What spans `t` stays together with the rest: sound and video are cut
+    /// there (their second half moves too), titles and pictures last longer.
+    pub fn insert_gap(&mut self, t: f64, dur: f64) {
+        let spanning: Vec<Id> = self.tracks.iter().filter(|tr| !tr.locked).flat_map(|tr| &tr.clips).filter(|c| c.start < t - 1e-6 && c.end() > t + 1e-6).map(|c| c.id).collect();
+        let mut moved = std::collections::HashSet::new();
+        for id in spanning {
+            let timed = self.clip(id).and_then(|c| c.media_id()).and_then(|m| self.media(m)).is_some_and(|m| m.kind != MediaKind::Image);
+            if !timed {
+                if let Some(c) = self.clip_mut(id) {
+                    c.duration += dur;
+                }
+            } else if self.split_clip(id, t).is_none()
+                && let Some(c) = self.clip_mut(id)
+                && t - c.start <= c.end() - t
+            {
+                // less than a frame of it lies before `t`: all of it moves
+                moved.insert(id);
+            }
+        }
+        for tr in self.tracks.iter_mut().filter(|tr| !tr.locked) {
+            for c in tr.clips.iter_mut().filter(|c| c.start >= t - 1e-6 || moved.contains(&c.id)) {
+                c.start += dur;
+            }
+        }
+        for z in &mut self.zooms {
+            if z.time >= t {
+                z.time += dur;
+            }
+        }
+        for m in &mut self.markers {
+            if m.time >= t {
+                m.time += dur;
+            }
+        }
+    }
+
+    /// Is the clip on a locked track?
+    pub fn is_locked(&self, id: Id) -> bool {
+        self.find_clip(id).is_some_and(|(ti, _)| self.tracks[ti].locked)
+    }
+
+    /// Move a clip along its track, keeping its length: to `start` if it
+    /// fits there, otherwise as far as its neighbours let it.
+    /// Zooms that smart focus made for a recording go with it: `was` moved
+    /// by `by`.
+    pub(super) fn zooms_go(&mut self, was: &Clip, by: f64) {
+        let recorded = |p: &Project, c: &Clip| c.media_id().and_then(|m| p.media(m)).is_some_and(|m| m.cursor_log.is_some());
+        if by.abs() < 1e-9 || !recorded(self, was) {
+            return;
+        }
+        // (the last zoom out may be right at its end; when another one
+        // begins there it is that one's)
+        let next = self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id != was.id && (c.start - was.end()).abs() < 1e-3 && recorded(self, c));
+        let end = if next { was.end() - 1e-6 } else { was.end() + 1e-6 };
+        for z in self.zooms.iter_mut().filter(|z| z.auto && z.time >= was.start - 1e-6 && z.time <= end) {
+            z.time = (z.time + by).max(0.0);
+        }
+        self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    pub fn move_clip(&mut self, id: Id, start: f64) {
+        let was = self.clip(id).cloned();
+        self.move_only(id, start);
+        if let (Some(w), Some(now)) = (was, self.clip(id).map(|c| c.start)) {
+            self.zooms_go(&w, now - w.start);
+        }
+    }
+
+    pub(super) fn move_only(&mut self, id: Id, start: f64) {
+        let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = &self.tracks[ti].clips[ci];
+        let (old, dur) = (c.start, c.duration);
+        let start = start.max(0.0);
+        let to = if self.tracks[ti].fits(start, dur, Some(id)) {
+            start
+        } else {
+            let others = || self.tracks[ti].clips.iter().filter(|o| o.id != id);
+            let lo = others().filter(|o| o.end() <= old + 1e-6).map(|o| o.end()).fold(0.0, f64::max);
+            let hi = others().filter(|o| o.start >= old + dur - 1e-6).map(|o| o.start).fold(f64::MAX, f64::min);
+            start.clamp(lo, (hi - dur).max(lo))
+        };
+        self.tracks[ti].clips[ci].start = to;
+        self.tracks[ti].sort();
+    }
+
+    /// Change a clip's speed so that it shows the same `src` seconds of its
+    /// media. When it gets longer than the room it has, the clips after it on
+    /// its track move along; nothing is ever cut off. Returns whether they
+    /// had to.
+    pub fn set_speed(&mut self, id: Id, src: f64, speed: f64) -> bool {
+        let speed = speed.clamp(0.1, 16.0);
+        let min = self.min_len();
+        let Some((ti, ci)) = self.find_clip(id) else { return false };
+        let was = self.tracks[ti].clips[ci].end();
+        let c = &mut self.tracks[ti].clips[ci];
+        c.speed = speed;
+        c.duration = (src / speed).max(min);
+        let (start, end) = (c.start, c.end());
+        let next = self.tracks[ti].clips.iter().filter(|o| o.id != id && o.start > start).map(|o| o.start).fold(f64::MAX, f64::min);
+        let push = end - next;
+        // (one that came right after it still does when it gets shorter)
+        let touched = (next - was).abs() < 1e-3;
+        if push > 1e-9 || (touched && push < -1e-9) {
+            for o in self.tracks[ti].clips.iter_mut().filter(|o| o.id != id && o.start > start) {
+                o.start += push;
+            }
+        }
+        self.fix_clip(id);
+        push > 1e-9 || (touched && push < -1e-9)
+    }
+
+    /// Change the canvas size and keep everything where it is in the
+    /// picture: positions and sizes scale along.
+    pub fn resize_canvas(&mut self, w: u32, h: u32) {
+        let (ow, oh) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        let (w, h) = (w.clamp(16, 7680) & !1, h.clamp(16, 4320) & !1);
+        if (w, h) == (self.width, self.height) {
+            return;
+        }
+        // sizes follow how big the main video fits on the canvas: that
+        // depends on the canvas alone, not on the sizes tried on the way
+        let aspect = self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| c.media_id().and_then(|m| self.media(m)))
+            .filter(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0)
+            .max_by_key(|m| (m.width as u64 * m.height as u64, m.id))
+            .map(|m| m.width as f32 / m.height as f32)
+            .unwrap_or(16.0 / 9.0);
+        let fit = |w: f32, h: f32| (w / aspect).min(h);
+        let k = fit(w as f32, h as f32) / fit(ow, oh);
+        let px = |x: f32| (x - ow / 2.0) * k + w as f32 / 2.0;
+        let py = |y: f32| (y - oh / 2.0) * k + h as f32 / 2.0;
+        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            for x in std::iter::once(&mut c.xform).chain(c.end_xform.as_mut()) {
+                (x.cx, x.cy, x.scale) = (px(x.cx), py(x.cy), x.scale * k);
+            }
+            let scale = c.xform.scale;
+            if let ClipContent::Text(t) = &mut c.content
+                && t.caption
+            {
+                t.wrap = caption_wrap(w, scale, t.padding);
+            }
+            for a in &mut c.anims {
+                for s in std::iter::once(&mut a.to).chain(a.from.as_mut()) {
+                    s.dx *= k;
+                    s.dy *= k;
+                }
+            }
+        }
+        for z in &mut self.zooms {
+            // (kept inside the canvas where it is used, so that going back
+            // to the old size brings back the old zoom)
+            (z.cx, z.cy) = (px(z.cx), py(z.cy));
+        }
+        (self.width, self.height) = (w, h);
+    }
+
+    /// The other clips that belong with this one.
+    pub fn linked(&self, id: Id) -> Vec<Id> {
+        let Some(link) = self.clip(id).map(|c| c.link).filter(|l| *l != 0) else { return vec![] };
+        self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link == link && c.id != id).map(|c| c.id).collect()
+    }
+
+    /// Let the clips that belong with this one go their own way.
+    pub fn unlink(&mut self, id: Id) {
+        let others = self.linked(id);
+        // (the last one left belongs to nothing any more)
+        let alone = if others.len() == 1 { others.first().copied() } else { None };
+        for o in [Some(id), alone].into_iter().flatten() {
+            if let Some(c) = self.clip_mut(o) {
+                c.link = 0;
+            }
+        }
+    }
+
+    /// [`Self::split_clip`], and what belongs with it is cut there too.
+    pub fn split_linked(&mut self, id: Id, t: f64) -> Option<Id> {
+        let others: Vec<Id> = self.linked(id).into_iter().filter(|o| !self.is_locked(*o)).collect();
+        let right = self.split_clip(id, t)?;
+        let mut halves = vec![right];
+        // (what starts after the cut goes with the second half)
+        for o in others {
+            if let Some(r) = self.split_clip(o, t) {
+                halves.push(r);
+            } else if self.clip(o).is_some_and(|c| c.start >= t - 0.05) {
+                halves.push(o);
+            }
+        }
+        if self.clip(id).is_some_and(|c| c.link != 0) {
+            let link = self.new_id();
+            for h in halves {
+                if let Some(c) = self.clip_mut(h) {
+                    c.link = link;
+                }
+            }
+        }
+        Some(right)
+    }
+
+    /// Move a clip to `start` on `track`; what belongs with it moves along
+    /// on its own track. Nothing moves if one of them has no room.
+    pub fn move_linked(&mut self, id: Id, start: f64, track: usize) -> bool {
+        let Some(c) = self.clip(id) else { return false };
+        let (by, dur) = (start - c.start, c.duration);
+        if track >= self.tracks.len() || self.tracks[track].locked || start < -1e-9 {
+            return false;
+        }
+        let others = self.linked(id);
+        let going = |c: &Clip| c.id == id || others.contains(&c.id);
+        let room = |tr: &Track, a: f64, d: f64| !tr.clips.iter().any(|o| !going(o) && o.start < a + d - 1e-6 && o.end() > a + 1e-6);
+        if !room(&self.tracks[track], start, dur) {
+            return false;
+        }
+        for tr in &self.tracks {
+            for c in tr.clips.iter().filter(|c| others.contains(&c.id)) {
+                let clash = std::ptr::eq(tr, &self.tracks[track]) && c.start + by < start + dur - 1e-6 && c.end() + by > start + 1e-6;
+                if tr.locked || clash || c.start + by < -1e-6 || !room(tr, c.start + by, c.duration) {
+                    return false;
+                }
+            }
+        }
+        let went: Vec<Clip> = std::iter::once(id).chain(others.iter().copied()).filter_map(|o| self.clip(o).cloned()).collect();
+        for w in &went {
+            self.zooms_go(w, by);
+        }
+        for o in &others {
+            if let Some(c) = self.clip_mut(*o) {
+                c.start = (c.start + by).max(0.0);
+            }
+        }
+        if let Some(mut c) = self.remove_clip(id) {
+            c.start = start.max(0.0);
+            self.tracks[track].clips.push(c);
+        }
+        for t in &mut self.tracks {
+            t.sort();
+        }
+        true
+    }
+
+    /// Remove a clip and pull later clips on its track left to close the
+    /// gap. What belongs with it loses the same stretch, so picture and sound
+    /// stay together; zooms and markers move along when nothing else is left
+    /// behind.
+    pub fn ripple_delete_linked(&mut self, id: Id) {
+        let others = self.linked(id);
+        if others.is_empty() {
+            return self.ripple_delete(id);
+        }
+        let Some(c) = self.clip(id) else { return };
+        let (a, b) = (c.start, c.end());
+        let ours: std::collections::HashSet<usize> = others.iter().chain([&id]).filter_map(|o| self.find_clip(*o)).map(|(ti, _)| ti).collect();
+        // the tracks these clips are on are cut; the others keep still
+        let was: Vec<bool> = self.tracks.iter().map(|t| t.locked).collect();
+        let rest_empty = self.tracks.iter().enumerate().all(|(i, t)| ours.contains(&i) || t.clips.iter().all(|c| c.end() <= a + 1e-6));
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            t.locked |= !ours.contains(&i);
+        }
+        let keep = (self.markers.clone(), self.zooms.clone());
+        self.cut_range(a, b, true);
+        // zooms belong to the picture; markers to the timeline as a whole
+        if !rest_empty {
+            self.markers = keep.0;
+        }
+        for (t, l) in self.tracks.iter_mut().zip(was) {
+            t.locked = l;
+        }
+    }
+
+    /// Remove a clip and pull later clips on its track left to close the gap.
+    pub fn ripple_delete(&mut self, id: Id) {
+        let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = self.tracks[ti].clips.remove(ci);
+        for o in self.tracks[ti].clips.iter_mut().filter(|o| o.start >= c.end() - 1e-6) {
+            o.start -= c.duration;
+        }
+    }
+
+    /// Silence the audio in [a, b) on unlocked tracks: sound-bearing clips are
+    /// split at the range edges and the middle pieces muted. Video is kept.
+    pub fn silence_range(&mut self, a: f64, b: f64) {
+        if b <= a {
+            return;
+        }
+        let ids: Vec<Id> = self
+            .tracks
+            .iter()
+            .filter(|t| !t.locked)
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.start < b && c.end() > a)
+            .filter(|c| c.media_id().and_then(|m| self.media(m)).map(|m| m.has_audio).unwrap_or(false))
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            let mut mid = id;
+            if let Some(r) = self.split_clip(id, a) {
+                mid = r;
+            }
+            self.split_clip(mid, b);
+            if let Some(c) = self.clip_mut(mid) {
+                c.mute_audio = true;
+            }
+        }
+    }
+
+    /// Clamp a clip's start/duration so it doesn't overlap its neighbours
+    /// or run past the end of its media.
+    pub fn fix_clip(&mut self, id: Id) {
+        let min = self.min_len();
+        let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = self.tracks[ti].clips[ci].clone();
+        let media_max = c
+            .media_id()
+            .and_then(|m| self.media(m))
+            .filter(|m| m.kind != MediaKind::Image)
+            .map(|m| ((m.duration - c.src_in) / c.speed).max(min));
+        let tr = &self.tracks[ti];
+        let prev = tr.clips.iter().filter(|o| o.id != id && o.start < c.start + 1e-6).map(|o| o.end()).fold(0.0, f64::max);
+        let next = tr.clips.iter().filter(|o| o.id != id && o.start >= c.start - 1e-6 && o.start > prev).map(|o| o.start).fold(f64::MAX, f64::min);
+        let cm = &mut self.tracks[ti].clips[ci];
+        cm.start = cm.start.max(prev);
+        if next < f64::MAX && cm.start > next - min {
+            cm.start = (next - min).max(prev);
+        }
+        let mut max_dur = next - cm.start;
+        if let Some(md) = media_max {
+            max_dur = max_dur.min(md);
+        }
+        cm.duration = cm.duration.min(max_dur).max(min.min(max_dur.max(0.0)));
+        // transitions in + out must fit in the clip (trims, splits, speed)
+        let d = cm.duration as f32;
+        let tin = cm.trans_in.map(|t| t.duration).unwrap_or(0.0);
+        let tout = cm.trans_out.map(|t| t.duration).unwrap_or(0.0);
+        if tin + tout > d && tin + tout > 0.0 {
+            let k = d / (tin + tout);
+            if let Some(t) = &mut cm.trans_in {
+                t.duration *= k;
+            }
+            if let Some(t) = &mut cm.trans_out {
+                t.duration *= k;
+            }
+        }
+        self.tracks[ti].sort();
+    }
+}

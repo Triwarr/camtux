@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.14.0 — 2026-12-24
+
+**Quicker and steadier** ([#2](https://github.com/Triwarr/camtux/issues/2),
+[#3](https://github.com/Triwarr/camtux/issues/3), [#4](https://github.com/Triwarr/camtux/issues/4)).
+
+Playback and speed
+- The sound card leads the clock that picture, text and playhead go by, so they can't drift apart, however
+  long you play
+- Drawing the window takes about a third of the time in a long project: waveforms are prepared once, for
+  every zoom level
+- After a recording its files are finished and read at the same time instead of one after the other. On a busy
+  computer it is on the timeline in about half the time
+- Making preview copies stops while something plays, and otherwise has the lowest priority on Windows
+- When a picture takes a moment, the canvas says so instead of staying black
+
+Timeline
+- *Split* and *Delete* are at the timeline now
+- Markers have a row of their own, so their names don't cover the times
+- A clip's name has a strip of its own, above its picture and waveform
+
+Window
+- All tools on the left fit without scrolling in most windows
+- *Undo* and *Redo* are easier to see, and grey when there is nothing to undo or redo
+
 ## 0.13.0 — 2026-12-24
 
 **The user guide is in CamTux**: *Help › User guide*. With all its pictures, a search box, and without

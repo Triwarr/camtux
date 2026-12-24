@@ -50,7 +50,7 @@ pub fn freeze(child: &std::process::Child, on: bool) {
             fn NtSuspendProcess(process: *mut std::ffi::c_void) -> i32;
             fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
         }
-        let h = child.as_raw_handle() as *mut std::ffi::c_void;
+        let h = child.as_raw_handle();
         // SAFETY: the handle is open as long as `child` is there.
         unsafe { if on { NtSuspendProcess(h) } else { NtResumeProcess(h) } };
     }

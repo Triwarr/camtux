@@ -98,11 +98,11 @@ impl Wave {
             let Some(up) = next.next().filter(|_| b - a > 8) else {
                 return level[a..b].iter().copied().fold(m, f32::max);
             };
-            while a % 4 != 0 {
+            while !a.is_multiple_of(4) {
                 m = m.max(level[a]);
                 a += 1;
             }
-            while b % 4 != 0 {
+            while !b.is_multiple_of(4) {
                 b -= 1;
                 m = m.max(level[b]);
             }

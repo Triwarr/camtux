@@ -1,0 +1,267 @@
+//! Playback: the one clock, starting, waiting, seeking, and the preview's picture.
+
+use super::*;
+
+impl App {
+    // ------------------------------------------------------------ playback
+
+    pub fn toggle_play(&mut self) {
+        if self.narration.is_some() {
+            self.stop_narration();
+        } else if self.playing.is_some() {
+            self.stop_playback();
+        } else {
+            let end = self.project.duration();
+            if end <= 0.0 {
+                return;
+            }
+            if self.playhead >= end - 0.01 {
+                self.playhead = 0.0;
+            }
+            self.start_playback();
+        }
+    }
+
+    pub(super) fn start_playback(&mut self) {
+        self.play_from_here(true);
+    }
+
+    /// Start playing at the playhead, with or without the timeline's sound.
+    pub fn play_from_here(&mut self, sound: bool) {
+        let gate = Gate::new(if sound { 2 } else { 1 });
+        self.sound_facts = None;
+        if sound {
+            let ask = export::AudioPreview::unknown(&self.project, self.playhead);
+            if ask.is_empty() {
+                self.audio.start(&self.project, self.playhead, &gate);
+            } else {
+                // (never here: the window would stand still meanwhile)
+                self.audio.stop();
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let jobs: Vec<_> = ask.into_iter().map(|p| std::thread::spawn(move || media::mono(&p))).collect();
+                    for j in jobs {
+                        let _ = j.join();
+                    }
+                    let _ = tx.send(());
+                });
+                self.sound_facts = Some(rx);
+            }
+        }
+        let p = Arc::new(self.project.clone());
+        self.preview.play(p.clone(), self.playhead, gate.clone(), self.preview_width);
+        self.play_base = Some((p.clone(), p));
+        self.follow = true;
+        let now = Instant::now();
+        self.playing = Some((now + std::time::Duration::from_secs(24 * 3600), self.playhead));
+        self.clock = Some(gate.clone());
+        self.gate = Some((gate, now));
+    }
+
+    pub fn play_selection(&mut self) {
+        if let Some((a, b)) = self.range {
+            self.stop_playback();
+            self.playhead = a;
+            self.start_playback();
+            self.play_until = Some(b);
+        } else {
+            self.status = "Drag over an empty part of the timeline to select what to play".into();
+        }
+    }
+
+    /// Approximate output level (0..1, linear) at the playhead from waveforms.
+    pub fn level_at(&self, t: f64) -> f32 {
+        let mut sum = 0.0f32;
+        for tr in self.project.tracks.iter().filter(|t| !t.muted) {
+            for c in tr.clips.iter().filter(|c| c.active_at(t) && !c.mute_audio) {
+                let Some(mid) = c.media_id() else { continue };
+                let Some(pk) = self.peaks.get(&mid) else { continue };
+                let st = c.src_at(t);
+                let i = (st * crate::media::PEAKS_PER_SEC) as usize;
+                let v = pk.get(i.saturating_sub(2)..(i + 3).min(pk.len())).map(|s| s.iter().cloned().fold(0.0, f32::max)).unwrap_or(0.0);
+                let lt = (t - c.start) as f32;
+                let mut g = c.volume * c.env_gain(st);
+                if c.fade_in > 0.0 {
+                    g *= (lt / c.fade_in).min(1.0);
+                }
+                if c.fade_out > 0.0 {
+                    g *= (((c.duration as f32) - lt) / c.fade_out).clamp(0.0, 1.0);
+                }
+                sum += v * v * g; // peaks are stored sqrt-scaled
+            }
+        }
+        sum
+    }
+
+    /// Start playback again at the playhead, keeping Play-selection mode.
+    pub fn restart_playback(&mut self) {
+        let until = self.play_until;
+        self.stop_playback();
+        self.start_playback();
+        self.play_until = until;
+    }
+
+    pub fn stop_playback(&mut self) {
+        self.play_until = None;
+        self.gate = None;
+        self.clock = None;
+        self.sound_facts = None;
+        if self.playing.take().is_some() {
+            // (on the picture that is seen, not somewhere in the middle of it)
+            let (fps, end) = (self.project.fps.max(1) as f64, self.project.duration());
+            if self.playhead < end - 1e-6 {
+                self.playhead = (self.playhead * fps + 1e-6).floor() / fps;
+            }
+            self.audio.stop();
+            self.preview.stop();
+            self.last_sent = None;
+        }
+    }
+
+    pub fn seek(&mut self, t: f64) {
+        // (a narration is spoken over what plays: it isn't interrupted)
+        if self.narration.is_some() {
+            return;
+        }
+        let t = t.max(0.0);
+        self.reveal = true;
+        let was = self.playing.is_some();
+        self.stop_playback();
+        self.playhead = t;
+        if was {
+            self.start_playback();
+        }
+    }
+
+    /// Move the playhead with the playback clock (and stop at the end).
+    /// Runs from `logic` too, which keeps running while the window is
+    /// minimised or hidden and `ui` doesn't.
+    pub(super) fn advance_playhead(&mut self) {
+        if let Some((gate, asked)) = &self.gate {
+            if self.sound_facts.as_ref().is_some_and(|rx| rx.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
+                self.sound_facts = None;
+                self.audio.start(&self.project, self.playhead, gate);
+            }
+            // Something is stuck: better late than never. (Not too soon:
+            // what isn't ready now would be late all along. While narrating
+            // the voice is recorded already.)
+            let most = if self.narration.is_some() { 6 } else { 45 };
+            if gate.start().is_none() && asked.elapsed().as_secs() >= most {
+                gate.force();
+            }
+            if let Some(start) = gate.start() {
+                let clips = self.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+                crate::log::note(format!("playback: ready after {:.2} s (at {:.0} s of {:.0}, {} tracks, {clips} clips, {} fps)", asked.elapsed().as_secs_f64(), self.playhead, self.project.duration(), self.project.tracks.len(), self.project.fps));
+                self.gate = None;
+                self.held = Some(Instant::now());
+                if let Some(p) = &mut self.playing {
+                    p.0 = start;
+                }
+                if let Some(n) = &mut self.narration {
+                    n.began = start;
+                }
+            }
+        }
+        // A video that takes long to open, or sound that isn't there: the
+        // clock waits for it, so that everything stays together. (Not all the
+        // time, on a computer that can't keep up at all.)
+        if self.playing.is_some()
+            && self.gate.is_none()
+            && self.narration.is_none()
+            && self.held.is_none_or(|h| h.elapsed().as_secs_f64() > 4.0)
+            && (self.preview.late() > 0.35 || self.audio.hungry())
+        {
+            crate::log::note(format!("playback waits: {}", if self.preview.late() > 0.35 { "a video isn't there yet" } else { "the sound ran dry" }));
+            self.restart_playback();
+            return;
+        }
+        if self.gate.is_none()
+            && let (Some(p), Some(start)) = (&mut self.playing, self.clock.as_ref().and_then(|c| c.start()))
+        {
+            p.0 = start;
+        }
+        if let Some((clock, t0)) = self.playing {
+            self.playhead = t0 + clock.elapsed().as_secs_f64();
+            let end = self.play_until.unwrap_or(self.project.duration()).min(self.project.duration());
+            if self.playhead >= end {
+                self.playhead = end;
+                self.stop_playback();
+            }
+        }
+    }
+
+    /// What the canvas is waiting for, when that takes longer than usual.
+    pub fn taking_a_moment(&mut self) -> Option<&'static str> {
+        if self.gate.as_ref().is_some_and(|(_, asked)| asked.elapsed().as_millis() > 400) {
+            return Some("Getting ready to play…");
+        }
+        if self.playing.is_some() || !self.preview.waiting() || self.project.duration() <= 0.0 {
+            self.picture_asked = None;
+            return None;
+        }
+        let from = *self.picture_asked.get_or_insert_with(Instant::now);
+        (from.elapsed().as_millis() > 500).then_some("Loading the picture…")
+    }
+
+    pub(super) fn update_preview(&mut self, ctx: &egui::Context) {
+        if self.playing.is_some() {
+            self.advance_playhead();
+            ctx.request_repaint();
+        }
+        if self.playing.is_none() {
+            let editing_zoom = self.selected_zoom.is_some() && self.left_tab == LeftTab::Effects;
+            // compare in place; only clone the project when it actually changed
+            let stale = match &self.last_sent {
+                Some((p, t, w, z)) => *t != self.playhead || *w != self.preview_width || *z != editing_zoom || **p != self.project,
+                None => true,
+            };
+            if stale {
+                let sent = Arc::new(self.project.clone());
+                let p = if editing_zoom {
+                    let mut q = (*sent).clone();
+                    q.zooms.clear();
+                    Arc::new(q)
+                } else {
+                    sent.clone()
+                };
+                // at the very end, its last picture (not the black after it)
+                let end = self.project.duration();
+                let half = 0.5 / self.project.fps.max(1) as f64;
+                let t = if end > half && self.playhead >= end - 1e-6 && self.playhead <= end + 0.02 { end - half } else { self.playhead };
+                self.preview.still(p, t, self.preview_width);
+                self.last_sent = Some((sent, self.playhead, self.preview_width, editing_zoom));
+            }
+        } else if let Some((shown, heard)) = &mut self.play_base {
+            // edits during playback: the picture follows at once…
+            if **shown != self.project {
+                let p = Arc::new(self.project.clone());
+                self.preview.update(p.clone());
+                *shown = p;
+            }
+            // …and the sound, if it changed, when the mouse lets go (it has
+            // to start again for that)
+            if !Arc::ptr_eq(shown, heard) && self.narration.is_none() && !ctx.input(|i| i.pointer.any_down()) {
+                if crate::export::sounds_the_same(shown, heard) {
+                    *heard = shown.clone();
+                } else {
+                    let playing = self.playing.filter(|_| self.gate.is_none() && self.play_until.is_none());
+                    let q = shown.clone();
+                    if playing.is_some_and(|(clock, t0)| self.audio.change(&q, t0, clock.elapsed().as_secs_f64())) {
+                        *heard = q;
+                    } else {
+                        self.restart_playback();
+                    }
+                }
+            }
+        }
+        if let Some(f) = self.preview.latest.lock().unwrap().as_ref()
+            && f.serial != self.preview_serial {
+                self.preview_serial = f.serial;
+                let img = egui::ColorImage::from_rgba_premultiplied([f.w as usize, f.h as usize], &f.rgba);
+                match &mut self.preview_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => self.preview_tex = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
+                }
+            }
+    }
+}
