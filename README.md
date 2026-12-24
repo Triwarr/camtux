@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icons/camtux-256.png" width="160" alt="CamTux logo">
+  <img src="docs/header/camtux.gif" width="100%" alt="CamTux in 22 seconds, shown on its own timeline: record, edit, explain, animate, clean up, caption, export">
 </p>
 
 <h1 align="center">CamTux</h1>
@@ -27,8 +27,8 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 ## Highlights
 
 - **Record** the screen on Linux (Wayland or X11), Windows or a Mac, together with the microphone,
-  system audio and webcam. Pause whenever you like, and show the shortcuts you press.
-  Each source gets its own track, ready to edit.
+  system audio and webcam. Choose the area on the screen itself, keep your settings as presets,
+  pause whenever you like, and show the shortcuts you press. Each source gets its own track, ready to edit.
 - **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
   markers, undo, autosave and crash recovery.
 - **Make it clear**: callouts and speech bubbles, arrows and highlights, an animated
@@ -92,7 +92,8 @@ projects. CamTux never sends anything by itself.
     <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: presets, screen or area, mic, system audio, webcam, keyboard shortcuts, pause</td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/shots/export.png" alt="Export dialog" width="45%"><br><b>Export</b>: ready-made for YouTube, Discord and phones, or your own settings; graphics card; several at once</td>
+    <td><img src="docs/guide/images/area.png" alt="Choosing the area to record on the screen itself"><br><b>Area</b>: draw it on the screen, move it, pull its edges, or choose a size</td>
+    <td><img src="docs/shots/export.png" alt="Export dialog" width="70%"><br><b>Export</b>: ready-made for YouTube, Discord and phones, or your own settings; graphics card; several at once</td>
   </tr>
 </table>
 
@@ -285,6 +286,7 @@ double-click a point to remove it.
 | `pack.rs` | A project with all its media in one file: packing, unpacking |
 | `app/` | The editor: state (`mod.rs`), one frame (`frame.rs`), playback, editing, recording, importing, project files, exporting, menus and top bar (`toolbar.rs`), shortcuts, dialogs |
 | `timeline.rs`, `canvas.rs`, `panels.rs` | The timeline, the canvas, the panels at the sides |
+| `theme.rs`, `changelog.rs`, `mac_menu.rs` | Colours and controls; the changelog window; the menu bar of a Mac |
 
 Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos folder) as separate files
 (`screen.mp4`, `microphone.wav`, `system-audio.wav`, `webcam.mp4`).
