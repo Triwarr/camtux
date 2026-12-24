@@ -144,6 +144,14 @@ fn main() -> eframe::Result {
     if args.first().map(String::as_str) == Some("--choose") && args.len() == 2 {
         std::process::exit(choose::window_main(&args[1]));
     }
+    // (for tests of the package: macOS tells the keyboard's layout only to a
+    // program's first thread, which a unit test never has)
+    #[cfg(target_os = "macos")]
+    if args.first().map(String::as_str) == Some("--check-keys") {
+        let found = mac::note_layout();
+        println!("{found} {}", (0..=50).filter_map(mac::letter_of).collect::<String>());
+        std::process::exit(i32::from(!found));
+    }
     let mut open: Vec<PathBuf> = vec![];
     let mut second = false;
     for a in args {

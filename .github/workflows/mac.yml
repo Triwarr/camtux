@@ -43,13 +43,23 @@ jobs:
           packaging/macos/ci-setup.sh
           mkdir -p shots; screencapture -x shots/desktop.png || true
           ff/ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -20 || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: pkg
+      - name: The packaged app knows the keyboard
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" pkg/*.dmg >/dev/null
+          mnt/CamTux.app/Contents/MacOS/camtux --check-keys | tee keys.txt
+          grep -q "true .*ASDF" keys.txt
+          hdiutil detach "$PWD/mnt" >/dev/null
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
       - name: Recording and playback
         if: always()
         run: |
           export CAMTUX_REC_TEST=1 CAMTUX_SOUND_TEST=1
-          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in mac:: keys:: 2>&1 | grep -vE "^\s*(Compiling|Finished)" | tail -120
+          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in mac:: keys:: a_graphics_card 2>&1 | grep -vE "^\s*(Compiling|Finished)" | tail -120
           screencapture -x shots/after-rec.png || true
           exit ${PIPESTATUS[0]}
       - name: Everything
