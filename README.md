@@ -70,7 +70,7 @@ please [report](https://github.com/Triwarr/camtux/issues) what doesn't work.
 Later or Skip this version). **Help > Look for updates** does it on demand, and the
 startup check can be switched off there. **Help > What's new** shows the changelog. The check asks
 GitHub for the latest version number; nothing about you or your projects is sent. In a terminal:
-`camtux --update`.
+`camtux --update`. Releases are **signed** since 0.17.2, and CamTux only installs an update whose signature is right.
 
 **Something wrong?** *Help › Report a problem or idea* opens a new issue with your version and kind of computer filled in,
 and *Help › Save log for a report* makes a text file with how long things took: no file names, nothing from your

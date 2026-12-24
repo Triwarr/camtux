@@ -977,6 +977,12 @@ mod tests {
         assert!(check_signature(SUMS, "", TEST_KEY).is_err() && check_signature(SUMS, "<html>", TEST_KEY).is_err());
         let other = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
         assert!(check_signature(SUMS, SIG, other).is_err());
+        // the keys that minisign makes since version 2 (this one was thrown away, too)
+        const NEW_KEY: &str = "U0wjjLpo2ejkUvR0w1EhnQ4emmYFLotP4JnXN6GD7LnG88Y21b/jwrqT";
+        const NEW_SIG: &str = include_str!("update_test.minisig");
+        assert_eq!(check_signature(SUMS, NEW_SIG, NEW_KEY), Ok(()));
+        assert!(check_signature(&SUMS.replace("2d71", "2d72"), NEW_SIG, NEW_KEY).is_err() && check_signature(SUMS, &NEW_SIG.replace("CamTux 999.0.0", "CamTux 999.0.1"), NEW_KEY).is_err());
+        assert!(check_signature(SUMS, NEW_SIG, TEST_KEY).is_err() && check_signature(SUMS, SIG, NEW_KEY).is_err());
         // the key that is built in is either none or a proper one
         assert_eq!(key_in(""), None);
         assert_eq!(key_in(&format!("untrusted comment: x\n{TEST_KEY}\n")), Some(TEST_KEY));

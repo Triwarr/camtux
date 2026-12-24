@@ -147,7 +147,7 @@ See [It is slow, or it hangs](8-help/slow.md). There you can also read how to se
 <details>
 <summary><b>Windows or macOS warns me about CamTux. Is it safe?</b></summary>
 
-The warning comes because CamTux has no paid certificate, not because something was found. The code is public, and each release has checksums. How to go on: [Install CamTux](1-start/install.md)
+The warning comes because CamTux has no paid certificate, not because something was found. The code is public, and each release has checksums that are signed. How to go on: [Install CamTux](1-start/install.md)
 
 </details>
 

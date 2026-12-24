@@ -14,10 +14,16 @@ if [ -z "${MINISIGN_KEY:-}" ]; then
   exit 1
 fi
 [ "${3:-}" = check ] && exit 0
-command -v minisign >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq minisign >/dev/null; }
-key=$(mktemp)
-trap 'rm -f "$key"' EXIT
-printf '%s\n' "$MINISIGN_KEY" > "$key"
-minisign -S -s "$key" -m "$sums" -t "CamTux $version" </dev/null
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+key=$tmp/key
+# minisign 2: Ubuntu's older one doesn't know the keys that it makes. (The
+# checksum is of the file that its maker signed.)
+curl -fsSL --retry 5 -o "$tmp/minisign.tar.gz" https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $tmp/minisign.tar.gz" | sha256sum -c --quiet
+tar -xzf "$tmp/minisign.tar.gz" -C "$tmp" 2>/dev/null
+minisign=$tmp/minisign-linux/$(uname -m)/minisign
+(umask 077; printf '%s\n' "$MINISIGN_KEY" > "$key")
+"$minisign" -S -s "$key" -m "$sums" -x "$sums.minisig" -t "CamTux $version" </dev/null
 # (made with the key that CamTux knows?)
-minisign -V -p "$pub" -m "$sums"
+"$minisign" -V -p "$pub" -m "$sums" -x "$sums.minisig"

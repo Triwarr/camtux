@@ -33,11 +33,12 @@ elif command -v xclip >/dev/null && [ -n "${DISPLAY:-}" ]; then
   xclip -selection clipboard < "$key"
   how="it is on your clipboard, paste it there"
 else
-  how="open $key in a text editor and copy all of it there"
+  how="show it with  cat $key  and copy both lines there"
 fi
 xdg-open "$page" >/dev/null 2>&1 || true
 echo
-echo "Now give it to GitHub, on the page that opens ($page):"
+echo "Now give it to GitHub, on the page that opens ($page)."
+echo "(Page not found? Sign in to GitHub as the owner of $repo first.)"
 echo "  Name:    MINISIGN_KEY"
 echo "  Secret:  $how"
 read -rp "Press Enter when GitHub has saved it. "

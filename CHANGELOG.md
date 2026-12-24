@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.2 — 2026-12-24
+
+**Signed updates.** Each release is now signed with a key that only CamTux's maker has. From this version on, CamTux
+only installs an update when that signature is right, so nobody else can slip one in, not even someone who gets into
+the releases page.
+
+- The signatures are of the new kind of minisign 2, which is meant to withstand quantum computers as well. To check a
+  download yourself: `minisign -V -p assets/update.pub -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig`
+
 ## 0.17.1 — 2026-12-24
 
 **Quicker recording of 4K screens on Windows with Intel or AMD graphics.** ([#8](https://github.com/Triwarr/camtux/issues/8))
