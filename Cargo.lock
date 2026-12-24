@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "camtux"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -634,6 +634,7 @@ dependencies = [
  "epaint_default_fonts",
  "harfrust",
  "libc",
+ "log",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "pollster",

@@ -4,7 +4,7 @@ use super::*;
 
 impl App {
     pub fn import_dialog(&mut self) {
-        if let Some(files) = self.dialog()
+        if let Some(files) = self.dialog("Import media")
             .add_filter("Media", &media::importable())
             .add_filter("All files", &["*"])
             .pick_files()
@@ -322,7 +322,7 @@ impl App {
     pub fn locate_media(&mut self, id: Id) {
         let Some(m) = self.project.media(id).cloned() else { return };
         let name = m.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let Some(p) = self.dialog().set_title(format!("Where is {name}?")).add_filter("Media", media::MEDIA_EXTS).pick_file() else { return };
+        let Some(p) = self.dialog(&format!("Where is {name}?")).add_filter("Media", media::MEDIA_EXTS).pick_file() else { return };
         let dir = p.parent().map(Path::to_path_buf);
         if let Err(e) = self.relink(id, &p) {
             self.add_error(format!("Could not use {}:\n{e}", p.display()));

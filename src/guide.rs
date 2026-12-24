@@ -47,6 +47,10 @@ pub struct Guide {
     back: Vec<usize>,
     find: String,
     top: bool,
+    /// The "?" it was opened with: the window stays off it.
+    mark: Option<egui::Rect>,
+    /// Where it was drawn last.
+    pub shown: egui::Rect,
     pictures: HashMap<String, egui::TextureHandle>,
 }
 
@@ -200,7 +204,7 @@ impl Guide {
         for (t, f) in topics.iter_mut().zip(folders) {
             t.pages = pages.iter().enumerate().filter(|(_, p)| p.name.split_once('/').is_some_and(|x| x.0 == f)).map(|(i, _)| i).collect();
         }
-        let mut g = Self { pages, topics, at: 0, back: vec![], find: String::new(), top: true, pictures: Default::default() };
+        let mut g = Self { pages, topics, at: 0, back: vec![], find: String::new(), top: true, mark: None, shown: egui::Rect::NOTHING, pictures: Default::default() };
         g.at = g.index(page).unwrap_or(0);
         g
     }
@@ -337,6 +341,7 @@ impl App {
     pub fn open_guide(&mut self, page: &str) {
         match &mut self.guide {
             Some(g) => {
+                g.mark = None;
                 if let Some(i) = g.index(page) {
                     g.go(i);
                 }
@@ -348,8 +353,15 @@ impl App {
     /// A small "?" that opens the page about what it stands next to (when the
     /// tutorial is on).
     pub fn help_mark(&mut self, ui: &mut egui::Ui, page: &str) {
-        if self.tutorial && if ui.layout().is_horizontal() { mark(ui) } else { ui.horizontal(mark).inner } {
+        if !self.tutorial {
+            return;
+        }
+        let r = if ui.layout().is_horizontal() { mark(ui) } else { ui.horizontal(mark).inner };
+        if r.clicked() {
             self.open_guide(page);
+            if let Some(g) = &mut self.guide {
+                g.mark = Some(r.rect);
+            }
         }
     }
 
@@ -359,12 +371,14 @@ impl App {
             return;
         }
         let mut answer = None;
-        let mut first = false;
+        let mut start = None;
         egui::Window::new("Would you like some help on the way?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label("CamTux can show a small");
-                mark(ui);
+                if mark(ui).clicked() {
+                    (answer, start) = (Some(true), Some("1-start/window"));
+                }
                 ui.label("in every panel. Click one to read how that part works.");
             });
             ui.add_space(4.0);
@@ -379,15 +393,15 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.link("Make my first video").clicked() {
-                        (answer, first) = (Some(true), true);
+                        (answer, start) = (Some(true), Some("1-start/first-video"));
                     }
                 });
             });
         });
         if let Some(on) = answer {
             self.set_tutorial(on);
-            if first {
-                self.open_guide("1-start/first-video");
+            if let Some(p) = start {
+                self.open_guide(p);
             }
         }
     }
@@ -402,9 +416,10 @@ impl App {
         let Some(g) = &mut self.guide else { return };
         let mut open = true;
         let mut go = None;
-        let size = ctx.content_rect().size() - vec2(120.0, 140.0);
-        let (w, h) = (size.x.clamp(560.0, 980.0), size.y.clamp(260.0, 760.0));
-        egui::Window::new("User guide").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+        let (middle, room) = beside(ctx.content_rect(), g.mark);
+        let size = room - vec2(60.0, 90.0);
+        let (w, h) = (size.x.clamp(560.0, 980.0), size.y.clamp(200.0, 760.0));
+        let win = egui::Window::new("User guide").id(egui::Id::unique(("guide window", w as i32, h as i32))).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(middle).order(egui::Order::Foreground).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(210.0);
@@ -477,6 +492,9 @@ impl App {
                 });
             });
         });
+        if let Some(r) = win {
+            g.shown = r.response.rect;
+        }
         if let Some(l) = go
             && let Some(to) = target(g.pages[g.at].name, &l)
         {
@@ -494,13 +512,28 @@ impl App {
     }
 }
 
+/// The middle and the size of the room for the guide: all of the window, or
+/// the largest part next to a "?".
+fn beside(all: egui::Rect, mark: Option<egui::Rect>) -> (egui::Pos2, egui::Vec2) {
+    let Some(m) = mark.map(|m| m.expand(4.0)) else { return (all.center(), all.size() - vec2(60.0, 50.0)) };
+    let mut sides = [all, all, all, all];
+    sides[0].min.x = m.right();
+    sides[1].max.x = m.left();
+    sides[2].max.y = m.top();
+    sides[3].min.y = m.bottom();
+    // (it needs some width and height to be of use)
+    let good = |r: &egui::Rect| ((r.width() / 660.0).min(1.0) * (r.height() / 420.0).min(1.0), r.area());
+    let r = sides.into_iter().max_by(|a, b| good(a).partial_cmp(&good(b)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(all);
+    (r.center(), r.size())
+}
+
 /// The "?" itself.
-fn mark(ui: &mut egui::Ui) -> bool {
+fn mark(ui: &mut egui::Ui) -> egui::Response {
     let b = egui::Button::new(RichText::new("?").size(12.0).strong().color(BG0)).fill(ACCENT).corner_radius(10).min_size(vec2(20.0, 20.0));
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(3.0, 0.0);
         ui.spacing_mut().interact_size.y = 20.0;
-        ui.add(b).on_hover_text("How this works").clicked()
+        ui.add(b).on_hover_text("How this works")
     })
     .inner
 }

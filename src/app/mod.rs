@@ -151,6 +151,7 @@ impl Settings {
 }
 
 /// CamTux's own window, for the file windows it opens.
+#[derive(Clone, Copy)]
 pub struct Parent(raw_window_handle::RawWindowHandle, raw_window_handle::RawDisplayHandle);
 
 impl Parent {
@@ -262,6 +263,8 @@ pub struct App {
     /// Put the keyboard in this clip's text box.
     pub type_into: Option<Id>,
     window: Option<Parent>,
+    /// The clip that Properties was last drawn for.
+    props_of: Option<Id>,
     quit_export: bool,
     /// Where the picture is on the screen.
     pub canvas_rect: Option<egui::Rect>,
@@ -540,6 +543,7 @@ impl App {
             after_typing: None,
             type_into: None,
             window: Parent::of(cc),
+            props_of: None,
             quit_export: false,
             canvas_rect: None,
             rec_done: None,

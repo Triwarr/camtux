@@ -248,6 +248,23 @@ impl Project {
         self.add_track()
     }
 
+    /// When something new that lies on top of the video starts and how long it
+    /// lasts: no longer than the video, which would go on with nothing in it.
+    pub fn on_top(&self, start: f64, want: f64) -> (f64, f64) {
+        let end = self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_some()).map(|c| c.end()).fold(0.0, f64::max);
+        let left = end - start;
+        if left >= want || left < 0.05 {
+            // (there is room, or it is meant to come after the video)
+            return (start, want);
+        }
+        if left >= 1.0 {
+            return (start, left);
+        }
+        // (too short to read: it begins a little earlier)
+        let d = want.min(1.0).min(end);
+        (end - d, d)
+    }
+
     /// The first track above everything visible between `start` and
     /// `start + dur` (it may not exist yet).
     pub fn top_visible(&self, start: f64, dur: f64) -> usize {

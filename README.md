@@ -49,7 +49,8 @@ Get the latest version from the [**Releases page**](https://github.com/Triwarr/c
 | **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | `CamTux-VERSION-macos.dmg`: open it, drag CamTux to Applications | |
 
 On Linux CamTux uses your system's ffmpeg (`sudo pacman -S ffmpeg`; Wayland recording also
-needs `gstreamer gst-plugins-base gst-plugin-pipewire`). The Windows and Mac packages include
+needs `gstreamer gst-plugins-base gst-plugin-pipewire`). Files are chosen in your desktop's own
+file window; where there is none, CamTux shows one itself. The Windows and Mac packages include
 FFmpeg. To build from source instead, see [Install](#install-cachyos--arch).
 
 **Windows says "Windows protected your PC"?** CamTux isn't signed with a paid certificate, so
@@ -255,6 +256,7 @@ double-click a point to remove it.
 | `record_win.rs` | Windows recorders (gdigrab, WASAPI capture helper, DirectShow), toggle shortcut |
 | `record_mac.rs`, `mac.rs` | Mac recorders (AVFoundation), and what CamTux asks of macOS: permissions, the shortcut, files from the Finder |
 | `sound_card.rs` | Recording sound on Windows and the Mac: WASAPI and CoreAudio |
+| `choose.rs` | Choosing files: the desktop's file window, `zenity`, or CamTux's own where a Linux desktop has none |
 | `proc.rs` | Starting helper programs (no console windows on Windows), checksums |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |

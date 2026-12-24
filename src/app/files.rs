@@ -1,6 +1,7 @@
 //! Projects: opening, saving, recovering, and the questions about unsaved changes.
 
 use super::*;
+use crate::choose::Dialog;
 
 /// A project's file that isn't where it was: the same name, or the same
 /// folders, next to the project.
@@ -184,7 +185,7 @@ impl App {
         let path = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
             (own, _) => {
-                let mut d = self.dialog().add_filter("CamTux project", &[PROJECT_EXT]);
+                let mut d = self.dialog("Save project").add_filter("CamTux project", &[PROJECT_EXT]);
                 // (saving under another name begins from the one it has)
                 d = match own {
                     Some(p) => {
@@ -231,20 +232,8 @@ impl App {
         let mut name = path.file_name()?.to_os_string();
         name.push(format!(".{ext}"));
         let path = path.with_file_name(name);
-        if path.exists() {
-            crate::log::DIALOG.store(true, std::sync::atomic::Ordering::Relaxed);
-            let q = rfd::MessageDialog::new()
-                .set_title("CamTux")
-                .set_description(format!("{} already exists.\n\nReplace it?", path.display()))
-                .set_level(rfd::MessageLevel::Warning)
-                .set_buttons(rfd::MessageButtons::YesNo);
-            let q = match &self.window {
-                Some(w) => q.set_parent(w),
-                None => q,
-            };
-            if q.show() != rfd::MessageDialogResult::Yes {
-                return None;
-            }
+        if path.exists() && !crate::choose::ask(&format!("{} already exists.\n\nReplace it?", path.display()), self.window.as_ref()) {
+            return None;
         }
         Some(path)
     }
@@ -277,7 +266,7 @@ impl App {
             Pending::New => self.reset_with(Project::default(), None),
             Pending::OpenPath(p) => self.open_path(&p),
             Pending::Open => {
-                if let Some(p) = self.dialog().add_filter("CamTux project", &[PROJECT_EXT, "zip"]).pick_file() {
+                if let Some(p) = self.dialog("Open project").add_filter("CamTux project", &[PROJECT_EXT, "zip"]).pick_file() {
                     self.open_path(&p);
                 }
             }
@@ -298,19 +287,14 @@ impl App {
     // ------------------------------------------------------------ import
 
     /// A file window that belongs to CamTux's own: it opens in front of it.
-    pub fn dialog(&self) -> rfd::FileDialog {
+    pub fn dialog(&self, title: &str) -> Dialog {
         // (whatever happens to the dialog, or while it is open)
         self.autosave_now();
-        self.plain_dialog()
+        self.plain_dialog(title)
     }
 
-    pub fn plain_dialog(&self) -> rfd::FileDialog {
-        crate::log::DIALOG.store(true, std::sync::atomic::Ordering::Relaxed);
-        let d = rfd::FileDialog::new();
-        match &self.window {
-            Some(w) => d.set_parent(w),
-            None => d,
-        }
+    pub fn plain_dialog(&self, title: &str) -> Dialog {
+        Dialog::new(title, self.window)
     }
 
     /// The Recover button: load the orphaned autosave (not while a

@@ -20,11 +20,14 @@ pub(super) fn intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
 
 impl App {
     pub fn add_annotation(&mut self, content: ClipContent) {
-        let start = self.playhead;
+        let (start, dur) = self.project.on_top(self.playhead, 5.0);
+        if dur < 5.0 {
+            self.status = format!("It ends with the video, after {dur:.1} s. Drag its edge to make it longer.");
+        }
         // on top of what is visible at this moment (not of the whole
         // timeline: every callout would get a track of its own)
-        let ti = self.project.track_above(start, 5.0);
-        let mut c = self.project.make_clip(content, start, 5.0);
+        let ti = self.project.track_above(start, dur);
+        let mut c = self.project.make_clip(content, start, dur);
         // not exactly on top of the one added before
         let step = self.project.height as f32 * 0.06;
         let taken = |x: &Xform| self.project.tracks.iter().flat_map(|t| &t.clips).any(|o| o.active_at(start) && o.media_id().is_none() && (o.xform.cx - x.cx).abs() < 2.0 && (o.xform.cy - x.cy).abs() < 2.0);

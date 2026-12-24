@@ -14,6 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System packages
+        # (a slow mirror once held it for an hour)
+        timeout-minutes: 12
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg xvfb pulseaudio pulseaudio-utils fonts-noto-cjk libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev

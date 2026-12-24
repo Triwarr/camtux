@@ -102,6 +102,23 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.button_padding = vec2(10.0, 5.0);
         s.spacing.interact_size.y = 26.0;
         s.spacing.slider_width = 108.0;
+        // scrollbars are there whenever there is something to scroll
+        // (beside what they scroll, not on top of it)
+        s.spacing.scroll = egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 7.0,
+            floating_width: 7.0,
+            floating_allocated_width: 12.0,
+            handle_min_length: 28.0,
+            foreground_color: true,
+            dormant_background_opacity: 0.5,
+            active_background_opacity: 0.5,
+            interact_background_opacity: 0.7,
+            dormant_handle_opacity: 0.4,
+            active_handle_opacity: 0.4,
+            interact_handle_opacity: 0.75,
+            ..egui::style::ScrollStyle::solid()
+        };
         s.spacing.window_margin = egui::Margin::same(14);
         s.spacing.menu_margin = egui::Margin::same(8);
 
@@ -184,14 +201,14 @@ pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool, h
     let p = ui.painter();
     let hovered = resp.hovered();
     if selected {
-        p.rect_filled(rect.shrink2(vec2(5.0, 1.0)), 9.0, ACCENT_DIM);
+        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 9.0, ACCENT_DIM);
         p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 12.0), vec2(3.0, rect.height() - 24.0)), 2.0, ACCENT);
     } else if hovered {
-        p.rect_filled(rect.shrink2(vec2(5.0, 1.0)), 9.0, BG2);
+        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 9.0, BG2);
     }
-    let col = if selected { ACCENT } else if hovered { TEXT } else { MUTED };
+    let col = if selected { ACCENT } else if hovered { TEXT } else { Color32::from_rgb(160, 166, 182) };
     p.text(rect.center() - vec2(0.0, 6.5 * k), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0 * k.sqrt()), col);
-    p.text(rect.center() + vec2(0.0, 12.0 * k), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
+    p.text(rect.center() + vec2(0.0, 12.0 * k), egui::Align2::CENTER_CENTER, label, FontId::proportional(11.5), if selected || hovered { Color32::WHITE } else { Color32::from_rgb(186, 192, 206) });
     resp
 }
 

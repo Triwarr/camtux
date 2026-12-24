@@ -63,7 +63,7 @@ impl App {
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "export".into());
-        let Some(out) = self.dialog()
+        let Some(out) = self.dialog("Export")
             .add_filter(label, &[ext])
             .set_file_name(format!("{base}.{ext}"))
             .save_file()

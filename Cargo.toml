@@ -1,6 +1,6 @@
 [package]
 name = "camtux"
-version = "0.14.0"
+version = "0.15.0"
 license = "GPL-3.0-or-later"
 description = "Screen recorder and video/audio editor for Linux, Windows and macOS"
 edition = "2024"
@@ -29,6 +29,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2-
 libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+log = "0.4"
 ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "async-io"] }
 pollster = "1.0.3"
 wayland-client = "0.31"

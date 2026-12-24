@@ -283,6 +283,17 @@ impl App {
     }
 
     pub fn add_asset_at(&mut self, a: &Asset, t: f64, on: Option<usize>) {
+        // (what only lies on top ends with the video, when all of it still
+        // gets its turn)
+        let still = |c: &Clip| c.media_id().is_none_or(|m| a.media.iter().any(|x| x.id == m && x.kind == MediaKind::Image));
+        let (at, room) = self.project.on_top(t, a.duration());
+        let mut short = a.clone();
+        let a = if room < a.duration() && at == t && a.clips.iter().all(|(_, c)| still(c) && c.start + 0.5 < room) {
+            short.clips.iter_mut().for_each(|(_, c)| c.duration = c.duration.min(room - c.start));
+            &short
+        } else {
+            a
+        };
         let ids = library::insert(&mut self.project, a, t, on);
         self.selected = ids.last().copied();
         // (its own videos and sounds need a thumbnail and waveform)

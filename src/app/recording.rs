@@ -600,7 +600,7 @@ impl App {
 
     pub(super) fn record_dialog_ui(&mut self, ui: &mut egui::Ui) {
         use egui::{Pos2, Sense, pos2};
-        let dialog = self.plain_dialog();
+        let dialog = self.plain_dialog("Where to save recordings");
         let s = &mut self.rec_settings;
         let wayland = record::is_wayland();
         let mut take_picture = false;

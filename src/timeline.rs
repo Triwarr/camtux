@@ -44,6 +44,11 @@ enum Drag {
     Anim { id: Id, anim: u64, part: u8, grab: f64 },
 }
 
+/// Where a clip's animation arrows are: below its name.
+fn arrow_y(cr: Rect) -> f32 {
+    (cr.top() + cr.height() * 0.62).max(cr.top() + 22.0).min(cr.bottom() - 5.0)
+}
+
 /// Envelope gain (0..=2) <-> y inside a clip rect.
 fn env_y(cr: Rect, g: f32) -> f32 {
     let top = cr.top() + 16.0;
@@ -125,7 +130,9 @@ pub struct TimelineState {
 
 const HEADER_W: f32 = 168.0;
 /// The row of times, and below it (when there are any) the row of markers.
-const TIMES_H: f32 = 26.0;
+const TIMES_H: f32 = 32.0;
+/// The playhead's handle, in the lower part of the row of times.
+const HANDLE_H: f32 = 13.0;
 const MARKS_H: f32 = 18.0;
 const EDGE: f32 = 6.0;
 
@@ -246,7 +253,6 @@ impl App {
             if ui.button(play).clicked() {
                 self.toggle_play();
             }
-            ui.label(RichText::new(fmt_time(self.playhead)).monospace().color(ACCENT));
             ui.separator();
             // (in a narrow window, or with a range's own buttons next to
             // them, just their icons)
@@ -616,23 +622,16 @@ impl App {
         }
         // ruler header
         ruler_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.top() + ruler_h)), egui::CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }, crate::theme::BG1);
-        ruler_painter.text(
-            pos2(rect.left() + 10.0, rect.top() + ruler_h / 2.0),
-            egui::Align2::LEFT_CENTER,
-            format!("{} / {}", fmt_time(self.playhead), fmt_time(self.project.duration())),
-            egui::FontId::monospace(11.0),
-            ACCENT,
-        );
 
         // ---- playhead
         let px = t2x(self.playhead);
         if px >= lane_x0 {
-            painter.line_segment([pos2(px, rect.top() + 6.0), pos2(px, rect.bottom())], Stroke::new(1.5, ACCENT));
-            // rounded handle on the ruler
-            let h = Rect::from_center_size(pos2(px, rect.top() + ruler_h / 2.0), vec2(12.0, ruler_h - 6.0));
-            painter.rect_filled(h.translate(vec2(0.0, 2.0)), 4.0, Color32::from_black_alpha(90));
-            painter.rect_filled(h, 4.0, ACCENT);
-            painter.line_segment([pos2(px, h.top() + 4.0), pos2(px, h.bottom() - 4.0)], Stroke::new(1.0, Color32::from_rgb(8, 40, 34)));
+            // its handle hangs from the ticks, below the numbers
+            let top = times_b - HANDLE_H;
+            painter.line_segment([pos2(px, top), pos2(px, rect.bottom())], Stroke::new(1.5, ACCENT));
+            let shape = |d: f32| vec![pos2(px - 6.0, top + d), pos2(px + 6.0, top + d), pos2(px + 6.0, top + d + 7.0), pos2(px, top + d + HANDLE_H), pos2(px - 6.0, top + d + 7.0)];
+            painter.add(egui::Shape::convex_polygon(shape(1.5), Color32::from_black_alpha(110), Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(shape(0.0), ACCENT, Stroke::new(1.0, Color32::from_rgb(8, 40, 34))));
         }
 
         // ---- interaction
@@ -798,7 +797,7 @@ impl App {
                 let c = &self.project.tracks[ti].clips[ci];
                 let lr = lane_rect(ti);
                 let cr = Rect::from_min_max(pos2(t2x(c.start), lr.top() + 3.0), pos2(t2x(c.end()), lr.bottom() - 3.0));
-                let y = cr.top() + cr.height() * 0.62;
+                let y = arrow_y(cr);
                 Some(c.anims.iter().map(|a| {
                     let x0 = t2x(c.start + a.start);
                     // an arrow cut off by the clip's end is drawn to the end
@@ -1193,7 +1192,8 @@ impl App {
             painter.rect_filled(Rect::from_min_max(cr.min, pos2(cr.right(), cr.top() + STRIP)), egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_black_alpha(95));
         }
         let media = c.media_id().and_then(|m| self.project.media(m));
-        // thumbnail
+        // thumbnail (how much of the clip's start it takes)
+        let mut thumb = 0.0f32;
         if let (Some(m), false) = (media, c.hide_video)
             && let Some(tex) = self.thumbs.get(&m.id) {
                 let h = body.height() - 4.0;
@@ -1201,6 +1201,7 @@ impl App {
                 let w = h * sz.x / sz.y.max(1.0);
                 if cr.width() > w + 30.0 {
                     let r = Rect::from_min_size(pos2(cr.left() + 2.0, body.top() + 2.0), vec2(w, h));
+                    thumb = w + 2.0;
                     inner.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.linear_multiply(alpha));
                 }
             }
@@ -1280,10 +1281,14 @@ impl App {
         let galley = inner.layout_no_wrap(label, egui::FontId::proportional(11.5), Color32::WHITE.linear_multiply(alpha.max(0.6)));
         // (beside the transition, when there is room)
         let intro = c.trans_in.map(|tr| (tr.duration * pps).max(8.0)).filter(|w| w + galley.size().x + 14.0 < cr.width()).unwrap_or(0.0);
-        let lp = pos2((cr.left() + if strip { 0.0 } else { intro }).max(inner.clip_rect().left()) + 7.0, cr.top() + 1.5);
-        let pill = Rect::from_min_size(lp - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0));
+        // (and beside the thumbnail, on a low track)
+        let after = if strip { 0.0 } else { intro.max(if thumb + galley.size().x + 18.0 < cr.width() { thumb } else { 0.0 }) };
+        let lp = pos2((cr.left() + after).max(inner.clip_rect().left()) + 8.0, cr.top() + if strip { 1.5 } else { 2.5 });
+        let pill = Rect::from_min_size(lp - vec2(4.0, 1.0), galley.size() + vec2(8.0, 2.0));
         if !strip {
-            inner.rect_filled(pill, 4.0, Color32::from_black_alpha(150));
+            // (nothing shines through it: a fade's line, a waveform)
+            let dark = |v: u8| (v as f32 * 0.3) as u8;
+            inner.rect_filled(pill, 4.0, Color32::from_rgb(dark(base.r()), dark(base.g()), dark(base.b())).linear_multiply(alpha));
         }
         inner.galley(lp, galley, Color32::WHITE);
         // behavior badge
@@ -1299,7 +1304,7 @@ impl App {
         for an in &c.anims {
             let x0 = cr.left() + an.start as f32 * pps;
             let x1 = (x0 + an.duration as f32 * pps).max(x0 + 6.0);
-            let y = cr.top() + cr.height() * 0.62;
+            let y = arrow_y(cr);
             let col = if self.sel_anim == Some(an.id) { ACCENT } else { Color32::from_rgb(255, 214, 64) };
             inner.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.5, Color32::from_black_alpha(120)));
             inner.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.8, col));

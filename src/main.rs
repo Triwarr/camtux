@@ -5,6 +5,7 @@
 
 mod app;
 mod canvas;
+mod choose;
 mod changelog;
 mod color;
 mod emoji;
@@ -132,6 +133,11 @@ fn main() -> eframe::Result {
     if args.first().map(String::as_str) == Some("--capture-audio") && args.len() == 4 {
         std::process::exit(record::capture_audio_main(&args[1], &args[2], std::path::Path::new(&args[3])));
     }
+    // ... and its own file window, where the desktop has none
+    #[cfg(target_os = "linux")]
+    if args.first().map(String::as_str) == Some("--choose") && args.len() == 2 {
+        std::process::exit(choose::window_main(&args[1]));
+    }
     let mut open: Vec<PathBuf> = vec![];
     let mut second = false;
     for a in args {
@@ -177,6 +183,8 @@ fn main() -> eframe::Result {
     }
     keep_crash_notes();
     log::begin();
+    #[cfg(target_os = "linux")]
+    choose::begin();
     // Windows: Direct3D first. It is what every graphics driver there is
     // tested with.
     if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {

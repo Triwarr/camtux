@@ -316,7 +316,10 @@ impl App {
     /// (How many captions had to go for them.)
     pub fn add_caption(&mut self, items: Option<Vec<(f64, f64, String)>>) -> usize {
         let many = items.is_some();
-        let items = items.unwrap_or_else(|| vec![(self.playhead, self.playhead + 3.0, "Caption text".into())]);
+        let items = items.unwrap_or_else(|| {
+            let (at, dur) = self.project.on_top(self.playhead, 3.0);
+            vec![(at, at + dur, "Caption text".into())]
+        });
         // (two people at once: one caption with two lines)
         let mut joined: Vec<(f64, f64, String)> = vec![];
         for (a, b, t) in items {
@@ -386,7 +389,7 @@ impl App {
             self.error = Some("There are no captions yet. Add some from Annotations → Caption, or use Auto captions.".into());
             return;
         }
-        if let Some(p) = self.dialog().add_filter("Subtitles", &["srt"]).set_file_name("captions.srt").save_file() {
+        if let Some(p) = self.dialog("Export captions").add_filter("Subtitles", &["srt"]).set_file_name("captions.srt").save_file() {
             match std::fs::write(&p, to_srt(&caps)) {
                 Ok(()) => self.status = format!("Saved {} captions to {}", caps.len(), p.display()),
                 Err(e) => self.error = Some(format!("Could not save: {e}")),
@@ -395,7 +398,7 @@ impl App {
     }
 
     pub fn import_srt(&mut self) {
-        if let Some(p) = self.dialog().add_filter("Subtitles", &["srt", "vtt"]).pick_file() {
+        if let Some(p) = self.dialog("Import captions").add_filter("Subtitles", &["srt", "vtt"]).pick_file() {
             self.import_srt_file(&p);
         }
     }
@@ -570,7 +573,7 @@ impl App {
     // ------------------------------------------------------------ frames
 
     pub fn export_frame_png(&mut self) {
-        let Some(path) = self.dialog()
+        let Some(path) = self.dialog("Save this frame")
             .add_filter("PNG image", &["png"])
             .set_file_name(format!("frame-{}.png", fmt_time(self.playhead).replace(':', "-")))
             .save_file()

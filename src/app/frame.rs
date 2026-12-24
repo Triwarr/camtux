@@ -261,7 +261,7 @@ impl eframe::App for App {
         });
         let tl = egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size(330.0)
+            .default_size(338.0)
             .min_size(170.0)
             .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(10, 8)).stroke(egui::Stroke::new(1.0, theme::LINE)))
             .show(ui, |ui| fixed(ui, |ui| {
@@ -299,7 +299,7 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(290.0)
             .min_size(220.0)
-            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(14, 12)))
+            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin { left: 14, right: 9, top: 12, bottom: 12 }))
             .show(ui, |ui| fixed(ui, |ui| {
                 self.left_panel(ui);
             }));
@@ -309,11 +309,19 @@ impl eframe::App for App {
         }
         egui::Panel::right("props")
             .resizable(true)
-            .default_size(300.0)
+            .default_size(316.0)
             .min_size(230.0)
-            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(14, 12)))
+            .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin { left: 14, right: 9, top: 12, bottom: 12 }))
             .show(ui, |ui| {
-                fixed(ui, |ui| egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.properties(ui)));
+                fixed(ui, |ui| {
+                    let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+                    // (another clip: from the top, where its name is)
+                    if self.props_of != self.selected {
+                        self.props_of = self.selected;
+                        area = area.vertical_scroll_offset(0.0);
+                    }
+                    area.show(ui, |ui| self.properties(ui));
+                });
             });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG0)).show(ui, |ui| {
             self.canvas_ui(ui);
@@ -354,6 +362,9 @@ impl eframe::App for App {
             })
         });
         pages.iter().for_each(|u| crate::links::open(u));
+        if let Some(e) = crate::choose::failed() {
+            self.add_error(e);
+        }
         if let Some(u) = crate::links::failed() {
             ctx.copy_text(u.clone());
             self.add_error(format!("No web browser could be opened for this page:\n\n{u}\n\nThe address is copied: paste it in your browser."));

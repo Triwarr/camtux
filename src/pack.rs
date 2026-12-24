@@ -357,7 +357,7 @@ impl App {
             return;
         }
         let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "untitled".into());
-        let d = self.dialog().set_title("Save a copy with all media").add_filter("CamTux project with media", &[PROJECT_EXT]).set_file_name(format!("{stem} with media.{PROJECT_EXT}"));
+        let d = self.dialog("Save a copy with all media").add_filter("CamTux project with media", &[PROJECT_EXT]).set_file_name(format!("{stem} with media.{PROJECT_EXT}"));
         let Some(out) = d.save_file().and_then(|p| self.with_ending(p, PROJECT_EXT)) else { return };
         self.pack_to(out);
     }
@@ -434,7 +434,7 @@ impl App {
                 });
             });
             if elsewhere {
-                let d = self.dialog().set_title("Where to unpack it").pick_folder();
+                let d = self.dialog("Where to unpack it").pick_folder();
                 if let (Some(d), Some(a)) = (d, &mut self.unpack_ask) {
                     a.before = unpacked_before(&a.what, &d);
                     a.into = d;

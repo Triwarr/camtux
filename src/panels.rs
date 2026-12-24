@@ -128,19 +128,17 @@ impl App {
                             p.rect_filled(img_r, 4.0, Color32::from_black_alpha(170));
                             p.text(img_r.center(), egui::Align2::CENTER_CENTER, "⚠ File missing", egui::FontId::proportional(12.0), Color32::from_rgb(255, 170, 120));
                         }
-                        let mut name = m.name();
-                        if name.chars().count() > 18 {
-                            name = format!("{}…", name.chars().take(17).collect::<String>());
-                        }
-                        p.text(egui::pos2(rect.left() + 5.0, rect.bottom() - 26.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(11.0), Color32::WHITE);
-                        p.text(egui::pos2(rect.left() + 5.0, rect.bottom() - 13.0), egui::Align2::LEFT_TOP, fmt_time(m.duration), egui::FontId::proportional(10.0), Color32::GRAY);
+                        let mut job = egui::text::LayoutJob::simple_singleline(m.name(), egui::FontId::proportional(11.5), Color32::WHITE);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(tile.x - 10.0);
+                        p.galley(egui::pos2(rect.left() + 5.0, rect.bottom() - 28.0), p.layout_job(job), Color32::WHITE);
+                        p.text(egui::pos2(rect.left() + 5.0, rect.bottom() - 14.0), egui::Align2::LEFT_TOP, fmt_time(m.duration), egui::FontId::proportional(10.5), Color32::from_gray(160));
                     })
                     .response;
                 let r = ui.interact(r.rect, id.with("click"), Sense::click());
                 if r.double_clicked() {
                     add = Some(m.id);
                 }
-                r.on_hover_text(m.path.display().to_string()).context_menu(|ui| {
+                r.on_hover_text(format!("{}\n{}", m.name(), m.path.display())).context_menu(|ui| {
                     if ui.button("Add to timeline at playhead").clicked() {
                         add = Some(m.id);
                         ui.close();
@@ -835,7 +833,7 @@ impl App {
     }
 
     fn clip_properties(&mut self, ui: &mut egui::Ui, id: Id, pw: u32, ph: u32, type_into: bool) {
-        let dialog = self.plain_dialog();
+        let dialog = self.plain_dialog("Load a LUT");
         let Some(clip) = self.project.clip(id).cloned() else {
             self.selected = None;
             return;
@@ -843,9 +841,9 @@ impl App {
         let media = clip.media_id().and_then(|m| self.project.media(m)).cloned();
         let fit = media.as_ref().map(|m| self.project.fit_xform(m.width, m.height));
         let fill_scale = media.as_ref().map(|m| (pw as f32 / m.width.max(1) as f32).max(ph as f32 / m.height.max(1) as f32));
-        ui.label(RichText::new(clip.label(&self.project)).strong());
+        let name = ui.add(egui::Label::new(RichText::new(clip.label(&self.project)).strong()).truncate());
         if let Some(m) = &media {
-            ui.label(RichText::new(m.path.display().to_string()).small().weak());
+            name.on_hover_text(m.path.display().to_string());
         }
         if self.project.is_locked(id) {
             ui.label(RichText::new("🔒 This clip's track is locked. Unlock it to edit the clip.").weak());

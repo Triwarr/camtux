@@ -883,7 +883,15 @@ impl App {
 
     /// The update entries of the Help menu.
     pub fn update_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button(self.updater.menu_label()).on_hover_text("Get the newest CamTux from GitHub").clicked() {
+        // (its window waits for these: better to say so than to do nothing)
+        let waits = if self.recording_busy() || self.narration.is_some() {
+            Some("Not during a recording: stop it first")
+        } else if self.asking() {
+            Some("Answer the question in the window first")
+        } else {
+            None
+        };
+        if ui.add_enabled(waits.is_none(), egui::Button::new(self.updater.menu_label())).on_hover_text(format!("Get the newest CamTux from GitHub. This is {CURRENT}.")).on_disabled_hover_text(waits.unwrap_or_default()).clicked() {
             let ctx = ui.ctx().clone();
             self.updater.open(&ctx);
             ui.close();

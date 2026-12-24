@@ -26,7 +26,7 @@
 | **3** | **Fit** shows the whole project |
 | **4** | **+ Track** adds a track |
 | **5** | The **flag** puts a marker at the playhead. Markers are in the row below the times |
-| **6** | The **playhead** shows which moment you see. Click in the row of times to put it somewhere |
+| **6** | The **playhead** shows which moment you see. Click in the row of times to put it somewhere. The exact time is under the canvas |
 | **7** | Each track has buttons for its **sound**, whether it is **visible**, and to **lock** it |
 
 Right-click almost anything to see what you can do with it.

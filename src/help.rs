@@ -183,7 +183,7 @@ impl App {
     /// A copy of the log, and the folder it is in, ready to be dragged to a
     /// report.
     pub fn save_log(&mut self) {
-        let d = self.dialog().set_title("Save log for a report").add_filter("Text", &["txt"]).set_file_name(format!("camtux-log-{}.txt", crate::system::stamp()));
+        let d = self.dialog("Save log for a report").add_filter("Text", &["txt"]).set_file_name(format!("camtux-log-{}.txt", crate::system::stamp()));
         let Some(p) = d.save_file().and_then(|p| self.with_ending(p, "txt")) else { return };
         match std::fs::write(&p, crate::log::text()) {
             Ok(()) => {

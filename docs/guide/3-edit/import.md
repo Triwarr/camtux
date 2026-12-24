@@ -10,6 +10,8 @@
 
 CamTux reads nearly every kind of video, sound and picture, also from phones.
 
+On a Linux desktop that has no file window for programs, CamTux shows a simple one of its own. It says what to install to get your desktop's.
+
 > [!NOTE]
 > A project remembers where your files are. It doesn't copy them. If you move a file, CamTux asks for it: right-click it in **Media** and choose **Locate…**. To keep everything together, [save a copy with all media](../7-export-save/save-project.md).
 

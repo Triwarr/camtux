@@ -1051,3 +1051,88 @@ fn freezing_can_be_called_off() {
     assert!(u.a.jobs.freeze.is_none());
     assert!(u.a.project.clip(id).is_some(), "nothing else is undone");
 }
+
+/// Every "?" opens the page about its panel, in a window of any size, and
+/// never on top of itself.
+#[test]
+fn every_help_mark_opens_its_page() {
+    let mut u = User::new();
+    let id = u.text("hello", 0, 0.0, 4.0);
+    u.a.set_tutorial(true);
+    for size in [egui::vec2(1920.0, 1080.0), egui::vec2(1440.0, 900.0), egui::vec2(1280.0, 720.0), egui::vec2(960.0, 600.0)] {
+        u.size = size;
+        u.a.selected = Some(id);
+        u.wait(4);
+        for tab in [LeftTab::Media, LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
+            u.a.left_tab = tab;
+            u.a.guide = None;
+            u.wait(3);
+            let marks: Vec<egui::Rect> = u.seen.iter().filter(|x| x.0 == "?").map(|x| x.1).collect();
+            assert_eq!(marks.len(), 3, "{size}");
+            for m in marks {
+                u.a.guide = None;
+                u.click(m.center());
+                u.wait(2);
+                assert!(u.a.guide.is_some(), "{size}: nothing opened at {m:?}");
+                let w = u.a.guide.as_ref().unwrap().shown;
+                assert!(!w.intersects(m), "{size}: {w:?} covers {m:?}");
+                assert!(w.left() >= -1.0 && w.top() >= -1.0 && w.right() <= size.x + 1.0 && w.bottom() <= size.y + 1.0, "{size}: {w:?} is not all on the screen");
+            }
+        }
+    }
+    // the one in the first question works too
+    u.a.guide = None;
+    u.a.set_tutorial(false);
+    u.a.ask_tutorial = true;
+    u.size = egui::vec2(1440.0, 900.0);
+    u.wait(4);
+    u.click(u.find("?"));
+    assert!(u.a.guide.is_some() && u.a.tutorial && !u.a.ask_tutorial);
+}
+
+/// Properties of another clip begin at the top.
+#[test]
+fn properties_begin_at_the_top() {
+    let mut u = User::new();
+    let (a, b) = (u.text("one", 0, 0.0, 4.0), u.text("two", 0, 5.0, 4.0));
+    u.size = egui::vec2(1280.0, 720.0);
+    u.a.selected = Some(a);
+    u.wait(4);
+    let top = u.find("Properties").y;
+    u.mv(pos2(1150.0, 300.0));
+    for _ in 0..12 {
+        u.step(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -80.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: NONE }]);
+    }
+    u.wait(20);
+    assert!(!u.seen.iter().any(|x| x.0 == "Properties" && (x.1.center().y - top).abs() < 2.0), "it scrolled");
+    u.a.selected = Some(b);
+    u.wait(3);
+    assert!((u.find("Properties").y - top).abs() < 2.0);
+}
+
+/// What is put on top near the end of a video doesn't make it longer.
+#[test]
+fn callouts_end_with_the_video() {
+    let mut u = User::new();
+    let pic = u.a.project.new_id();
+    u.a.project.media.push(MediaItem { id: pic, path: "/tmp/none.png".into(), kind: MediaKind::Image, duration: 6.0, width: 100, height: 100, has_audio: false, cursor_log: None, cursor_layer: false });
+    let c = u.a.project.make_clip(ClipContent::Media { media_id: pic }, 0.0, 6.0);
+    u.a.project.tracks[0].clips.push(c);
+    let last = |u: &User| u.a.selected.and_then(|id| u.a.project.clip(id)).map(|c| (c.start, c.end())).unwrap();
+    for (at, want) in [(0.0, (0.0, 5.0)), (3.57, (3.57, 6.0)), (5.6, (5.0, 6.0)), (6.0, (6.0, 11.0))] {
+        u.a.playhead = at;
+        u.a.add_annotation(ClipContent::Text(TextAnn::default()));
+        let got = last(&u);
+        assert!((got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6, "at {at}: {got:?}");
+        u.a.delete_selection();
+    }
+    u.a.playhead = 4.5;
+    u.a.add_caption(None);
+    assert_eq!(last(&u).1, 6.0);
+    for a in crate::library::builtins() {
+        let n = u.a.project.clone();
+        u.a.add_asset_at(&a, 3.0, None);
+        assert!(u.a.project.duration() <= 6.0 + 1e-6 || a.clips.iter().any(|(_, c)| c.start + 0.5 >= 3.0), "{} goes on until {}", a.name, u.a.project.duration());
+        u.a.project = n;
+    }
+}

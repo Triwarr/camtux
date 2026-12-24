@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.15.0 — 2026-12-24
+
+**Import always works on Linux, and a tidier window.**
+
+Files
+- On a Linux desktop without a file window for programs (no desktop portal, no `zenity`), *Import* and the
+  other buttons that choose a file did nothing. CamTux now opens a file window of its own there, and says what
+  to install to get your desktop's. The question before replacing a file works there too
+- With `zenity`, its window has a title that says what it is for
+
+Panels
+- Panels with more than fits show a scrollbar
+- *Properties* begins at the top when you select another clip
+- The **?** marks open the guide beside themselves instead of on top of what you were looking at. The one in the
+  first question can be clicked as well
+- The names of the tools on the left are larger and brighter
+- *Media* and *Properties* show just the name of a file; its folder is in the tooltip
+- *Help › Look for updates* says why when it has to wait, for example during a recording
+
+Timeline
+- Callouts, captions and library items added near the end of the video end with it, instead of making the project
+  longer
+- One time instead of three: under the preview
+- The playhead's handle hangs below the times, so you can read them
+- The name of a clip has a solid background, and is beside its thumbnail on low tracks
+
 ## 0.14.0 — 2026-12-24
 
 **Quicker and steadier** ([#2](https://github.com/Triwarr/camtux/issues/2),

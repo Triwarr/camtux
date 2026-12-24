@@ -14,7 +14,7 @@
 <img src="../images/text.png" alt="A text on the canvas and in Properties">
 
 4. Drag it to its place on the canvas (2). A corner makes it bigger or smaller (3).
-5. How long it stays is the length of its clip on the timeline: drag the edges.
+5. How long it stays is the length of its clip on the timeline: drag the edges. Near the end of the video it is shorter at first, so that it ends with the video.
 
 Font, colour and background are further down in **Properties**. With a speech bubble, **Tail** says where it points.
 
