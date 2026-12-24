@@ -16,6 +16,8 @@ mod click_tests;
 mod heard_tests;
 
 pub use clicks::*;
+#[cfg(any(windows, test))]
+pub use encoder::card_for_its_own;
 pub use encoder::{Engines, card_for_screen, hardware};
 use encoder::Engine;
 pub use heard::*;
@@ -240,7 +242,7 @@ impl Drop for TempFile {
     }
 }
 
-fn temp_name(ext: &str) -> PathBuf {
+pub fn temp_name(ext: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     media::cache_dir().join(format!("work-{}-{}.{ext}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }

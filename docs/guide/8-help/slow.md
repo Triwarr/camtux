@@ -20,6 +20,7 @@ CamTux tells you after a recording when it got far fewer pictures than you asked
 
 - Record **An area** instead of the whole screen, or choose **30 fps**.
 - On Windows, update the driver of your graphics card. CamTux uses the card for large screens.
+- For a screen larger than Full HD at 60 fps, CamTux on Windows tries out what is quickest on your computer when you open the recording window. Give it a few seconds the first time.
 - Close programs that keep the computer busy.
 
 ## Report it

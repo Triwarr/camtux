@@ -147,11 +147,11 @@ pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Record
             anyhow::bail!("No screen could be found to record.");
         };
         let (w0, h0) = (w as u32, h as u32);
-        let (plain, enc, starts) = (screen::plain(w0, h0, fps), if safe { screen::plain(w0, h0, fps) } else { screen::best(w0, h0, fps) }, screen::Starts::default());
+        let (plain, enc) = (screen::plain(w0, h0, fps), if safe { screen::plain(w0, h0, fps) } else { screen::best(w0, h0, fps) });
         crate::log::note(format!("screen: {w}×{h} at {fps}, AVFoundation, {}", enc.name));
-        let make = move |out: &Path| {
+        let make = move |out: &Path, failed: bool| {
             let mut c = ff();
-            let enc = if starts.hurried() { &plain } else { &enc };
+            let enc = if failed { &plain } else { &enc };
             c.args(&enc.before).args(["-f", "avfoundation", "-capture_cursor", "1", "-framerate", &fps.to_string(), "-pixel_format", "bgr0", "-i", &format!("Capture screen {n}:none")])
                 .args(["-vf", &format!("crop={w}:{h}:{x}:{y},{}", enc.filter())])
                 .args(&enc.args)
@@ -167,7 +167,7 @@ pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Record
         cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, corner, k, pace.clone()), pace.t0, cpath));
     }
     if let Some(src) = mic {
-        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
+        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out, _| audio_cmd("mic", &src, out)) });
     }
     let system_audio = settings.system_audio && {
         let new = crate::mac::version_is(14, 6);
@@ -179,10 +179,10 @@ pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Record
     };
     if system_audio {
         let dev = settings.system_device.clone().unwrap_or_else(|| "default".into());
-        plans.push(Plan { source: Source::System, make: Box::new(move |out| audio_cmd("system", &dev, out)) });
+        plans.push(Plan { source: Source::System, make: Box::new(move |out, _| audio_cmd("system", &dev, out)) });
     }
     if let Some(dev) = webcam {
-        let make = move |out: &Path| {
+        let make = move |out: &Path, _: bool| {
             let mut c = ff();
             c.args(["-f", "avfoundation", "-framerate", "30", "-i"]).arg(format!("{dev}:none")).args(CAMERA_ENCODER).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
             c

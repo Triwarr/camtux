@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.17.1 — 2026-12-24
+
+**Quicker recording of 4K screens on Windows with Intel or AMD graphics.** ([#8](https://github.com/Triwarr/camtux/issues/8))
+
+- Pictures of a large screen now stay on the graphics card, from the screen to the encoder. Fetching each one into the
+  computer's memory and converting its colours there held a 4K screen at 60 down to about 48 pictures a second
+- Graphics cards and their drivers differ, so CamTux first tries out both ways on your screen: whether the colours are
+  right, and how many pictures a second each makes. It takes the better one. That happens once, takes a few seconds,
+  and is in the log
+- CamTux now tells you when a recording got less than 85% of the pictures that you asked for (it was 70%)
+- On all systems: pausing a recording within its first three seconds no longer makes the rest of it go the slow way
+
 ## 0.17.0 — 2026-12-24
 
 **Smooth recording of 4K screens, recording presets, and a frame you can move.**

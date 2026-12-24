@@ -2,7 +2,8 @@
 //!
 //! * Screen: ffmpeg `ddagrab` (Windows' desktop duplication, which hands over
 //!   what the graphics card shows), or `gdigrab` where that doesn't work and
-//!   for several screens at once. Cursor drawn in.
+//!   for several screens at once. Cursor drawn in. A large screen's pictures
+//!   stay on the graphics card until they are encoded, if that is quicker.
 //! * Microphone and system audio: CamTux's own WASAPI capture helper
 //!   (`camtux --capture-audio …`, a second copy of this program). System
 //!   audio is WASAPI loopback of an output device. The helper behaves like
@@ -110,19 +111,15 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), pace:
     })
 }
 
-/// A part of one screen, as Windows' desktop duplication knows it.
+/// A screen as a graphics card has it: the card, its number there, its place
+/// on the desktop, and who made the card.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Quick {
-    /// The graphics card, and which of its screens.
+struct Output {
     card: u32,
     screen: u32,
-    /// Its corner on that screen, and its size.
-    part: (i32, i32, i32, i32),
+    at: (i32, i32, i32, i32),
+    maker: u32,
 }
-
-/// A screen as a graphics card has it: the card, its number there, and its
-/// place on the desktop.
-type Output = (u32, u32, (i32, i32, i32, i32));
 
 /// All of them. Those that are turned are left out: their pictures lie on their
 /// side.
@@ -135,12 +132,13 @@ fn outputs() -> Vec<Output> {
         let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return v };
         for card in 0..16 {
             let Ok(a) = f.EnumAdapters(card) else { break };
+            let maker = a.GetDesc().map_or(0, |d| d.VendorId);
             for screen in 0..16 {
                 let Ok(o) = a.EnumOutputs(screen) else { break };
                 let Ok(d) = o.GetDesc() else { continue };
                 let r = d.DesktopCoordinates;
                 if d.AttachedToDesktop.as_bool() && (d.Rotation == DXGI_MODE_ROTATION_IDENTITY || d.Rotation == DXGI_MODE_ROTATION_UNSPECIFIED) {
-                    v.push((card, screen, (r.left, r.top, r.right - r.left, r.bottom - r.top)));
+                    v.push(Output { card, screen, at: (r.left, r.top, r.right - r.left, r.bottom - r.top), maker });
                 }
             }
         }
@@ -148,17 +146,47 @@ fn outputs() -> Vec<Output> {
     v
 }
 
-/// The part (x, y, w, h) of the desktop on the one screen that has all of it.
-fn quick(outputs: &[Output], (x, y, w, h): (i32, i32, i32, i32)) -> Option<Quick> {
-    outputs.iter().find(|(_, _, s)| x >= s.0 && y >= s.1 && x + w <= s.0 + s.2 && y + h <= s.1 + s.3).map(|(card, screen, s)| Quick { card: *card, screen: *screen, part: (x - s.0, y - s.1, w, h) })
+/// A part of one screen, as Windows' desktop duplication knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Quick {
+    on: Output,
+    /// Its corner on that screen, and its size.
+    part: (i32, i32, i32, i32),
 }
 
+/// How a screen's pictures get to the encoder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// They stay on the graphics card.
+    Stays,
+    /// They are fetched into the computer's memory first.
+    Fetched,
+}
+
+/// The part (x, y, w, h) of the desktop on the one screen that has all of it.
+fn quick(outputs: &[Output], (x, y, w, h): (i32, i32, i32, i32)) -> Option<Quick> {
+    outputs.iter().find(|Output { at: s, .. }| x >= s.0 && y >= s.1 && x + w <= s.0 + s.2 && y + h <= s.1 + s.3).map(|o| Quick { on: *o, part: (x - o.at.0, y - o.at.1, w, h) })
+}
+
+/// Brings a picture from the graphics card into the computer's memory.
+const FETCH: &str = "hwdownload,format=bgra,";
+
 impl Quick {
-    /// ffmpeg's options up to the encoder. `more`: the filters after it.
-    fn input(&self, fps: u32, more: &str) -> Vec<String> {
+    /// ffmpeg's options for the graphics card.
+    fn device(&self) -> Vec<String> {
+        ["-init_hw_device", &format!("d3d11va=screen:{}", self.on.card), "-filter_hw_device", "screen"].iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The filter that the pictures come from.
+    fn source(&self, fps: u32) -> String {
         let (x, y, w, h) = self.part;
-        let source = format!("ddagrab=output_idx={}:draw_mouse=1:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y},hwdownload,format=bgra,{more}[v]", self.screen);
-        ["-init_hw_device", &format!("d3d11va=screen:{}", self.card), "-filter_hw_device", "screen", "-filter_complex", &source, "-map", "[v]"].iter().map(|s| s.to_string()).collect()
+        format!("ddagrab=output_idx={}:draw_mouse=1:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}", self.on.screen)
+    }
+
+    /// ffmpeg's options up to the encoder, whose filters are `more`.
+    fn input(&self, fps: u32, way: Way, more: &str) -> Vec<String> {
+        let fetch = if way == Way::Stays { "" } else { FETCH };
+        [self.device(), ["-filter_complex", &format!("{},{fetch}{more}[v]", self.source(fps)), "-map", "[v]"].iter().map(|s| s.to_string()).collect()].concat()
     }
 
     /// Does it work here? (Not over a remote desktop, on a computer without
@@ -167,9 +195,9 @@ impl Quick {
         type Tried = std::collections::HashMap<(u32, u32), bool>;
         static TRIED: std::sync::Mutex<Option<Tried>> = std::sync::Mutex::new(None);
         let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-        *t.get_or_insert_default().entry((self.card, self.screen)).or_insert_with(|| {
+        *t.get_or_insert_default().entry((self.on.card, self.on.screen)).or_insert_with(|| {
             let mut c = crate::media::ffmpeg();
-            c.args(self.input(30, "null")).args(["-frames:v", "5", "-f", "null", "-"]);
+            c.args(self.input(30, Way::Fetched, "null")).args(["-frames:v", "5", "-f", "null", "-"]);
             let r = crate::media::output_within(c, Duration::from_secs(8));
             // (that it ran says nothing yet: it also has to have succeeded)
             let why = match &r {
@@ -177,16 +205,51 @@ impl Quick {
                 Ok(o) => Some(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("no reason given").to_string()),
                 Err(e) => Some(e.to_string()),
             };
-            crate::log::note(format!("desktop duplication of screen {}.{}: {}", self.card, self.screen, why.as_ref().map_or("works".into(), |w| format!("doesn't work ({w})"))));
+            crate::log::note(format!("desktop duplication of screen {}.{}: {}", self.on.card, self.on.screen, why.as_ref().map_or("works".into(), |w| format!("doesn't work ({w})"))));
             why.is_none()
         })
+    }
+
+    /// The encoder for this part when it goes this way.
+    fn encoder(&self, way: Way, fps: u32) -> screen::Encoder {
+        let (w, h) = (self.part.2 as u32, self.part.3 as u32);
+        let own = (way == Way::Stays).then(|| screen::stays_on_card(self.on.maker, w, h, fps)).flatten();
+        own.unwrap_or_else(|| screen::best(w, h, fps))
+    }
+
+    /// The best way for this part. For large ones both are tried out with the
+    /// whole screen, which takes a few seconds, once.
+    fn way(&self, fps: u32) -> Option<Way> {
+        if !self.works() {
+            return None;
+        }
+        if !screen::much(self.part.2 as u32, self.part.3 as u32, fps) {
+            return Some(Way::Fetched);
+        }
+        type Tried = std::collections::HashMap<(u32, u32, i32, i32, u32), Way>;
+        static TRIED: std::sync::Mutex<Option<Tried>> = std::sync::Mutex::new(None);
+        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h) = (self.on.at.2 & !1, self.on.at.3 & !1);
+        Some(*t.get_or_insert_default().entry((self.on.card, self.on.screen, w, h, fps)).or_insert_with(|| {
+            let whole = Quick { part: (0, 0, w, h), ..*self };
+            let speed = |way: Way| {
+                let enc = whole.encoder(way, fps);
+                let r = if way == Way::Stays && !enc.stays { Err("not with this graphics card".into()) } else { Ok(()) };
+                let r = r.and_then(|()| if way == Way::Stays { screen::looks_right(&self.device(), &whole.source(fps), FETCH, &enc) } else { Ok(()) });
+                let r = r.and_then(|()| screen::speed(&whole.input(fps, way, &enc.filter()), &enc));
+                let name = if way == Way::Stays { "pictures stay on the graphics card" } else { "pictures are fetched from the graphics card" };
+                crate::log::note(format!("tried {w}×{h} at {fps}, {name}, {}: {}", enc.name, r.as_ref().map_or_else(|e| format!("no ({e})"), |v| format!("{v:.1} a second"))));
+                r.ok()
+            };
+            if screen::better_to_stay(speed(Way::Stays), speed(Way::Fetched), fps) { Way::Stays } else { Way::Fetched }
+        }))
     }
 }
 
 /// Find out before a recording begins how its screen can be recorded.
 pub(super) fn try_quick(settings: &RecordSettings) {
     if let Some(q) = quick(&outputs(), capture_area(virtual_screen(), settings.region.area())) {
-        q.works();
+        q.way(settings.fps.clamp(5, 120));
     }
 }
 
@@ -200,19 +263,31 @@ pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Record
     if settings.record_screen {
         let (x, y, w, h) = capture_area(virtual_screen(), settings.region.area());
         let size = (w as u32, h as u32);
-        let duplicate = quick(&outputs(), (x, y, w, h)).filter(|q| !safe && q.works());
-        let (plain, enc, starts) = (screen::plain(size.0, size.1, fps), if safe { screen::plain(size.0, size.1, fps) } else { screen::best(size.0, size.1, fps) }, screen::Starts::default());
-        crate::log::note(format!("screen: {w}×{h} at {fps}, {}, {}", if duplicate.is_some() { "desktop duplication" } else { "gdigrab" }, enc.name));
-        let make = move |out: &Path| {
+        let duplicate = quick(&outputs(), (x, y, w, h)).filter(|_| !safe).and_then(|q| Some((q, q.way(fps)?)));
+        let plain = screen::plain(size.0, size.1, fps);
+        let enc = match duplicate {
+            Some((q, way)) => q.encoder(way, fps),
+            None if safe => plain.clone(),
+            None => screen::best(size.0, size.1, fps),
+        };
+        let name = match duplicate {
+            Some((_, Way::Stays)) => "desktop duplication on the graphics card",
+            Some((_, Way::Fetched)) => "desktop duplication",
+            None => "gdigrab",
+        };
+        crate::log::note(format!("screen: {w}×{h} at {fps}, {name}, {}", enc.name));
+        let make = move |out: &Path, failed: bool| {
             let mut c = ff();
             // (also after a question of Windows itself, during which nobody
             // may see the screen)
-            let again = starts.hurried();
-            if let Some(q) = duplicate.filter(|_| !again) {
-                c.args(&enc.before).args(q.input(fps, &enc.filter())).args(&enc.args).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
+            if failed {
+                crate::log::note("the screen's recorder failed: gdigrab and x264 from here on");
+            }
+            if let Some((q, way)) = duplicate.filter(|_| !failed) {
+                c.args(&enc.before).args(q.input(fps, way, &enc.filter())).args(&enc.args).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
                 return c;
             }
-            let enc = if again { &plain } else { &enc };
+            let enc = if failed { &plain } else { &enc };
             c.args(&enc.before).args(["-f", "gdigrab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
                 .args(["-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &format!("{w}x{h}")])
                 .args(["-i", "desktop"])
@@ -228,14 +303,14 @@ pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Record
         cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), pace.clone()), pace.t0, cpath));
     }
     if let Some(src) = settings.mic.clone() {
-        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
+        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out, _| audio_cmd("mic", &src, out)) });
     }
     if settings.system_audio {
         let dev = settings.system_device.clone().unwrap_or_else(|| "default".into());
-        plans.push(Plan { source: Source::System, make: Box::new(move |out| audio_cmd("system", &dev, out)) });
+        plans.push(Plan { source: Source::System, make: Box::new(move |out, _| audio_cmd("system", &dev, out)) });
     }
     if let Some(dev) = settings.webcam.clone() {
-        let make = move |out: &Path| {
+        let make = move |out: &Path, _: bool| {
             let mut c = ff();
             c.args(["-f", "dshow", "-rtbufsize", "256M", "-i"]).arg(format!("video={dev}")).args(CAMERA_ENCODER).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
             c
@@ -347,8 +422,8 @@ mod tests {
     #[test]
     fn an_area_is_looked_for_on_one_screen() {
         // a 4K screen, a Full HD one to its right on another card
-        let all = [(0, 0, (0, 0, 3840, 2160)), (1, 0, (3840, 0, 1920, 1080))];
-        let of = |a| super::quick(&all, a).map(|q| (q.card, q.screen, q.part));
+        let all = [(0, (0, 0, 3840, 2160)), (1, (3840, 0, 1920, 1080))].map(|(card, at)| super::Output { card, screen: 0, at, maker: 0x8086 });
+        let of = |a| super::quick(&all, a).map(|q| (q.on.card, q.on.screen, q.part));
         assert_eq!(of((0, 0, 3840, 2160)), Some((0, 0, (0, 0, 3840, 2160))));
         assert_eq!(of((4000, 100, 800, 600)), Some((1, 0, (160, 100, 800, 600))));
         // across both, or the whole desktop
@@ -358,15 +433,23 @@ mod tests {
         let screens = crate::system::screens();
         let o = super::outputs();
         eprintln!("SCREENS {screens:?} OUTPUTS {o:?}");
-        assert!(o.iter().all(|o| screens.iter().any(|s| (s.area.0, s.area.1, s.area.2 as i32, s.area.3 as i32) == o.2)));
+        assert!(o.iter().all(|o| screens.iter().any(|s| (s.area.0, s.area.1, s.area.2 as i32, s.area.3 as i32) == o.at)));
         // ffmpeg knows all of these options (it may still have no card for it)
-        let q = super::Quick { card: 0, screen: 0, part: (0, 0, 640, 480) };
+        let q = super::Quick { on: super::Output { card: 0, screen: 0, at: (0, 0, 1024, 768), maker: 0 }, part: (0, 0, 640, 480) };
         let mut c = crate::media::ffmpeg();
-        c.args(q.input(60, "null")).args(["-frames:v", "3", "-f", "null", "-"]);
+        c.args(q.input(60, super::Way::Fetched, "null")).args(["-frames:v", "3", "-f", "null", "-"]);
         let o = c.output().unwrap();
         let said = String::from_utf8_lossy(&o.stderr).to_string();
         eprintln!("DUPLICATION works: {}; {said}", q.works());
         assert_eq!(q.works(), o.status.success(), "{said}");
+        // no more is tried out than has to be, and nothing without a card
+        assert_eq!(q.way(60).is_some(), q.works());
+        let large = super::Quick { on: super::Output { at: (0, 0, 3840, 2160), maker: 0x8086, ..q.on }, part: (0, 0, 3840, 2160) };
+        assert_eq!(large.way(60).is_some(), q.works());
+        // the pictures are only fetched when they don't stay on the card
+        let i = |w| large.input(60, w, &large.encoder(w, 60).filter()).join(" ");
+        assert!(i(super::Way::Fetched).contains("hwdownload,format=bgra,scale="), "{}", i(super::Way::Fetched));
+        assert!(!i(super::Way::Stays).contains("hwdownload") && i(super::Way::Stays).contains(",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:"), "{}", i(super::Way::Stays));
         assert!(!said.contains("not found") && !said.contains("Error parsing a filter") && !said.contains("Unrecognized"), "{said}");
     }
 

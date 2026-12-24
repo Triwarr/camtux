@@ -99,6 +99,25 @@ impl Engine {
         a
     }
 
+    /// The same for a screen that is being recorded: it has to keep up, so it
+    /// takes less care.
+    fn keeping_up(&self, size: (u32, u32, u32)) -> Vec<String> {
+        let mut a: Vec<String> = self
+            .args(20, size)
+            .into_iter()
+            .map(|s| match (self, s.as_str()) {
+                (Engine::Nvenc, "p5") => "p3".into(),
+                (Engine::Qsv, "medium") => "veryfast".into(),
+                (Engine::Amf, "quality") => "speed".into(),
+                _ => s,
+            })
+            .collect();
+        // pictures that refer to later ones would make it wait, and pieces of a
+        // paused recording couldn't be joined
+        a.extend(["-bf".into(), "0".into()]);
+        a
+    }
+
     /// Those that may be in this computer, best first.
     fn all() -> Vec<Engine> {
         let mut v = vec![];
@@ -188,24 +207,24 @@ pub fn hardware(size: (u32, u32, u32)) -> Option<Engine> {
 /// what it is called.
 pub type ForScreen = (Vec<String>, String, Vec<String>, &'static str);
 
-/// The graphics card for a screen that is being recorded: it has to keep up,
-/// so it takes less care.
+/// The graphics card for a screen that is being recorded.
 pub fn card_for_screen(size: (u32, u32, u32)) -> Option<ForScreen> {
     let e = hardware(size)?;
-    let mut a: Vec<String> = e
-        .args(20, size)
-        .into_iter()
-        .map(|s| match (&e, s.as_str()) {
-            (Engine::Nvenc, "p5") => "p3".into(),
-            (Engine::Qsv, "medium") => "veryfast".into(),
-            (Engine::Amf, "quality") => "speed".into(),
-            _ => s,
-        })
-        .collect();
-    // pictures that refer to later ones would make it wait, and pieces of a
-    // paused recording couldn't be joined
-    a.extend(["-bf".into(), "0".into()]);
-    Some((e.before(), e.filter().to_string(), a, e.name()))
+    Some((e.before(), e.filter().to_string(), e.keeping_up(size), e.name()))
+}
+
+/// The same for pictures that lie on a graphics card already (as Direct3D has
+/// them) and stay there until they are encoded. By who made the card.
+/// (NVIDIA's encoder would also take them, but its driver decides what the
+/// colours become.)
+#[cfg(any(windows, test))]
+pub fn card_for_its_own(maker: u32, size: (u32, u32, u32)) -> Option<ForScreen> {
+    let (e, filter) = match maker {
+        0x8086 => (Engine::Qsv, "hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:out_color_matrix=bt709:out_range=limited"),
+        0x1002 => (Engine::Amf, "vpp_amf=format=nv12:color_profile=bt709:color_range=studio"),
+        _ => return None,
+    };
+    (size.0 <= WIDEST && size.1 <= WIDEST && listed().contains(e.encoder())).then(|| (vec![], filter.to_string(), e.keeping_up(size), e.name()))
 }
 
 #[cfg(test)]

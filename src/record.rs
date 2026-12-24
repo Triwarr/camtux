@@ -392,8 +392,9 @@ enum Stop {
     Wait,
 }
 
-/// Makes the command that records a source into a file.
-type Make = Box<dyn Fn(&Path) -> Command + Send>;
+/// Makes the command that records a source into a file. `true`: the last one
+/// failed within moments, so another way may be better.
+type Make = Box<dyn Fn(&Path, bool) -> Command + Send>;
 
 struct Proc {
     /// (None: a stage in between, without a file of its own)
@@ -422,6 +423,8 @@ struct Retry {
     make: Make,
     at: Instant,
     tries: u32,
+    /// It hardly ran.
+    failed: bool,
 }
 
 impl Proc {
@@ -545,7 +548,7 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: V
     for p in plans {
         let (stem, ext) = p.source.file();
         let f = dir.join(format!("{stem}.{ext}"));
-        match crate::system::spawn_tied((p.make)(&f)) {
+        match crate::system::spawn_tied((p.make)(&f, false)) {
             Ok(c) => procs.push(Proc::new(Some(p.source), c, Stop::Quit, Some(f), Some(p.make))),
             Err(e) if p.source == Source::Screen => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -1255,11 +1258,11 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
             // with an editable cursor layer the video has no cursor and
             // CamTux draws the logged one (resizable, hideable, smoothable)
             let layer = settings.cursor_layer && xfixes_cursor_images();
-            let (plain, enc, starts) = (screen::plain(w, h, fps), if safe { screen::plain(w, h, fps) } else { screen::best(w, h, fps) }, screen::Starts::default());
+            let (plain, enc) = (screen::plain(w, h, fps), if safe { screen::plain(w, h, fps) } else { screen::best(w, h, fps) });
             crate::log::note(format!("screen: {}×{} at {fps}, x11grab, {}", w & !1, h & !1, enc.name));
-            let make = move |out: &Path| {
+            let make = move |out: &Path, failed: bool| {
                 let mut c = ff();
-                let enc = if starts.hurried() { &plain } else { &enc };
+                let enc = if failed { &plain } else { &enc };
                 c.args(&enc.before).args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
                     .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                     .args(["-i", &format!("{display}+{x},{y}")])
@@ -1276,14 +1279,14 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
         }
     }
     if let Some(src) = settings.mic.clone() {
-        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
+        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out, _| audio_cmd("mic", &src, out)) });
     }
     if settings.system_audio {
         let dev = settings.system_device.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into());
-        plans.push(Plan { source: Source::System, make: Box::new(move |out| audio_cmd("system", &dev, out)) });
+        plans.push(Plan { source: Source::System, make: Box::new(move |out, _| audio_cmd("system", &dev, out)) });
     }
     if let Some(dev) = settings.webcam.clone() {
-        let make = move |out: &Path| {
+        let make = move |out: &Path, _: bool| {
             let mut c = ff();
             c.args(["-f", "v4l2", "-i", &dev]).args(CAMERA_ENCODER).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
             c
@@ -1455,7 +1458,8 @@ impl Recording {
             let why = p.said();
             let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
             // one that ran for a while starts counting anew
-            let tries = if p.started.elapsed() < Duration::from_secs(4) { p.tries + 1 } else { 1 };
+            let failed = p.started.elapsed() < Duration::from_secs(4);
+            let tries = if failed { p.tries + 1 } else { 1 };
             if p.tries == 0 {
                 news.troubles.push(format!("{} stopped at {at}{why}. CamTux starts it again; a moment is missing there.", source.label()));
                 self.files.troubles.push(format!("{} stopped at {at}{why}.", source.label()));
@@ -1472,7 +1476,7 @@ impl Recording {
             // or in ten minutes
             let wait = if source.sound() { (tries as u64 - 1).min(2) } else { [0, 1, 2, 4, 8][(tries as usize - 1).min(4)] };
             if let Some(make) = p.again.take() {
-                self.retries.push(Retry { source, make, at: Instant::now() + Duration::from_secs(wait), tries });
+                self.retries.push(Retry { source, make, at: Instant::now() + Duration::from_secs(wait), tries, failed });
             }
         }
         for p in self.procs.iter_mut().filter(|p| !p.over && p.tries > 0 && p.started.elapsed() >= Duration::from_secs(4)) {
@@ -1495,7 +1499,7 @@ impl Recording {
             due
         };
         for r in due {
-            self.spawn(r.source, r.make, r.tries);
+            self.spawn(r.source, r.make, r.tries, r.failed);
         }
         if self.procs.iter().all(|p| p.over) && self.retries.is_empty() {
             news.over = true;
@@ -1521,15 +1525,15 @@ impl Recording {
         self.files.dir.join(if n < 2 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") })
     }
 
-    fn spawn(&mut self, source: Source, make: Make, tries: u32) {
+    fn spawn(&mut self, source: Source, make: Make, tries: u32, failed: bool) {
         let f = self.next_file(source);
-        match crate::system::spawn_tied(make(&f)) {
+        match crate::system::spawn_tied(make(&f, failed)) {
             Ok(c) => {
                 let mut p = Proc::new(Some(source), c, Stop::Quit, Some(f), Some(make));
                 (p.tries, p.skipped, p.part) = (tries, self.pace.gone(), self.cuts.len());
                 self.procs.push(p);
             }
-            Err(_) => self.retries.push(Retry { source, make, at: Instant::now() + Duration::from_secs(4), tries: tries + 1 }),
+            Err(_) => self.retries.push(Retry { source, make, at: Instant::now() + Duration::from_secs(4), tries: tries + 1, failed: true }),
         }
     }
 
@@ -1973,7 +1977,7 @@ mod take_tests {
         let s = RecordSettings { out_root: root.clone(), ..Default::default() };
         let dir = new_dir(&s).unwrap();
         let n = std::cell::Cell::new(0);
-        let make = move |out: &Path| {
+        let make = move |out: &Path, _: bool| {
             n.set(n.get() + 1);
             let mut c = ff();
             match n.get() {

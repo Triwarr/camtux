@@ -94,7 +94,7 @@ impl Recording {
         let (sounds, pictures): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting).into_iter().partition(|w| w.0.sound());
         for (list, most) in [(sounds, 1200), (pictures, 2500)] {
             for (source, make) in list {
-                self.spawn(source, make, 0);
+                self.spawn(source, make, 0, false);
             }
             #[cfg(target_os = "linux")]
             if most > 2000 {
@@ -526,7 +526,9 @@ mod tests {
         let s = RecordSettings { out_root: root.clone(), ..Default::default() };
         let plan = |source: Source, from: &'static str| Plan {
             source,
-            make: Box::new(move |out: &Path| {
+            make: Box::new(move |out: &Path, failed: bool| {
+                // (a pause isn't a failure, however soon it comes)
+                assert!(!failed);
                 let mut c = ff();
                 c.args(["-re", "-f", "lavfi", "-i", from]);
                 if source == Source::Screen {

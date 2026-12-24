@@ -104,7 +104,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 **Recording**
 - **Recording presets**: all settings under a name, to choose or start with one click
 - An area is drawn, moved and resized on the screen itself, or on a small picture of it
-- 4K at 60 pictures a second: desktop duplication on Windows, and the graphics card's encoder for large screens
+- Made for 4K at 60 pictures a second: desktop duplication on Windows, and the graphics card's encoder for large screens.
+  With Intel and AMD graphics on Windows the pictures never leave the card, if that is quicker on your computer
 - Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen)
 - Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
 - **Pause and go on**: picture, sound, camera and pointer stop together, and each is one file without a gap afterwards
@@ -267,7 +268,7 @@ double-click a point to remove it.
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
-| `record_screen.rs` | How a screen is encoded while it is recorded: the processor, or the graphics card for large ones |
+| `record_screen.rs` | How a screen is encoded while it is recorded: the processor, or the graphics card for large ones, and trying out which way is quicker |
 | `record_pause.rs` | Pausing: the clock that stands still, and joining the pieces |
 | `keys.rs` | Keyboard shortcuts: noting them (and only them), and showing them |
 | `styles.rs`, `templates.rs` | Saved looks of texts; projects as templates |
