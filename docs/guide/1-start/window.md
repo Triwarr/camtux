@@ -21,11 +21,13 @@
 
 | | |
 |---|---|
-| **1** | **Zoom** in and out. Quicker: **Ctrl+mouse wheel** |
-| **2** | **Fit** shows the whole project |
-| **3** | **+ Track** adds a track |
-| **4** | The **playhead** shows which moment you see. Click in the row of times to put it somewhere |
-| **5** | Each track has buttons for its **sound**, whether it is **visible**, and to **lock** it |
+| **1** | **Split** cuts the selected clip in two at the playhead, **Delete** takes it away |
+| **2** | **Zoom** in and out. Quicker: **Ctrl+mouse wheel** |
+| **3** | **Fit** shows the whole project |
+| **4** | **+ Track** adds a track |
+| **5** | The **flag** puts a marker at the playhead. Markers are in the row below the times |
+| **6** | The **playhead** shows which moment you see. Click in the row of times to put it somewhere |
+| **7** | Each track has buttons for its **sound**, whether it is **visible**, and to **lock** it |
 
 Right-click almost anything to see what you can do with it.
 

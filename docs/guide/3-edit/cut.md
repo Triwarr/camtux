@@ -9,7 +9,7 @@ Drag its left or right edge on the timeline.
 ## Cut a clip in two
 
 1. Put the playhead where you want the cut.
-2. Press **S**.
+2. Click **Split** above the timeline, or press **S**.
 
 ## Take out a piece in the middle
 
@@ -24,7 +24,7 @@ Drag its left or right edge on the timeline.
 
 ## Delete a clip
 
-Click it, then press **Del**. **Shift+Del** closes the gap as well.
+Click it, then click **Delete** above the timeline, or press **Del**. **Shift+Del** closes the gap as well.
 
 
 <img src="../images/clip-menu.png" alt="The menu when you right-click a clip" width="420">
