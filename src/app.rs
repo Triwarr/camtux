@@ -270,7 +270,12 @@ pub struct App {
     /// What playing the sound needs to know about its files is being looked
     /// up; the sound is prepared after that.
     sound_facts: Option<Receiver<()>>,
+    /// The one clock of a running playback (the sound leads it): the playhead
+    /// reads it here, the preview and the sound have it too.
+    clock: Option<Arc<Gate>>,
     frame_began: Instant,
+    /// Since when the canvas has been waiting for a picture.
+    picture_asked: Option<Instant>,
     /// CamTux was cut off last time; and: that is never to be asked about.
     pub cut_off: bool,
     pub never_report: bool,
@@ -367,6 +372,8 @@ pub struct App {
 
     pub thumbs: HashMap<Id, egui::TextureHandle>,
     pub peaks: HashMap<Id, Arc<Vec<f32>>>,
+    /// The same, prepared for drawing.
+    pub waves: std::cell::RefCell<HashMap<Id, crate::timeline::Wave>>,
     import_tx: Sender<ImportResult>,
     /// Two background workers handle all imports (probe, thumbnail, waveform).
     import_jobs: Sender<Box<dyn FnOnce() + Send>>,
@@ -593,7 +600,9 @@ impl App {
             playing: None,
             gate: None,
             sound_facts: None,
+            clock: None,
             frame_began: Instant::now(),
+            picture_asked: None,
             cut_off: crate::log::CUT_OFF.load(std::sync::atomic::Ordering::SeqCst) && !Settings::load().never_report,
             never_report: Settings::load().never_report,
             pack_job: None,
@@ -656,6 +665,7 @@ impl App {
             audio: AudioPreview::default(),
             thumbs: HashMap::new(),
             peaks: HashMap::new(),
+            waves: Default::default(),
             import_tx,
             import_rx,
             import_jobs,
@@ -1668,6 +1678,7 @@ impl App {
         self.follow = true;
         let now = Instant::now();
         self.playing = Some((now + std::time::Duration::from_secs(24 * 3600), self.playhead));
+        self.clock = Some(gate.clone());
         self.gate = Some((gate, now));
     }
 
@@ -1825,6 +1836,7 @@ impl App {
     pub fn stop_playback(&mut self) {
         self.play_until = None;
         self.gate = None;
+        self.clock = None;
         self.sound_facts = None;
         if self.playing.take().is_some() {
             // (on the picture that is seen, not somewhere in the middle of it)
@@ -1895,6 +1907,11 @@ impl App {
             self.restart_playback();
             return;
         }
+        if self.gate.is_none()
+            && let (Some(p), Some(start)) = (&mut self.playing, self.clock.as_ref().and_then(|c| c.start()))
+        {
+            p.0 = start;
+        }
         if let Some((clock, t0)) = self.playing {
             self.playhead = t0 + clock.elapsed().as_secs_f64();
             let end = self.play_until.unwrap_or(self.project.duration()).min(self.project.duration());
@@ -1905,9 +1922,17 @@ impl App {
         }
     }
 
-    /// Playback was asked for a moment ago and isn't ready yet.
-    pub fn getting_ready(&self) -> bool {
-        self.gate.as_ref().is_some_and(|(_, asked)| asked.elapsed().as_millis() > 400)
+    /// What the canvas is waiting for, when that takes longer than usual.
+    pub fn taking_a_moment(&mut self) -> Option<&'static str> {
+        if self.gate.as_ref().is_some_and(|(_, asked)| asked.elapsed().as_millis() > 400) {
+            return Some("Getting ready to play…");
+        }
+        if self.playing.is_some() || !self.preview.waiting() || self.project.duration() <= 0.0 {
+            self.picture_asked = None;
+            return None;
+        }
+        let from = *self.picture_asked.get_or_insert_with(Instant::now);
+        (from.elapsed().as_millis() > 500).then_some("Loading the picture…")
     }
 
     fn update_preview(&mut self, ctx: &egui::Context) {
@@ -2461,6 +2486,8 @@ impl App {
         }
         // a recording has the processor to itself
         crate::proxy::hold(!matches!(self.rec_state, RecState::Idle));
+        // …and so has a playback
+        crate::proxy::rest(self.playing.is_some());
         if crate::proxy::status().0 > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
@@ -2470,7 +2497,7 @@ impl App {
     /// way to the timeline.
     pub fn finishing(&self) -> Option<&'static str> {
         if matches!(self.rec_state, RecState::Stopping) {
-            Some("Finishing the recording…")
+            Some("Finalizing recording…")
         } else if !self.rec_imports.is_empty() {
             Some("Adding the recording to the timeline…")
         } else {
@@ -2492,11 +2519,13 @@ impl App {
         let fps = self.rec_settings.fps;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let takes = f
+            // (all at the same time: on a busy computer each takes seconds)
+            let jobs: Vec<_> = f
                 .takes
                 .into_iter()
                 .map(|t| {
                     let p = t.file.clone();
+                    std::thread::spawn(move || {
                     let m = settle(
                         move || {
                             // GUI tests: a slow (or crashing) import, to
@@ -2514,8 +2543,10 @@ impl App {
                         || Err("CamTux couldn't read this file (its reader crashed)".into()),
                     );
                     (t, m)
+                    })
                 })
                 .collect();
+            let takes = jobs.into_iter().filter_map(|j| j.join().ok()).collect();
             let _ = tx.send(Arrived { dir: f.dir, takes, fps });
         });
         self.rec_done = Some(rx);
@@ -3102,7 +3133,7 @@ impl App {
                     }
                 }
                 RecState::Stopping => {
-                    ui.add_enabled(false, egui::Button::new("Finishing recording…"));
+                    ui.add_enabled(false, egui::Button::new("Finalizing recording…"));
                 }
             }
             ui.add_space(4.0);
@@ -4439,6 +4470,8 @@ mod user_tests {
         /// Every text on the screen, and where.
         seen: Vec<(String, egui::Rect)>,
         size: egui::Vec2,
+        tessellate: bool,
+        triangles: usize,
         _g: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -4456,7 +4489,7 @@ mod user_tests {
             let mut a = App::new(&cc, vec![]);
             (a.recover, a.recover_lock) = (None, None);
             a.project.add_track();
-            let mut u = User { a, ctx, t: 0.0, at: pos2(5.0, 5.0), mods: NONE, seen: vec![], size: egui::vec2(1440.0, 900.0), _g: g };
+            let mut u = User { a, ctx, t: 0.0, at: pos2(5.0, 5.0), mods: NONE, seen: vec![], size: egui::vec2(1440.0, 900.0), tessellate: false, triangles: 0, _g: g };
             u.wait(4);
             u
         }
@@ -4471,6 +4504,9 @@ mod user_tests {
                 self.a.ui(ui, &mut f);
             });
             o.textures_delta.clear();
+            if self.tessellate {
+                self.triangles = self.ctx.tessellate(o.shapes.clone(), 1.0).iter().map(|p| if let egui::epaint::Primitive::Mesh(m) = &p.primitive { m.indices.len() / 3 } else { 0 }).sum();
+            }
             self.seen.clear();
             fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
                 match s {
@@ -4656,6 +4692,82 @@ mod user_tests {
         assert!(longest < 0.8, "the window stood still for {longest} s");
         assert!(seen > 60 && wrong.len() * 8 < seen, "{} of {seen} pictures were of another moment: {wrong:?}", wrong.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An hour of recording in pieces, with sound on three tracks, texts and
+    /// boxes: what one picture of the window costs while the mouse does this
+    /// and that. (Issue #3.)
+    fn long_project(u: &mut User) {
+        let p = &mut u.a.project;
+        p.tracks.clear();
+        for _ in 0..6 {
+            p.add_track();
+        }
+        for (t, kind) in [(0, MediaKind::Video), (1, MediaKind::Audio), (2, MediaKind::Audio)] {
+            let id = p.new_id();
+            p.media.push(MediaItem { id, path: format!("/nowhere/{id}.mp4").into(), kind, duration: 3600.0, width: 1920, height: 1080, has_audio: true, cursor_log: None, cursor_layer: false });
+            for i in 0..60 {
+                let mut c = p.make_clip(ClipContent::Media { media_id: id }, i as f64 * 60.0, 60.0);
+                c.src_in = i as f64 * 60.0;
+                c.envelope = vec![(c.src_in + 5.0, 1.0), (c.src_in + 9.0, 0.4), (c.src_in + 30.0, 1.0)];
+                p.tracks[t].clips.push(c);
+            }
+            u.a.peaks.insert(id, Arc::new((0..360_000).map(|i| ((i as f32 * 0.37).sin() * 0.5 + 0.5) * 0.8).collect()));
+            u.a.asked_assets.insert((id, format!("/nowhere/{id}.mp4").into()));
+        }
+        for i in 0..200 {
+            u.text(&format!("Text {i}"), 3 + i % 3, (i / 3) as f64 * 20.0, 6.0);
+        }
+        u.a.saved = u.a.project.clone();
+        u.a.frame_base = u.a.project.clone();
+        u.wait(3);
+    }
+
+    #[test]
+    fn editing_is_quick() {
+        let mut u = User::new();
+        long_project(&mut u);
+        u.tessellate = true;
+        // (milliseconds: the middle one, and the worst)
+        let cost = |what: &str, pps: f32, u: &mut User, f: &mut dyn FnMut(&mut User, usize)| {
+            u.a.pps = pps;
+            u.wait(2);
+            let mut v: Vec<f64> = (0..60)
+                .map(|i| {
+                    let from = Instant::now();
+                    f(u, i);
+                    from.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            v.sort_by(f64::total_cmp);
+            eprintln!("EDIT {what} at {pps}: {:.2} ms, at most {:.2}, {} triangles", v[30], v[59], u.triangles);
+            v[30]
+        };
+        let mut all = vec![];
+        for pps in [0.35, 4.0, 60.0] {
+            all.push(cost("moving the mouse", pps, &mut u, &mut |u, i| u.mv(u.tl(100.0 + i as f64, 1))));
+            all.push(cost("standing still", pps, &mut u, &mut |u, _| u.step(vec![])));
+        }
+        // none of that has anything drawn again
+        let asked = u.a.preview.requests();
+        u.wait(3);
+        for i in 0..20 {
+            u.mv(u.tl(50.0 + i as f64, 2));
+        }
+        assert_eq!(u.a.preview.requests(), asked, "moving the mouse draws the video's picture again");
+        let from = u.tl(1.0, 0);
+        u.a.pps = 4.0;
+        u.wait(2);
+        u.mv(from);
+        u.button(PointerButton::Primary, true);
+        all.push(cost("dragging a clip", 4.0, &mut u, &mut |u, i| u.mv(from + egui::vec2(i as f32 * 3.0, 0.0))));
+        u.button(PointerButton::Primary, false);
+        all.push(cost("zooming", 4.0, &mut u, &mut |u, i| {
+            u.a.pps = 4.0 + i as f32 * 0.5;
+            u.step(vec![]);
+        }));
+        // (a debug build on a busy test computer: only what is far off)
+        assert!(all.iter().all(|c| *c < 40.0), "{all:?}");
     }
 
     /// Typing, then moving something: two steps to undo, and the keyboard is

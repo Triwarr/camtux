@@ -1452,11 +1452,13 @@ impl Recording {
             }
         }
         self.procs.clear();
-        for t in &takes {
-            if t.file.extension().is_some_and(|e| e == "mp4") && !finished.contains(&t.file) {
-                finalize_mp4(&t.file);
+        std::thread::scope(|s| {
+            for t in &takes {
+                if t.file.extension().is_some_and(|e| e == "mp4") && !finished.contains(&t.file) {
+                    s.spawn(|| finalize_mp4(&t.file));
+                }
             }
-        }
+        });
         if let Some((stop, h, t0, _)) = self.cursor.take() {
             stop.store(true, Ordering::Relaxed);
             let _ = h.join();
@@ -1475,8 +1477,9 @@ impl Recording {
         if let Some(s) = self.portal_stop.take() {
             let _ = s.send(());
         }
-        // (one that stopped before its first picture is no use)
-        takes.retain(|t| if t.source.sound() { std::fs::metadata(&t.file).is_ok_and(|m| m.len() > 1024) } else { crate::media::probe(&t.file, 0).is_ok() });
+        // (one that stopped before its first picture is no use; one that was
+        // finished properly needn't be looked into for that)
+        takes.retain(|t| if t.source.sound() || finished.contains(&t.file) { std::fs::metadata(&t.file).is_ok_and(|m| m.len() > 1024) } else { crate::media::probe(&t.file, 0).is_ok() });
         self.files.takes = takes;
         self.files.clone()
     }

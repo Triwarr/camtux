@@ -35,16 +35,37 @@ pub fn gentle(program: impl AsRef<OsStr>) -> Command {
     command(program)
 }
 
-/// Like [`command`], for long work in the background: it runs at a lower
+/// Let a helper stand still, or go on.
+pub fn freeze(child: &std::process::Child, on: bool) {
+    #[cfg(unix)]
+    // SAFETY: a signal to a child of ours that hasn't been waited for.
+    unsafe {
+        libc::kill(child.id() as i32, if on { libc::SIGSTOP } else { libc::SIGCONT });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtSuspendProcess(process: *mut std::ffi::c_void) -> i32;
+            fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
+        }
+        let h = child.as_raw_handle() as *mut std::ffi::c_void;
+        // SAFETY: the handle is open as long as `child` is there.
+        unsafe { if on { NtSuspendProcess(h) } else { NtResumeProcess(h) } };
+    }
+}
+
+/// Like [`command`], for long work in the background: it runs at the lowest
 /// priority, so it never makes the editor stutter.
 pub fn background(program: impl AsRef<OsStr>) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
         let mut c = Command::new(program);
-        c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        c.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
         c
     }
     #[cfg(not(windows))]

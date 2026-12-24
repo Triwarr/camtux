@@ -85,6 +85,19 @@ pub fn hold(on: bool) {
     }
 }
 
+/// The one being built stands still while this is set (something plays, and
+/// decoding that needs the processor), and goes on after that.
+static REST: AtomicBool = AtomicBool::new(false);
+
+pub fn rest(on: bool) {
+    if REST.swap(on, Ordering::SeqCst) != on
+        && let Ok(c) = current().lock()
+        && let Some((ch, _)) = c.as_ref()
+    {
+        crate::proc::freeze(ch, on);
+    }
+}
+
 /// (how many are queued or building, progress of the current one 0..1)
 pub fn status() -> (usize, f32) {
     (BUSY.load(Ordering::Relaxed), PROGRESS.load(Ordering::Relaxed) as f32 / 1000.0)
@@ -277,6 +290,9 @@ fn build(src: &Path, st: &Stamp) -> Option<Proxy> {
     let mut child = crate::system::spawn_helper(c).ok()?;
     let progress = child.stdout.take()?;
     if let Ok(mut c) = current().lock() {
+        if REST.load(Ordering::SeqCst) {
+            crate::proc::freeze(&child, true);
+        }
         *c = Some((child, part.clone()));
     }
     if QUIT.load(Ordering::SeqCst) {

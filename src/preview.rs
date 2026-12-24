@@ -28,7 +28,7 @@ enum Req {
     Play { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
     /// An edit while playing: go on with this version.
     Update(Arc<Project>),
-    Stop,
+    Stop(u64),
 }
 
 /// The playhead has to rest this long before the picture is drawn again from
@@ -77,6 +77,8 @@ pub struct PreviewWorker {
     tx: Sender<Req>,
     asked: Asked,
     late: Arc<AtomicU32>,
+    /// The last request that has been dealt with.
+    answered: Arc<AtomicU64>,
     pub latest: Arc<Mutex<Option<Frame>>>,
 }
 
@@ -114,8 +116,19 @@ impl PreviewWorker {
         std::thread::spawn(move || refiner(rrx, o2, a1));
         let late: Arc<AtomicU32> = Default::default();
         let l = late.clone();
-        std::thread::spawn(move || worker(rx, rtx, out, a2, l));
-        Self { tx, asked, late, latest }
+        let answered: Arc<AtomicU64> = Default::default();
+        let ans = answered.clone();
+        std::thread::spawn(move || worker(rx, rtx, out, a2, l, ans));
+        Self { tx, asked, late, answered, latest }
+    }
+    /// Tests: how much has been asked for.
+    #[cfg(test)]
+    pub fn requests(&self) -> u64 {
+        self.asked.any.load(Ordering::SeqCst)
+    }
+    /// Is a picture that was asked for still on its way?
+    pub fn waiting(&self) -> bool {
+        self.answered.load(Ordering::SeqCst) != self.asked.any.load(Ordering::SeqCst)
     }
     /// For how many seconds playback has been waiting for a video that
     /// hasn't begun to come.
@@ -135,8 +148,7 @@ impl PreviewWorker {
         let _ = self.tx.send(Req::Update(project));
     }
     pub fn stop(&self) {
-        self.asked.next(true);
-        let _ = self.tx.send(Req::Stop);
+        let _ = self.tx.send(Req::Stop(self.asked.next(true)));
     }
 }
 
@@ -239,7 +251,7 @@ impl Pace {
     }
 }
 
-fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, late: Arc<AtomicU32>) {
+fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, late: Arc<AtomicU32>, answered: Arc<AtomicU64>) {
     let mut still_r = Renderer::for_preview(false);
     let mut play_r = Renderer::for_preview(true);
     let mut playing: Option<(Arc<Project>, f64, Arc<Gate>)> = None;
@@ -315,6 +327,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                 {
                     out.publish(pm, t, req_no);
                 }
+                answered.store(no, Ordering::SeqCst);
                 if quick {
                     rest = Some(Refine { project, t, width, req: req_no, asked: no });
                 }
@@ -328,7 +341,8 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                 pace.n = 0;
                 playing = Some((project, t0, gate));
             }
-            Some(Req::Stop) => {
+            Some(Req::Stop(no)) => {
+                answered.store(no, Ordering::SeqCst);
                 playing = None;
                 play_r.rest();
             }

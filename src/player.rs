@@ -57,6 +57,20 @@ impl Gate {
         }
     }
 
+    /// The sound leads: what is heard is `behind` seconds behind the clock
+    /// (negative: ahead of it), so the clock gives way a little. Picture, text
+    /// and playhead all read this clock. (Little by little: at most 2 % quicker
+    /// or slower, which nobody sees; a sound that jumped would be heard.)
+    fn follow(&self, behind: f64, since_last: f64) {
+        const MOST: f64 = 0.02;
+        let by = (behind * 0.02).clamp(-MOST * since_last, MOST * since_last);
+        let mut g = lock(&self.m);
+        if let Some(s) = g.start {
+            let d = Duration::from_secs_f64(by.abs());
+            g.start = if by > 0.0 { Some(s + d) } else { s.checked_sub(d).or(Some(s)) };
+        }
+    }
+
     /// The instant playback starts, once that is known (it can lie a few
     /// milliseconds ahead).
     pub fn start(&self) -> Option<Instant> {
@@ -87,17 +101,18 @@ impl Ring {
     }
 
     /// Fill `out`, whose first frame is heard at position `want` (negative
-    /// before the start). Small differences are left alone (they can't be
-    /// heard); bigger ones are corrected by skipping or waiting.
+    /// before the start). Small differences are left to the clock (they are
+    /// what this returns, in frames); bigger ones, when sound was missing, are
+    /// corrected by skipping or waiting.
     #[cfg(any(windows, target_os = "macos", test))]
-    fn fill(&mut self, out: &mut [[f32; 2]], want: i64, slack: i64) {
+    fn fill(&mut self, out: &mut [[f32; 2]], want: i64, slack: i64) -> Option<i64> {
         out.fill([0.0; 2]);
         let mut i = 0usize;
         if want < 0 {
             i = (want.unsigned_abs() as usize).min(out.len());
         }
         if i >= out.len() {
-            return;
+            return None;
         }
         let behind = want + i as i64 - self.head;
         if behind > slack {
@@ -110,6 +125,7 @@ impl Ring {
             *o = s;
         }
         self.head += n as i64;
+        (n > 0 && behind.abs() <= slack).then_some(behind)
     }
 }
 
@@ -454,7 +470,10 @@ impl Sink {
                         std::thread::sleep(Duration::from_millis(10));
                         let Some(start) = p.gate.start() else { continue };
                         let now = Instant::now();
-                        lock(&p.ring.0).fill(&mut out, position(start, now, 48000), 48000 / 25);
+                        let off = lock(&p.ring.0).fill(&mut out, position(start, now, 48000), 48000 / 25);
+                        if let Some(off) = off {
+                            p.gate.follow(off as f64 / 48000.0, 0.01);
+                        }
                         p.ring.1.notify_all();
                         let mut l = lock(&log);
                         for (i, f) in out.iter().enumerate() {
@@ -545,6 +564,8 @@ fn write_out(mut to: std::process::ChildStdin, p: Playing, lead: Duration) {
             let late = position(start, Instant::now() + lead, RATE) - g.head;
             if late > RATE as i64 / 25 {
                 g.skip(late);
+            } else if late > -(RATE as i64) / 25 {
+                p.gate.follow(late as f64 / RATE as f64, 0.02);
             }
             let n = g.buf.len().min(RATE as usize / 50);
             bytes.clear();
@@ -774,8 +795,11 @@ mod device {
                     let mut ring = lock(&p.ring.0);
                     #[cfg(test)]
                     lock(&ASKED).push((position(start, heard, rate), ring.head, ring.buf.len(), ahead));
-                    ring.fill(&mut mix, position(start, heard, rate), rate as i64 / 25);
+                    let off = ring.fill(&mut mix, position(start, heard, rate), rate as i64 / 25);
                     drop(ring);
+                    if let Some(off) = off {
+                        p.gate.follow(off as f64 / rate as f64, mix.len() as f64 / rate as f64);
+                    }
                     p.ring.1.notify_all();
                 }
                 for (o, s) in out.chunks_mut(ch).zip(&mix) {
@@ -841,6 +865,37 @@ pub mod tests {
         r.fill(&mut o, 0, 10);
         assert_eq!(first(&o), [0.0, 1.0, 2.0, 0.0, 0.0, 0.0]);
         assert_eq!(r.head, 3);
+    }
+
+    /// A sound card whose clock isn't quite the computer's (all of them): the
+    /// clock goes along with it, and no sound is left out or stretched.
+    #[test]
+    fn the_sound_card_leads_the_clock() {
+        for card in [1.0f64, 0.998, 1.002] {
+            let gate = Gate::new(1);
+            gate.arrive(Duration::ZERO);
+            let from = gate.start().unwrap();
+            let mut r = ring(48000 * 60);
+            let mut o = vec![[0.0; 2]; 480];
+            let (mut worst, mut last) = (0.0f64, 0.0f32);
+            // half a minute, 10 ms of sound at a time
+            for i in 0..3000 {
+                let at = from + Duration::from_secs_f64(i as f64 * 0.01 / card);
+                let want = position(gate.start().unwrap(), at, 48000);
+                let off = r.fill(&mut o, want, 48000 / 25).expect("never far off");
+                gate.follow(off as f64 / 48000.0, 0.01);
+                if i > 0 {
+                    assert_eq!(o[0][0], last + 1.0, "a piece of sound is missing at {i} (card {card})");
+                }
+                last = o[479][0];
+                // what the picture is drawn for, against what is heard
+                if i > 300 {
+                    let clock = at.saturating_duration_since(gate.start().unwrap()).as_secs_f64();
+                    worst = worst.max((clock - i as f64 * 0.01).abs());
+                }
+            }
+            assert!(worst < 0.012, "card {card}: {worst}");
+        }
     }
 
     #[test]

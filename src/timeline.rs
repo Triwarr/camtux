@@ -56,6 +56,62 @@ fn env_g(cr: Rect, y: f32) -> f32 {
     (((bot - y) / (bot - top).max(1.0)) * 2.0).clamp(0.0, 2.0)
 }
 
+/// A sound's waveform at every scale: the loudest of every 1, 4, 16… samples.
+/// Zoomed out, a column of the timeline stands for minutes of sound; it takes
+/// a few steps to draw it either way.
+#[derive(Clone)]
+pub struct Wave {
+    from: std::sync::Arc<Vec<f32>>,
+    levels: std::sync::Arc<Vec<Vec<f32>>>,
+}
+
+impl Wave {
+    pub fn new(from: std::sync::Arc<Vec<f32>>) -> Self {
+        let mut levels: Vec<Vec<f32>> = vec![];
+        loop {
+            let last: &[f32] = levels.last().unwrap_or(&from);
+            if last.len() < 8 {
+                break;
+            }
+            let next = last.chunks(4).map(|c| c.iter().copied().fold(0.0, f32::max)).collect();
+            levels.push(next);
+        }
+        Self { from, levels: std::sync::Arc::new(levels) }
+    }
+
+    /// This one, or a new one if the samples are others now.
+    fn of(&mut self, now: &std::sync::Arc<Vec<f32>>) -> Wave {
+        if !std::sync::Arc::ptr_eq(&self.from, now) {
+            *self = Self::new(now.clone());
+        }
+        self.clone()
+    }
+
+    /// The loudest of samples `a` to `b`.
+    fn most(&self, mut a: usize, b: usize) -> f32 {
+        let mut b = b.min(self.from.len());
+        let mut m = 0.0f32;
+        let mut level: &[f32] = &self.from;
+        let mut next = self.levels.iter();
+        // the ends one by one, what is between them on the next level
+        while a < b {
+            let Some(up) = next.next().filter(|_| b - a > 8) else {
+                return level[a..b].iter().copied().fold(m, f32::max);
+            };
+            while a % 4 != 0 {
+                m = m.max(level[a]);
+                a += 1;
+            }
+            while b % 4 != 0 {
+                b -= 1;
+                m = m.max(level[b]);
+            }
+            (a, b, level) = (a / 4, b / 4, up);
+        }
+        m
+    }
+}
+
 #[derive(Default)]
 pub struct TimelineState {
     drag: Option<Drag>,
@@ -1118,20 +1174,23 @@ impl App {
                         Rect::from_min_max(pos2(cr.left(), cr.center().y + 2.0), pos2(cr.right(), cr.bottom() - 2.0))
                     };
                     let col = if muted { Color32::from_gray(90) } else { Color32::from_rgba_unmultiplied(200, 255, 220, 170) };
+                    let wave = self.waves.borrow_mut().entry(m.id).or_insert_with(|| Wave::new(pk.clone())).of(pk);
                     let x0 = cr.left().max(painter.clip_rect().left());
                     let x1 = cr.right().min(painter.clip_rect().right());
-                    let mut x = x0;
                     let vol = c.volume.min(2.0);
+                    let col = col.linear_multiply(alpha);
+                    // (one shape for all of it, two triangles a column)
+                    let mut mesh = egui::Mesh::default();
+                    let mut x = x0;
                     while x < x1 {
-                        let a = c.src_in + ((x - cr.left()) as f64) / self.pps as f64 * c.speed;
-                        let b = c.src_in + ((x + 2.0 - cr.left()) as f64) / self.pps as f64 * c.speed;
-                        let ia = (a * PEAKS_PER_SEC) as usize;
-                        let ib = ((b * PEAKS_PER_SEC) as usize).max(ia + 1).min(pk.len());
-                        let v = pk.get(ia..ib).map(|s| s.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0) * vol * c.env_gain(a).sqrt();
+                        let at = |x: f32| (c.src_in + ((x - cr.left()) as f64) / self.pps as f64 * c.speed) * PEAKS_PER_SEC;
+                        let (a, b) = (at(x), at(x + 2.0));
+                        let v = wave.most(a as usize, (b as usize).max(a as usize + 1)) * vol * if c.envelope.is_empty() { 1.0 } else { c.env_gain(a / PEAKS_PER_SEC).sqrt() };
                         let hh = (v.min(1.0) * wr.height() / 2.0).max(0.5);
-                        inner.line_segment([pos2(x, wr.center().y - hh), pos2(x, wr.center().y + hh)], Stroke::new(1.5, col.linear_multiply(alpha)));
+                        mesh.add_colored_rect(Rect::from_min_max(pos2(x, wr.center().y - hh), pos2(x + 1.5, wr.center().y + hh)), col);
                         x += 2.0;
                     }
+                    inner.add(egui::Shape::mesh(mesh));
                 }
         // fades & transitions
         let pps = self.pps;
@@ -1212,6 +1271,23 @@ impl App {
             }
         } else {
             painter.rect_stroke(cr, 6.0, Stroke::new(1.0, Color32::from_black_alpha(140)), StrokeKind::Inside);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waveforms_are_right_at_every_scale() {
+        let v: Vec<f32> = (0..5003u32).map(|i| (i.wrapping_mul(2654435761) >> 8) as f32 / (1 << 24) as f32).collect();
+        let w = Wave::new(std::sync::Arc::new(v.clone()));
+        for a in [0usize, 1, 3, 4, 17, 1000, 4990, 5002, 5003, 9000] {
+            for n in [0usize, 1, 2, 9, 16, 63, 64, 1000, 6000] {
+                let plain = v.get(a.min(v.len())..(a + n).min(v.len()).max(a.min(v.len()))).unwrap().iter().copied().fold(0.0, f32::max);
+                assert_eq!(w.most(a, a + n), plain, "{a} + {n}");
+            }
         }
     }
 }

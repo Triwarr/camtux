@@ -123,8 +123,8 @@ impl App {
             }
         }
         painter.rect_stroke(canvas, 1.0, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Outside);
-        if self.getting_ready() {
-            let g = painter.layout_no_wrap("Getting ready to play…".into(), egui::FontId::proportional(14.0), Color32::from_gray(230));
+        if let Some(what) = self.taking_a_moment() {
+            let g = painter.layout_no_wrap(what.into(), egui::FontId::proportional(14.0), Color32::from_gray(230));
             let r = Rect::from_center_size(pos2(canvas.center().x, canvas.bottom() - 34.0), g.size() + vec2(58.0, 18.0));
             painter.rect_filled(r, r.height() / 2.0, Color32::from_black_alpha(190));
             painter.galley(pos2(r.left() + 40.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
