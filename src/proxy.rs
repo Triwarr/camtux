@@ -231,7 +231,7 @@ struct Info {
 fn rate(s: &str) -> Option<f64> {
     let (a, b) = s.split_once('/').unwrap_or((s, "1"));
     let (a, b) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
-    (a > 0.0 && b > 0.0).then(|| a / b)
+    (a > 0.0 && b > 0.0).then_some(a / b)
 }
 
 /// Pixel formats that carry transparency: a preview copy would lose it.
