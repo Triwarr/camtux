@@ -207,7 +207,7 @@ pub fn letter_of(key: u16) -> Option<String> {
 
 #[test]
 fn keys_have_letters() {
-    let all = || (0..50).filter_map(|k| Some((k, letter_of(k)?))).collect::<Vec<(u16, String)>>();
+    let all = || (0..=50).filter_map(|k| Some((k, letter_of(k)?))).collect::<Vec<(u16, String)>>();
     let has = |v: &[(u16, String)], k: u16, l: &str| v.iter().any(|x| x.0 == k && x.1 == l);
     // without a layout: S, 1, comma and M are where they are in America
     if LAYOUT.lock().unwrap().is_none() {
