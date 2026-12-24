@@ -177,19 +177,21 @@ pub fn record(text: String) -> egui::Button<'static> {
 }
 
 /// Vertical tool-rail button: big icon with a small label underneath.
-pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(64.0, 46.0), egui::Sense::click());
+/// `height`: 46 at its best; lower ones have a smaller icon.
+pub fn rail_button(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool, height: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(64.0, height), egui::Sense::click());
+    let k = (height / 46.0).min(1.0);
     let p = ui.painter();
     let hovered = resp.hovered();
     if selected {
-        p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 10.0, ACCENT_DIM);
+        p.rect_filled(rect.shrink2(vec2(5.0, 1.0)), 9.0, ACCENT_DIM);
         p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 12.0), vec2(3.0, rect.height() - 24.0)), 2.0, ACCENT);
     } else if hovered {
-        p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 10.0, BG2);
+        p.rect_filled(rect.shrink2(vec2(5.0, 1.0)), 9.0, BG2);
     }
     let col = if selected { ACCENT } else if hovered { TEXT } else { MUTED };
-    p.text(rect.center() - vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0), col);
-    p.text(rect.center() + vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
+    p.text(rect.center() - vec2(0.0, 6.5 * k), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0 * k.sqrt()), col);
+    p.text(rect.center() + vec2(0.0, 12.0 * k), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), if selected { TEXT } else { MUTED });
     resp
 }
 

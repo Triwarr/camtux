@@ -22,9 +22,13 @@ fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f64, range: std:
 }
 
 impl App {
-    pub fn tool_rail(&mut self, ui: &mut egui::Ui) {
+    pub fn tool_rail(&mut self, ui: &mut egui::Ui, room: f32) {
         ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            // (all of them fit where there is room for it: closer together in a
+            // lower window)
+            const GAP: f32 = 2.0;
+            let height = (room / 10.0 - GAP).floor().clamp(34.0, 44.0);
+            ui.spacing_mut().item_spacing.y = GAP;
             for (t, icon, name) in [
                 (LeftTab::Media, "🎞", "Media"),
                 (LeftTab::Library, "📚", "Library"),
@@ -37,7 +41,7 @@ impl App {
                 (LeftTab::Audio, "♫", "Audio"),
                 (LeftTab::Narration, "◉", "Narration"),
             ] {
-                if crate::theme::rail_button(ui, icon, name, self.left_tab == t).clicked() {
+                if crate::theme::rail_button(ui, icon, name, self.left_tab == t, height).clicked() {
                     self.left_tab = t;
                 }
             }

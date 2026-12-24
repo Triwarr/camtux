@@ -124,7 +124,9 @@ pub struct TimelineState {
 }
 
 const HEADER_W: f32 = 168.0;
-const RULER_H: f32 = 26.0;
+/// The row of times, and below it (when there are any) the row of markers.
+const TIMES_H: f32 = 26.0;
+const MARKS_H: f32 = 18.0;
 const EDGE: f32 = 6.0;
 
 fn clip_color(p: &Project, c: &Clip) -> Color32 {
@@ -163,6 +165,7 @@ pub struct TlMap {
     pps: f64,
     scroll: f64,
     scroll_y: f32,
+    ruler_h: f32,
 }
 
 impl TlMap {
@@ -173,13 +176,13 @@ impl TlMap {
     }
     #[cfg(test)]
     pub fn y(&self, track: usize) -> f32 {
-        self.rect.top() + RULER_H + (self.n - 1 - track) as f32 * self.track_h - self.scroll_y + self.track_h * 0.3
+        self.rect.top() + self.ruler_h + (self.n - 1 - track) as f32 * self.track_h - self.scroll_y + self.track_h * 0.3
     }
     fn x2t(&self, x: f32) -> f64 {
         ((x - self.lane_x0) as f64 + self.scroll) / self.pps
     }
     fn track_at(&self, y: f32) -> Option<usize> {
-        let top = self.rect.top() + RULER_H;
+        let top = self.rect.top() + self.ruler_h;
         if y < top {
             return None;
         }
@@ -245,6 +248,18 @@ impl App {
             }
             ui.label(RichText::new(fmt_time(self.playhead)).monospace().color(ACCENT));
             ui.separator();
+            // (in a narrow window, or with a range's own buttons next to
+            // them, just their icons)
+            let words = ui.available_width() > if self.range.is_some() { 1150.0 } else { 640.0 };
+            let there = self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).any(|c| c.start < self.playhead - 1e-6 && c.end() > self.playhead + 1e-6);
+            if ui.add_enabled(there, egui::Button::new(if words { "✂ Split" } else { "✂" })).on_hover_text(crate::system::keys("Split the selected clip at the playhead; without one, every clip there (S)")).on_disabled_hover_text("Put the playhead on a clip first").clicked() {
+                self.split_at_playhead();
+            }
+            let chosen = self.selected.is_some() || self.range.is_some() || self.selected_zoom.is_some();
+            if ui.add_enabled(chosen, egui::Button::new(if words { "🗑 Delete" } else { "🗑" })).on_hover_text(crate::system::keys("Delete what is selected (Del). Shift+Del closes the gap as well.")).on_disabled_hover_text("Select a clip or a range first").clicked() {
+                self.delete_selection();
+            }
+            ui.separator();
             ui.label("Zoom");
             let mut z = self.pps;
             if ui.add(crate::theme::slider(&mut z, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false)).changed()
@@ -291,24 +306,25 @@ impl App {
                     self.range = None;
                 }
             } else {
-                ui.label(RichText::new("Drag on an empty lane or Shift-drag the ruler to select a range").weak().small());
+                ui.add(egui::Label::new(RichText::new("Drag on an empty lane or Shift-drag the ruler to select a range").weak().small()).truncate());
             }
         });
 
+        let ruler_h = if self.project.markers.is_empty() { TIMES_H } else { TIMES_H + MARKS_H };
         let avail = ui.available_size();
         let whole = Rect::from_min_size(ui.cursor().min, avail);
         let n = self.project.tracks.len().max(1);
         let lane_x0 = whole.left() + HEADER_W;
         // scrollbars: along the bottom, and on the right when the tracks
         // don't all fit
-        let lanes_h = whole.height() - BAR - RULER_H;
+        let lanes_h = whole.height() - BAR - ruler_h;
         let tall = n as f32 * MIN_LANE > lanes_h;
         let size = avail - vec2(if tall { BAR } else { 0.0 }, BAR);
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
         let track_h = (lanes_h / n as f32).clamp(MIN_LANE, 140.0);
         let max_y = (n as f32 * track_h - lanes_h).max(0.0);
-        if tall && let Some(y) = scrollbar(ui, "tl-vscroll", Rect::from_min_max(pos2(rect.right(), rect.top() + RULER_H), pos2(rect.right() + BAR, rect.bottom())), self.scroll_y, lanes_h, n as f32 * track_h, true) {
+        if tall && let Some(y) = scrollbar(ui, "tl-vscroll", Rect::from_min_max(pos2(rect.right(), rect.top() + ruler_h), pos2(rect.right() + BAR, rect.bottom())), self.scroll_y, lanes_h, n as f32 * track_h, true) {
             self.scroll_y = y;
         }
         let view_w = rect.right() - lane_x0;
@@ -335,7 +351,7 @@ impl App {
         let row_of = |ti: usize| n as f32 - 1.0 - ti as f32;
         let scroll_y = self.scroll_y;
         let lane_rect = |ti: usize| {
-            let y = rect.top() + RULER_H + row_of(ti) * track_h - scroll_y;
+            let y = rect.top() + ruler_h + row_of(ti) * track_h - scroll_y;
             Rect::from_min_max(pos2(lane_x0, y), pos2(rect.right(), y + track_h))
         };
         // ---- scroll / zoom
@@ -382,17 +398,18 @@ impl App {
         let pps = self.pps as f64;
         let scroll = self.scroll_x as f64;
         let t2x = |t: f64| lane_x0 + (t * pps - scroll) as f32;
-        let map = TlMap { rect, lane_x0, track_h, n, pps, scroll, scroll_y: self.scroll_y };
+        let map = TlMap { rect, lane_x0, track_h, n, pps, scroll, scroll_y: self.scroll_y, ruler_h };
         self.tl_map = Some(map);
         let x2t = |x: f32| map.x2t(x);
         let track_at = |y: f32| map.track_at(y);
-        let lanes = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER_H), rect.max);
+        let lanes = Rect::from_min_max(pos2(rect.left(), rect.top() + ruler_h), rect.max);
 
         // ---- background & ruler
         painter.rect_filled(rect, 8.0, crate::theme::BG0);
-        let ruler = Rect::from_min_max(pos2(lane_x0, rect.top()), pos2(rect.right(), rect.top() + RULER_H));
+        let ruler = Rect::from_min_max(pos2(lane_x0, rect.top()), pos2(rect.right(), rect.top() + ruler_h));
         painter.rect_filled(ruler, egui::CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, crate::theme::BG0);
         painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, crate::theme::LINE));
+        let times_b = rect.top() + TIMES_H;
         let step = [0.04, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0, 7200.0]
             .into_iter()
             .find(|s| s * pps >= 80.0)
@@ -403,13 +420,13 @@ impl App {
         while t2x(t) < rect.right() {
             let x = t2x(t);
             if x >= lane_x0 {
-                painter.line_segment([pos2(x, ruler.bottom() - 9.0), pos2(x, ruler.bottom())], Stroke::new(1.0, Color32::from_gray(110)));
+                painter.line_segment([pos2(x, times_b - 9.0), pos2(x, times_b)], Stroke::new(1.0, Color32::from_gray(110)));
                 painter.text(pos2(x + 4.0, ruler.top() + 4.0), egui::Align2::LEFT_TOP, fmt_time(t), font.clone(), crate::theme::MUTED);
             }
             for k in 1..5 {
                 let xs = t2x(t + step * k as f64 / 5.0);
                 if xs >= lane_x0 {
-                    painter.line_segment([pos2(xs, ruler.bottom() - 4.0), pos2(xs, ruler.bottom())], Stroke::new(1.0, Color32::from_gray(60)));
+                    painter.line_segment([pos2(xs, times_b - 4.0), pos2(xs, times_b)], Stroke::new(1.0, Color32::from_gray(60)));
                 }
             }
             t += step;
@@ -466,24 +483,36 @@ impl App {
         for z in &self.project.zooms {
             let x = t2x(z.time);
             let w = (z.ramp as f64 * pps) as f32;
-            let r = Rect::from_min_max(pos2(x, ruler.bottom() - 6.0), pos2(x + w.max(3.0), ruler.bottom()));
+            let r = Rect::from_min_max(pos2(x, times_b - 6.0), pos2(x + w.max(3.0), times_b));
             clip_painter.rect_filled(r, 1.0, if Some(z.id) == self.selected_zoom { ACCENT } else { Color32::from_rgb(200, 160, 60) });
         }
 
-        // markers
-        for m in &self.project.markers {
-            let x = t2x(m.time);
-            if x < lane_x0 || x > rect.right() {
+        // markers: their names in a row of their own, below the times
+        let mut pills: Vec<(Rect, f64)> = vec![];
+        let mut marks: Vec<(f64, &str)> = self.project.markers.iter().map(|m| (m.time, m.name.as_str())).collect();
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (i, (time, name)) in marks.iter().enumerate() {
+            let x = t2x(*time);
+            if x > rect.right() {
+                break;
+            }
+            // (up to the next one)
+            let room = marks.get(i + 1).map_or(200.0, |n| t2x(n.0) - x - 3.0).clamp(9.0, 200.0);
+            if x + room < lane_x0 {
                 continue;
             }
             let col = Color32::from_rgb(120, 170, 255);
-            clip_painter.line_segment([pos2(x, ruler.top()), pos2(x, rect.bottom())], Stroke::new(1.0, col.linear_multiply(0.5)));
-            clip_painter.add(egui::Shape::convex_polygon(
-                vec![pos2(x, ruler.top() + 13.0), pos2(x + 8.0, ruler.top() + 17.0), pos2(x, ruler.top() + 21.0)],
-                col,
-                Stroke::NONE,
-            ));
-            clip_painter.text(pos2(x + 10.0, ruler.top() + 12.0), egui::Align2::LEFT_TOP, &m.name, egui::FontId::proportional(10.0), col);
+            clip_painter.line_segment([pos2(x, times_b), pos2(x, rect.bottom())], Stroke::new(1.0, col.linear_multiply(0.5)));
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(10.5), Color32::from_rgb(12, 20, 38));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((room - 10.0).max(0.0));
+            let g = clip_painter.layout_job(job);
+            let shown = room >= 24.0 && g.size().x > 0.0;
+            let pill = Rect::from_min_size(pos2(x, times_b + 2.0), vec2(if shown { g.size().x + 10.0 } else { 7.0 }, MARKS_H - 4.0));
+            clip_painter.rect_filled(pill, egui::CornerRadius { nw: 0, sw: 0, ne: 5, se: 5 }, col);
+            if shown {
+                clip_painter.galley(pos2(x + 5.0, pill.center().y - g.size().y / 2.0), g, Color32::BLACK);
+            }
+            pills.push((pill, *time));
         }
 
         // ---- headers
@@ -586,9 +615,9 @@ impl App {
             }
         }
         // ruler header
-        ruler_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.top() + RULER_H)), egui::CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }, crate::theme::BG1);
+        ruler_painter.rect_filled(Rect::from_min_max(rect.min, pos2(lane_x0, rect.top() + ruler_h)), egui::CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }, crate::theme::BG1);
         ruler_painter.text(
-            pos2(rect.left() + 10.0, rect.top() + RULER_H / 2.0),
+            pos2(rect.left() + 10.0, rect.top() + ruler_h / 2.0),
             egui::Align2::LEFT_CENTER,
             format!("{} / {}", fmt_time(self.playhead), fmt_time(self.project.duration())),
             egui::FontId::monospace(11.0),
@@ -600,7 +629,7 @@ impl App {
         if px >= lane_x0 {
             painter.line_segment([pos2(px, rect.top() + 6.0), pos2(px, rect.bottom())], Stroke::new(1.5, ACCENT));
             // rounded handle on the ruler
-            let h = Rect::from_center_size(pos2(px, rect.top() + RULER_H / 2.0), vec2(12.0, RULER_H - 6.0));
+            let h = Rect::from_center_size(pos2(px, rect.top() + ruler_h / 2.0), vec2(12.0, ruler_h - 6.0));
             painter.rect_filled(h.translate(vec2(0.0, 2.0)), 4.0, Color32::from_black_alpha(90));
             painter.rect_filled(h, 4.0, ACCENT);
             painter.line_segment([pos2(px, h.top() + 4.0), pos2(px, h.bottom() - 4.0)], Stroke::new(1.0, Color32::from_rgb(8, 40, 34)));
@@ -818,7 +847,7 @@ impl App {
             } else if let (Some((id, idx)), true) = (env_hit, press.is_some()) {
                 self.tl.drag = Some(Drag::EnvPoint { id, idx });
             } else if let Some(p) = press {
-                if p.y < rect.top() + RULER_H && p.x >= lane_x0 {
+                if p.y < rect.top() + ruler_h && p.x >= lane_x0 {
                     if shift {
                         self.tl.drag = Some(Drag::Range { anchor: self.snap_frame(x2t(p.x).max(0.0)) });
                     } else {
@@ -869,7 +898,7 @@ impl App {
                     Drag::Move { id, grab, .. } => {
                         let dur = self.project.clip(id).map(|c| c.duration).unwrap_or(0.0);
                         let start = self.snap((t - grab).max(0.0), Some(id), dur);
-                        let to_track = track_at(p.y.clamp(rect.top() + RULER_H + 1.0, (rect.bottom() - 1.0).max(rect.top() + RULER_H + 1.0))).unwrap_or(0);
+                        let to_track = track_at(p.y.clamp(rect.top() + ruler_h + 1.0, (rect.bottom() - 1.0).max(rect.top() + ruler_h + 1.0))).unwrap_or(0);
                         self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start });
                     }
                     Drag::EnvPoint { id, idx } => {
@@ -961,10 +990,10 @@ impl App {
         }
         if resp.clicked()
             && let Some(p) = resp.interact_pointer_pos() {
-                if p.y < rect.top() + RULER_H && p.x >= lane_x0 {
+                if p.y < rect.top() + ruler_h && p.x >= lane_x0 {
                     // a marker's flag, a zoom's bar: go to it; else the time
-                    let zoom = self.project.zooms.iter().find(|z| p.y >= ruler.bottom() - 9.0 && p.x >= t2x(z.time) - 2.0 && p.x <= t2x(z.time) + ((z.ramp as f64 * pps) as f32).max(3.0) + 2.0).map(|z| (z.id, z.time + z.ramp as f64));
-                    let marker = self.project.markers.iter().find(|m| (10.0..=23.0).contains(&(p.y - ruler.top())) && (-1.0..=9.0).contains(&(p.x - t2x(m.time)))).map(|m| m.time);
+                    let zoom = self.project.zooms.iter().find(|z| (times_b - 9.0..=times_b).contains(&p.y) && p.x >= t2x(z.time) - 2.0 && p.x <= t2x(z.time) + ((z.ramp as f64 * pps) as f32).max(3.0) + 2.0).map(|z| (z.id, z.time + z.ramp as f64));
+                    let marker = pills.iter().find(|(r, _)| r.expand(1.0).contains(p)).map(|(_, t)| *t);
                     if let Some((id, t)) = zoom {
                         self.seek(t);
                         self.selected = None;
@@ -1151,15 +1180,27 @@ impl App {
         painter.rect_filled(band, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, lighten(base, 0.12).linear_multiply(alpha));
         painter.rect_filled(Rect::from_min_size(cr.min, vec2(cr.width(), 1.0)).shrink2(vec2(4.0, 0.0)), 0.0, lighten(base, 0.35).linear_multiply(alpha));
         let inner = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
+        // (many tiny ones, zoomed out: nothing in them could be made out)
+        if cr.width() < 6.0 && Some(c.id) != self.selected {
+            return;
+        }
+        // the name has a strip of its own at the top, where there is room;
+        // picture and waveform begin below it
+        const STRIP: f32 = 17.0;
+        let strip = cr.height() >= 46.0;
+        let body = if strip { Rect::from_min_max(pos2(cr.left(), cr.top() + STRIP), cr.max) } else { cr };
+        if strip {
+            painter.rect_filled(Rect::from_min_max(cr.min, pos2(cr.right(), cr.top() + STRIP)), egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_black_alpha(95));
+        }
         let media = c.media_id().and_then(|m| self.project.media(m));
         // thumbnail
         if let (Some(m), false) = (media, c.hide_video)
             && let Some(tex) = self.thumbs.get(&m.id) {
-                let h = cr.height() - 4.0;
+                let h = body.height() - 4.0;
                 let sz = tex.resolution_vec2();
                 let w = h * sz.x / sz.y.max(1.0);
                 if cr.width() > w + 30.0 {
-                    let r = Rect::from_min_size(pos2(cr.left() + 2.0, cr.top() + 2.0), vec2(w, h));
+                    let r = Rect::from_min_size(pos2(cr.left() + 2.0, body.top() + 2.0), vec2(w, h));
                     inner.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.linear_multiply(alpha));
                 }
             }
@@ -1169,9 +1210,9 @@ impl App {
                 && let Some(pk) = self.peaks.get(&m.id) {
                     let audio_only = m.kind == MediaKind::Audio || c.hide_video;
                     let wr = if audio_only {
-                        cr.shrink2(vec2(0.0, 4.0))
+                        body.shrink2(vec2(0.0, 3.0))
                     } else {
-                        Rect::from_min_max(pos2(cr.left(), cr.center().y + 2.0), pos2(cr.right(), cr.bottom() - 2.0))
+                        Rect::from_min_max(pos2(cr.left(), body.center().y + 2.0), pos2(cr.right(), cr.bottom() - 2.0))
                     };
                     let col = if muted { Color32::from_gray(90) } else { Color32::from_rgba_unmultiplied(200, 255, 220, 170) };
                     let wave = self.waves.borrow_mut().entry(m.id).or_insert_with(|| Wave::new(pk.clone())).of(pk);
@@ -1196,16 +1237,16 @@ impl App {
         let pps = self.pps;
         if c.fade_in > 0.0 {
             let w = c.fade_in * pps;
-            inner.line_segment([cr.left_bottom(), pos2(cr.left() + w, cr.top())], Stroke::new(1.5, Color32::WHITE));
+            inner.line_segment([body.left_bottom(), pos2(body.left() + w, body.top())], Stroke::new(1.5, Color32::WHITE));
         }
         if c.fade_out > 0.0 {
             let w = c.fade_out * pps;
-            inner.line_segment([pos2(cr.right() - w, cr.top()), cr.right_bottom()], Stroke::new(1.5, Color32::WHITE));
+            inner.line_segment([pos2(body.right() - w, body.top()), body.right_bottom()], Stroke::new(1.5, Color32::WHITE));
         }
         for (tr, left) in [(c.trans_in, true), (c.trans_out, false)] {
             if let Some(tr) = tr {
-                let w = (tr.duration * pps).max(8.0).min(cr.width() / 2.0);
-                let r = if left { Rect::from_min_size(cr.min, vec2(w, cr.height())) } else { Rect::from_min_size(pos2(cr.right() - w, cr.top()), vec2(w, cr.height())) };
+                let w = (tr.duration * pps).max(8.0).min(body.width() / 2.0);
+                let r = if left { Rect::from_min_size(body.min, vec2(w, body.height())) } else { Rect::from_min_size(pos2(body.right() - w, body.top()), vec2(w, body.height())) };
                 // the clip comes in (goes out) along the slope
                 let (inside, outside) = if left { (r.right(), r.left()) } else { (r.left(), r.right()) };
                 inner.rect_filled(r, 0.0, Color32::from_black_alpha(90));
@@ -1213,7 +1254,7 @@ impl App {
                 inner.line_segment([pos2(outside, r.bottom()), pos2(inside, r.top())], Stroke::new(1.0, Color32::from_white_alpha(170)));
                 inner.line_segment([pos2(inside, r.top()), pos2(inside, r.bottom())], Stroke::new(1.0, Color32::from_white_alpha(170)));
                 let g = inner.layout_no_wrap(tr.kind.label().to_string(), egui::FontId::proportional(10.0), Color32::WHITE);
-                if g.size().x + 8.0 < w && cr.height() > 34.0 {
+                if g.size().x + 8.0 < w && body.height() > 34.0 {
                     let x = if left { r.right() - g.size().x - 4.0 } else { r.left() + 4.0 };
                     inner.galley(pos2(x, r.bottom() - g.size().y - 3.0), g, Color32::WHITE);
                 }
@@ -1239,9 +1280,11 @@ impl App {
         let galley = inner.layout_no_wrap(label, egui::FontId::proportional(11.5), Color32::WHITE.linear_multiply(alpha.max(0.6)));
         // (beside the transition, when there is room)
         let intro = c.trans_in.map(|tr| (tr.duration * pps).max(8.0)).filter(|w| w + galley.size().x + 14.0 < cr.width()).unwrap_or(0.0);
-        let lp = pos2((cr.left() + intro).max(inner.clip_rect().left()) + 7.0, cr.top() + 3.0);
+        let lp = pos2((cr.left() + if strip { 0.0 } else { intro }).max(inner.clip_rect().left()) + 7.0, cr.top() + 1.5);
         let pill = Rect::from_min_size(lp - vec2(3.0, 1.0), galley.size() + vec2(6.0, 2.0));
-        inner.rect_filled(pill, 4.0, Color32::from_black_alpha(70));
+        if !strip {
+            inner.rect_filled(pill, 4.0, Color32::from_black_alpha(150));
+        }
         inner.galley(lp, galley, Color32::WHITE);
         // behavior badge
         if let Some(b) = &c.behavior {

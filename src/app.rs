@@ -3137,22 +3137,24 @@ impl App {
                 }
             }
             ui.add_space(4.0);
-            let tool = |ui: &mut egui::Ui, icon: &str, tip: &str| ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false).min_size(egui::vec2(32.0, 28.0))).on_hover_text(crate::system::keys(tip));
+            let tool = |ui: &mut egui::Ui, on: bool, icon: &str, tip: &str, none: &str| {
+                let b = egui::Button::new(RichText::new(icon).size(17.0).strong().color(if on { Color32::WHITE } else { theme::MUTED })).fill(theme::BG3).min_size(egui::vec2(34.0, 28.0));
+                ui.scope(|ui| {
+                    ui.spacing_mut().button_padding.x = 6.0;
+                    ui.add_enabled(on, b).on_hover_text(crate::system::keys(tip)).on_disabled_hover_text(none)
+                })
+                .inner
+            };
             if ui.add(egui::Button::new("⬆  Import")).clicked() {
                 self.import_dialog();
             }
             ui.add_space(4.0);
-            if tool(ui, "⟲", "Undo (Ctrl+Z)").clicked() {
+            let (back, forth) = (self.edit_base.is_some() || self.history.can_undo(), self.history.can_redo());
+            if tool(ui, back, "⟲", "Undo (Ctrl+Z)", "Nothing to undo").clicked() {
                 self.undo();
             }
-            if tool(ui, "⟳", "Redo (Ctrl+Y)").clicked() {
+            if tool(ui, forth, "⟳", "Redo (Ctrl+Y)", "Nothing to redo").clicked() {
                 self.redo();
-            }
-            if tool(ui, "✂", "Split at playhead (S)").clicked() {
-                self.split_at_playhead();
-            }
-            if tool(ui, "🗑", "Delete (Del)").clicked() {
-                self.delete_selection();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(16.0, 6.0);
@@ -4145,21 +4147,22 @@ impl eframe::App for App {
         });
         let tl = egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size(310.0)
+            .default_size(330.0)
             .min_size(170.0)
             .frame(egui::Frame::new().fill(theme::BG1).inner_margin(egui::Margin::symmetric(10, 8)).stroke(egui::Stroke::new(1.0, theme::LINE)))
             .show(ui, |ui| fixed(ui, |ui| {
                 self.timeline_ui(ui);
             }));
         self.timeline_rect = tl.response.rect;
-        egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 10))).show(ui, |ui| {
+        egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 6))).show(ui, |ui| {
             let to = egui::Id::unique("rail scrolls to");
             let mut area = egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
             if let Some(y) = ui.data_mut(|d| d.remove_temp::<f32>(to)) {
                 area = area.vertical_scroll_offset(y);
             }
+            let room = ui.available_height();
             let o = area.show(ui, |ui| {
-                self.tool_rail(ui);
+                self.tool_rail(ui, room);
             });
             // there is more below (or above): say so
             let r = o.inner_rect;
