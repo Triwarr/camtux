@@ -385,7 +385,16 @@ mod tests {
         // brightness rises steadily with time, one key frame in the file
         let Some(src) = make(&d, "ramp.mp4", &["color=black:s=1600x900:r=60:d=4,geq=lum='16+T*50':cb=128:cr=128", "-c:v", "libx264", "-preset", "ultrafast", "-g", "9999", "-pix_fmt", "yuv420p"]) else { return };
         request(&src);
-        let p = wait_ready(&src, Duration::from_secs(60)).expect("a preview copy");
+        // (other tests that play or record tell the copies to wait)
+        let t0 = std::time::Instant::now();
+        let p = loop {
+            hold(false);
+            rest(false);
+            if let Some(p) = wait_ready(&src, Duration::from_secs(1)) {
+                break p;
+            }
+            assert!(t0.elapsed().as_secs() < 90, "no preview copy");
+        };
         assert_eq!((p.w, p.h), (1280, 720));
         for t in [0.0, 0.7, 1.9, 3.5] {
             let lum = |f: &Path| media::grab_frame(f, t, 64, 36).unwrap().2[0] as i32;
