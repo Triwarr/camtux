@@ -128,11 +128,11 @@ impl Engine {
         let mut c = media::ffmpeg();
         c.arg("-y").args(self.before()).args(["-f", "lavfi", "-i", &format!("testsrc2=s={}x{}:r={}", size.0, size.1, size.2)]);
         c.args(["-vf", &format!("format=yuv420p{}", self.filter())]).args(HD_COLOURS).args(self.args(20, size)).args(["-frames:v", "4"]).arg(&out);
-        let ok = media::output_within(c, std::time::Duration::from_secs(12)).is_ok();
+        let ok = media::output_within(c, std::time::Duration::from_secs(12)).is_ok_and(|o| o.status.success());
         ok && {
             let mut c = media::ffmpeg();
             c.arg("-i").arg(&out).args(["-f", "null", "-"]);
-            pictures(&out).is_some_and(|n| n == 4) && media::output_within(c, std::time::Duration::from_secs(12)).is_ok_and(|o| o.stderr.is_empty())
+            pictures(&out).is_some_and(|n| n == 4) && media::output_within(c, std::time::Duration::from_secs(12)).is_ok_and(|o| o.status.success() && o.stderr.is_empty())
         }
     }
 }

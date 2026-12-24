@@ -171,9 +171,14 @@ impl Quick {
             let mut c = crate::media::ffmpeg();
             c.args(self.input(30, "null")).args(["-frames:v", "5", "-f", "null", "-"]);
             let r = crate::media::output_within(c, Duration::from_secs(8));
-            let why = r.as_ref().err().map(|e| e.to_string().lines().next().unwrap_or("").to_string()).unwrap_or_default();
-            crate::log::note(format!("desktop duplication of screen {}.{}: {}", self.card, self.screen, if r.is_ok() { "works".into() } else { format!("doesn't work ({why})") }));
-            r.is_ok()
+            // (that it ran says nothing yet: it also has to have succeeded)
+            let why = match &r {
+                Ok(o) if o.status.success() => None,
+                Ok(o) => Some(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("no reason given").to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            crate::log::note(format!("desktop duplication of screen {}.{}: {}", self.card, self.screen, why.as_ref().map_or("works".into(), |w| format!("doesn't work ({w})"))));
+            why.is_none()
         })
     }
 }
@@ -358,8 +363,10 @@ mod tests {
         let q = super::Quick { card: 0, screen: 0, part: (0, 0, 640, 480) };
         let mut c = crate::media::ffmpeg();
         c.args(q.input(60, "null")).args(["-frames:v", "3", "-f", "null", "-"]);
-        let said = c.output().map(|o| String::from_utf8_lossy(&o.stderr).to_string()).unwrap();
+        let o = c.output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr).to_string();
         eprintln!("DUPLICATION works: {}; {said}", q.works());
+        assert_eq!(q.works(), o.status.success(), "{said}");
         assert!(!said.contains("not found") && !said.contains("Error parsing a filter") && !said.contains("Unrecognized"), "{said}");
     }
 
