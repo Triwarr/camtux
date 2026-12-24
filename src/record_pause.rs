@@ -502,6 +502,54 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Pausing works the same on every system: stand-ins for the screen and
+    /// the microphone, paused twice, and stopped while paused.
+    #[test]
+    fn pausing_leaves_one_file_each() {
+        if !crate::media::tool_available("ffmpeg") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("camtux-pause2-{}", std::process::id()));
+        let s = RecordSettings { out_root: root.clone(), ..Default::default() };
+        let plan = |source: Source, from: &'static str| Plan {
+            source,
+            make: Box::new(move |out: &Path| {
+                let mut c = ff();
+                c.args(["-re", "-f", "lavfi", "-i", from]);
+                if source == Source::Screen {
+                    c.args(SCREEN_ENCODER).args(["-flush_packets", "1", "-movflags", mp4_flags()]);
+                }
+                c.arg(out);
+                c
+            }),
+        };
+        let plans = vec![plan(Source::Screen, "testsrc2=s=320x240:r=30"), plan(Source::Microphone, "sine=r=48000")];
+        let mut r = begin(&s, new_dir(&s).unwrap(), vec![], plans, vec![], Pace::new()).unwrap();
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(1200));
+            r.pause();
+            r.pause();
+            std::thread::sleep(Duration::from_millis(700));
+            r.resume();
+            r.resume();
+            assert!(!r.watch().over);
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        r.pause();
+        let long = r.length().as_secs_f64();
+        std::thread::sleep(Duration::from_millis(900));
+        assert!((r.length().as_secs_f64() - long).abs() < 0.05, "it stands still");
+        let f = r.stop();
+        eprintln!("PAUSE2 {long:.2} s: {:?} {:?}", f.takes, f.troubles);
+        assert!(f.troubles.is_empty() && f.takes.len() == 2);
+        for t in &f.takes {
+            let m = crate::media::probe(&t.file, 1).unwrap();
+            assert!((t.offset + m.duration - long).abs() < 0.5, "{:?}: {} at {} for {long}", t.source, m.duration, t.offset);
+        }
+        assert_eq!(std::fs::read_dir(&f.dir).unwrap().flatten().filter(|e| Source::of(&e.path()).is_some()).count(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// A real recording of the screen, paused twice: what happened in the
     /// pauses isn't in it, and afterwards picture, pointer and sound are
     /// still together. (Needs a screen of its own; sound if there is one.)

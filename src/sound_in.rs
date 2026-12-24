@@ -94,6 +94,15 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
             wav.update_header()?;
         }
     }
+    // (the silence at the end counts as well, also when this thread hardly
+    // got a turn lately)
+    if fill.is_some() {
+        let expected = (t0.elapsed().as_secs_f64() * rate as f64) as u64;
+        let have = wav.samples / ch;
+        if expected > have + rate / 10 {
+            wav.write_silence((expected - have) * ch)?;
+        }
+    }
     Ok(())
 }
 

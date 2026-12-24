@@ -300,6 +300,9 @@ fn export_speed() {
         }
         eprintln!("PERF {name}: drawing alone {:.1} s, of which waiting for the video {:.1} s", t0.elapsed().as_secs_f64(), r.take_waited().as_secs_f64());
         let t0 = std::time::Instant::now();
+        drawing::draw(p, 0.0, 300, 1920, &mut |_, _| true);
+        eprintln!("PERF {name}: drawing with several cores {:.1} s", t0.elapsed().as_secs_f64());
+        let t0 = std::time::Instant::now();
         export_to(p, &d.join("out.mp4"), ExportKind::Mp4 { crf: 20 }, None, 1.0, None, &ExportJob::new(d.join("out.mp4"))).unwrap();
         eprintln!("PERF {name}: whole export {:.1} s", t0.elapsed().as_secs_f64());
     }
