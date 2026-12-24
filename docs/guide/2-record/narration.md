@@ -13,4 +13,4 @@
 5. Click **Stop narration**. Your voice is on a track of its own, in the right place.
 
 ---
-← [Start and stop from any program](../2-record/shortcut.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Add videos, pictures and music](../3-edit/import.md) →
+← [Show the keys you press](../2-record/keys.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Add videos, pictures and music](../3-edit/import.md) →

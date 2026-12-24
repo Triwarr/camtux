@@ -36,6 +36,9 @@ pub struct Clip {
     /// Stays put while the picture is zoomed (watermarks, titles).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// The place for the next recording, in a project made from a template.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slot: bool,
     /// Don't play this clip's audio (after "separate audio").
     #[serde(default)]
     pub mute_audio: bool,
@@ -313,6 +316,7 @@ impl Clip {
                 .media(*media_id)
                 .map(|m| m.name())
                 .unwrap_or_else(|| "missing media".into()),
+            ClipContent::Text(t) if t.keycaps => format!("⌨  {}", t.text),
             ClipContent::Text(t) => format!("T  {}", t.text.lines().next().unwrap_or("")),
             ClipContent::Shape(s) => s.kind.label().to_string(),
         }

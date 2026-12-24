@@ -291,7 +291,8 @@ impl App {
         }
     }
 
-    fn caption_clip(&mut self, start: f64, dur: f64, text: String) -> Clip {
+    fn caption_clip(&mut self, start: f64, dur: f64, mut text: String) -> Clip {
+        cut_text(&mut text);
         let (w, h) = (self.project.width, self.project.height);
         // (in a tall video lines are short: letters sized by its width)
         let size = (h as f32 * 0.042).min(w as f32 * 0.05).max(16.0);
@@ -308,6 +309,7 @@ impl App {
         };
         let mut c = self.project.make_clip(ClipContent::Text(ann), start, dur.max(0.2));
         c.xform.cy = h as f32 * 0.88;
+        self.styles.for_new(&self.project, &mut c);
         c
     }
 

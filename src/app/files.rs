@@ -14,6 +14,19 @@ pub fn near(dir: &Path, old: &Path) -> Option<PathBuf> {
     (0..parts.len()).map(|i| parts[i..].iter().fold(dir.to_path_buf(), |d, p| d.join(p))).find(|f| f.is_file())
 }
 
+/// Moved along with the project (another folder, another computer): files next
+/// to it are found again.
+pub(super) fn find_moved(proj: &mut Project, p: &Path) {
+    for m in proj.media.iter_mut().filter(|m| !m.path.is_file()) {
+        if let Some(f) = p.parent().and_then(|d| near(d, &m.path)) {
+            if m.cursor_log.is_some() {
+                m.cursor_log = f.parent().map(|d| d.join("cursor.json")).filter(|l| l.is_file());
+            }
+            m.path = f;
+        }
+    }
+}
+
 impl App {
     /// Files CamTux was started with: a project is opened; videos, pictures
     /// and sounds go on the timeline one after the other.
@@ -47,7 +60,7 @@ impl App {
         self.project != self.saved
     }
 
-    pub(super) fn reset_with(&mut self, p: Project, path: Option<PathBuf>) {
+    pub fn reset_with(&mut self, p: Project, path: Option<PathBuf>) {
         self.stop_playback();
         self.generation += 1;
         self.edit_gen += 1;
@@ -56,7 +69,9 @@ impl App {
         self.frame_base = self.project.clone();
         self.edit_base = None;
         self.history.clear();
+        self.now_mine(path.as_deref());
         self.path = path;
+        self.status.clear();
         self.selected = None;
         self.selected_zoom = None;
         self.playhead = 0.0;
@@ -73,6 +88,8 @@ impl App {
         self.last_sent = None;
         // (the clipboard stays: paste finds its media by path)
         self.cursor_layer_cache.clear();
+        self.keys_known.clear();
+        self.style_name = None;
         // click sounds that failed get another try in the new project (the
         // old project's queued windows were dropped when its playback stopped)
         crate::export::forget_click_failures();
@@ -127,6 +144,14 @@ impl App {
             self.status = "Stop the recording before opening another project.".into();
             return;
         }
+        if self.open_elsewhere(p) {
+            self.clash = Some(guard::Clash::Open(p.to_path_buf()));
+            return;
+        }
+        self.open_now(p);
+    }
+
+    pub(super) fn open_now(&mut self, p: &Path) {
         self.open_path_inner(p);
         // emoji need the pack on this machine
         let uses_emoji = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| matches!(&c.content, ClipContent::Shape(s) if s.kind == ShapeKind::Emoji));
@@ -146,16 +171,7 @@ impl App {
         }
         match Project::load_with_notes(p) {
             Ok((mut proj, notes)) => {
-                // moved along with the project (another folder, another
-                // computer): files next to it are found again
-                for m in proj.media.iter_mut().filter(|m| !m.path.is_file()) {
-                    if let Some(f) = p.parent().and_then(|d| near(d, &m.path)) {
-                        if m.cursor_log.is_some() {
-                            m.cursor_log = f.parent().map(|d| d.join("cursor.json")).filter(|l| l.is_file());
-                        }
-                        m.path = f;
-                    }
-                }
+                find_moved(&mut proj, p);
                 let missing: Vec<String> = proj
                     .media
                     .iter()
@@ -201,8 +217,12 @@ impl App {
             }
         };
         let Some(path) = path else { return false };
+        if !self.may_save(&path) {
+            return false;
+        }
         match self.project.save(&path) {
             Ok(()) => {
+                self.now_mine(Some(&path));
                 self.saved = self.project.clone();
                 self.path = Some(path.clone());
                 self.status = format!("Saved {}", path.display());
@@ -238,7 +258,7 @@ impl App {
         Some(path)
     }
 
-    pub(super) fn request(&mut self, what: Pending, ctx: &egui::Context) {
+    pub fn request(&mut self, what: Pending, ctx: &egui::Context) {
         if matches!(what, Pending::Quit) {
             // the window's close handler finishes a recording before quitting
             // and asks about unsaved changes
@@ -265,6 +285,7 @@ impl App {
         match what {
             Pending::New => self.reset_with(Project::default(), None),
             Pending::OpenPath(p) => self.open_path(&p),
+            Pending::Template(p) => self.new_from_template(&p),
             Pending::Open => {
                 if let Some(p) = self.dialog("Open project").add_filter("CamTux project", &[PROJECT_EXT, "zip"]).pick_file() {
                     self.open_path(&p);

@@ -565,6 +565,14 @@ fn read_peaks(stdout: &mut impl std::io::Read, rate: u32) -> std::io::Result<Vec
 
 /// FNV-1a: a fixed hash, so on-disk cache names survive toolchain updates
 /// (std's DefaultHasher makes no such promise).
+#[cfg(test)]
+pub fn hash_bytes(b: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(b);
+    h.finish()
+}
+
 pub fn hash_str(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.as_bytes() {

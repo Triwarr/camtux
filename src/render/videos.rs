@@ -16,6 +16,9 @@ pub(super) struct Want {
 
 impl Renderer {
     pub(super) fn video_frame(&mut self, clip_id: Id, m: &MediaItem, src_t: f64, ds: f32, fps: f64, speed: f64) -> Option<&Pixmap> {
+        if self.given.is_some() {
+            return self.given.as_ref()?.iter().find(|g| g.0 == clip_id).map(|g| &*g.1);
+        }
         let want = self.want(m, ds, fps, speed);
         self.ready_decoder(clip_id, m, src_t, &want, false)?;
         let patience = Patience { deadline: self.deadline, give_up: self.give_up.clone() };

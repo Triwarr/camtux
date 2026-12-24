@@ -32,15 +32,98 @@ pub struct Letter {
     pub ch: usize,
 }
 
+/// One key of a shortcut.
+struct Cap {
+    x: f32,
+    w: f32,
+    l: crate::text::Layout,
+    /// "×3": not a key.
+    plain: bool,
+}
+
 impl TextEngine {
     /// The text at its own size, times `scale`. (Laid out once: lines never
     /// break differently at another size.)
     pub(super) fn layout(&mut self, ann: &TextAnn, scale: f32) -> crate::text::Layout {
         self.fonts.layout(&ann.text, &ann.family, ann.size.max(1.0), ann.wrap).scaled(scale)
     }
+    /// The keys of a shortcut, next to each other: where each is, how wide,
+    /// and its name. "Ctrl+K Ctrl+S" is two of them, "Ctrl+Z ×3" says how
+    /// often. Then the size of it all.
+    fn keycaps(&mut self, ann: &TextAnn, scale: f32) -> (Vec<Cap>, f32, f32) {
+        let size = ann.size.max(1.0) * scale;
+        let h = (size * 1.62 + ann.padding * scale * 2.0).round();
+        let edge = ann.outline_width * scale;
+        let mut x = edge;
+        let mut caps = vec![];
+        for (n, word) in ann.text.split_whitespace().enumerate() {
+            if n > 0 {
+                x += size * 0.34;
+            }
+            let times = word.starts_with('×') && word.chars().count() > 1;
+            let names = if times { vec![word.to_string()] } else { crate::keys::chord(word) };
+            for name in names {
+                let l = self.fonts.layout(&name, &ann.family, ann.size.max(1.0), 0.0).scaled(scale);
+                let w = (l.w + size * 0.84 + ann.padding * scale * 2.0).max(h).round();
+                caps.push(Cap { x, w, l, plain: times });
+                x += w + size * 0.2;
+            }
+        }
+        let w = if caps.is_empty() { size } else { x - size * 0.2 } + edge;
+        (caps, w, h + size * 0.14 + edge * 2.0)
+    }
+    fn draw_keycaps(&mut self, ann: &TextAnn, scale: f32) -> Option<Pixmap> {
+        let (caps, w, h) = self.keycaps(ann, scale);
+        let mut pm = Pixmap::new(w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32)?;
+        let size = ann.size.max(1.0) * scale;
+        let (edge, lip) = (ann.outline_width * scale, size * 0.14);
+        let top = h - lip - edge * 2.0;
+        let paint = |c: [u8; 4]| {
+            let mut p = Paint::default();
+            p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+            p.anti_alias = true;
+            p
+        };
+        let id = Transform::identity();
+        for c in caps {
+            let r = ann.corner * scale;
+            if ann.background[3] > 0 && !c.plain {
+                if edge > 0.0
+                    && ann.outline[3] > 0
+                    && let Some(p) = rounded_rect(c.x - edge, 0.0, c.w + edge * 2.0, h, r + edge)
+                {
+                    pm.fill_path(&p, &paint(ann.outline), FillRule::Winding, id, None);
+                }
+                // the key's side, its top, and the light on its upper edge
+                let light = |k: f32| ann.background.map(|v| (v as f32 + (255.0 - v as f32) * k) as u8);
+                let mut shine = light(0.22);
+                shine[3] = ann.background[3];
+                for (y, hh, col) in [(edge + lip, top, darker(ann.background, 0.5)), (edge, top, shine), (edge + (size * 0.035).max(1.0), top - (size * 0.035).max(1.0), ann.background)] {
+                    if let Some(p) = rounded_rect(c.x, y, c.w, hh, r) {
+                        pm.fill_path(&p, &paint(col), FillRule::Winding, id, None);
+                    }
+                }
+            } else if c.plain
+                && let Some(p) = rounded_rect(c.x, edge + top * 0.12, c.w, top * 0.76, top * 0.38)
+            {
+                pm.fill_path(&p, &paint(ann.background), FillRule::Winding, id, None);
+            }
+            let (ox, oy) = (c.x + (c.w - c.l.w) / 2.0, edge + (top - c.l.h) / 2.0);
+            for g in &c.l.glyphs {
+                if let Some((gp, x, y)) = self.letter(g, ann.color, ox + g.x, oy + g.y) {
+                    pm.draw_pixmap(x as i32, y as i32, gp.as_ref(), &PixmapPaint::default(), id, None);
+                }
+            }
+        }
+        Some(pm)
+    }
     /// Box size (with padding and any callout shape around it) in canvas
     /// units.
     pub fn measure(&mut self, ann: &TextAnn) -> (f32, f32) {
+        if ann.keycaps {
+            let (_, w, h) = self.keycaps(ann, 1.0);
+            return (w, h);
+        }
         let l = self.layout(ann, 1.0);
         let (bw, bh) = (l.w + ann.padding * 2.0, l.h + ann.padding * 2.0);
         let (mx, my) = callout_margins(ann, bw, bh, 1.0);
@@ -95,6 +178,13 @@ impl TextEngine {
             if self.letters.len() > 16 || bytes > 128 << 20 {
                 self.letters.clear();
             }
+            if ann.keycaps {
+                // (keys come as a whole)
+                let pm = self.draw_keycaps(ann, scale)?;
+                let bg = Pixmap::new(pm.width(), pm.height())?;
+                self.letters.insert(key, LetterParts { bg, glyphs: vec![Letter { pm, x: 0.0, y: 0.0, ch: 0 }] });
+                return self.letters.get(&key);
+            }
             let l = self.layout(ann, scale);
             let pad = ann.padding * scale;
             let (bw, bh) = (l.w + pad * 2.0, l.h + pad * 2.0);
@@ -132,6 +222,12 @@ impl TextEngine {
             if self.cache.len() > 64 || self.cache_bytes > TEXT_CACHE_BYTES {
                 self.cache.clear();
                 self.cache_bytes = 0;
+            }
+            if ann.keycaps {
+                let pm = self.draw_keycaps(ann, scale)?;
+                self.cache_bytes += pm.data().len();
+                self.cache.insert(key, pm);
+                return self.cache.get(&key);
             }
             let l = self.layout(ann, scale);
             let pad = ann.padding * scale;

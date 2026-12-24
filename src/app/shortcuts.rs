@@ -11,7 +11,7 @@ pub(super) fn toggle_command() -> String {
 }
 
 /// The shortcut for recording that works in every program.
-pub(super) fn hotkey(ctx: &egui::Context) -> Receiver<()> {
+pub(super) fn hotkey(ctx: &egui::Context) -> Receiver<crate::system::Hot> {
     if cfg!(test) {
         return channel().1;
     }
@@ -261,7 +261,7 @@ impl App {
                 "esc" if self.cancel_recording() => {}
                 "esc" => {
                     if self.export_job.is_some() && !self.exporting() {
-                        self.export_job = None;
+                        self.forget_exports();
                         continue;
                     }
                     self.selected = None;

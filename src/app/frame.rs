@@ -134,6 +134,10 @@ impl eframe::App for App {
         self.poll_recording(&ctx);
         self.poll_silences();
         self.poll_jobs();
+        self.poll_exports();
+        if self.exporting() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let mut title = format!(
             "{}{} — CamTux",
             if self.dirty() { "● " } else { "" },
@@ -141,8 +145,8 @@ impl eframe::App for App {
         );
         // (the taskbar shows it, also while the window is away)
         if let RecState::Recording(r) = &self.rec_state {
-            let s = r.began().elapsed().as_secs();
-            title = format!("⏺ {:02}:{:02} — CamTux", s / 60, s % 60);
+            let s = r.length().as_secs();
+            title = if r.paused() { format!("⏸ {:02}:{:02} paused — CamTux", s / 60, s % 60) } else { format!("⏺ {:02}:{:02} — CamTux", s / 60, s % 60) };
         }
         // only when it changes: every window command asks for another frame,
         // so sending it each time redraws the window without end

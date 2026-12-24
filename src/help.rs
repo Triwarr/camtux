@@ -21,6 +21,7 @@ const LEFT: &[Group] = &[
     ("Recording", &[
         ("Ctrl+R", "New recording, or stop"),
         (crate::system::HOTKEY, "Start / stop from any program"),
+        (crate::system::PAUSE_KEY, "Pause / go on, from any program"),
         ("Esc", "Cancel the countdown"),
     ]),
     ("Project", &[
@@ -129,7 +130,7 @@ fn column(ui: &mut egui::Ui, groups: &[Group]) {
                 ui.label(RichText::new(*title).size(13.5).strong().color(ACCENT));
                 ui.add_space(3.0);
                 // (only where it works: not on Wayland)
-                for (k, what) in rows.iter().filter(|r| r.0 != crate::system::HOTKEY || crate::system::hotkey_works()) {
+                for (k, what) in rows.iter().filter(|r| (r.0 != crate::system::HOTKEY || crate::system::hotkey_works()) && (r.0 != crate::system::PAUSE_KEY || crate::system::pause_key_works())) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(*what).size(12.5).color(TEXT));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

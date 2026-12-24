@@ -17,6 +17,9 @@ const DOWNLOADS: &str = "https://github.com/Triwarr/camtux/releases/download/";
 const SOURCE: &str = "https://raw.githubusercontent.com/Triwarr/camtux";
 pub const PAGE: &str = "https://github.com/Triwarr/camtux/releases/latest";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// The key that releases are signed with: the public half, made with
+/// `tools/signing-key.sh`. (Empty: they aren't signed yet.)
+const KEY: &str = include_str!("../assets/update.pub");
 
 // ---------------------------------------------------------------- releases
 
@@ -60,6 +63,28 @@ pub fn newer(a: &str, b: &str) -> bool {
 fn test_feed() -> Option<String> {
     std::env::var_os("CAMTUX_REC_TEST")?;
     std::env::var("CAMTUX_UPDATE_URL").ok()
+}
+
+/// The key itself, without the comment above it.
+fn key_in(file: &str) -> Option<&str> {
+    file.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("untrusted comment"))
+}
+
+/// The key that updates must be signed with, if there is one.
+fn update_key() -> Option<String> {
+    match test_feed() {
+        Some(_) => std::env::var("CAMTUX_UPDATE_KEY").ok(),
+        None => key_in(KEY).map(str::to_string),
+    }
+}
+
+/// Were these checksums signed with `key`? Whoever could put other files into
+/// a release still couldn't do that.
+fn check_signature(sums: &str, signature: &str, key: &str) -> Result<(), String> {
+    let wrong = || "The release's signature isn't right, so it wasn't used: these files may not come from CamTux's makers. Please report this at https://github.com/Triwarr/camtux/issues.".to_string();
+    let key = minisign_verify::PublicKey::from_base64(key).map_err(|_| "CamTux's own key can't be read, so the update couldn't be checked.".to_string())?;
+    let sig = minisign_verify::Signature::decode(signature).map_err(|_| wrong())?;
+    key.verify(sums.as_bytes(), &sig, false).map_err(|_| wrong())
 }
 
 fn parse_release(json: &str, prefix: Option<&str>) -> Result<Release, String> {
@@ -272,7 +297,12 @@ fn get(rel: &Release, k: &Kind, pr: &Progress) -> Result<Ready, String> {
     let name = asset_name(k, &rel.version);
     let find = |n: &str| rel.assets.iter().find(|a| a.name == n).ok_or_else(|| format!("The release has no {n}."));
     let asset = find(&name)?;
-    let sum = expected_sum(&fetch(&find("SHA256SUMS.txt")?.url)?, &name).ok_or("The release has no checksum for this package, so it wasn't used.")?;
+    let sums = fetch(&find("SHA256SUMS.txt")?.url)?;
+    if let Some(key) = update_key() {
+        let s = find("SHA256SUMS.txt.minisig").map_err(|_| "This release isn't signed, so it wasn't used. Try again later, or look at the release's page.".to_string())?;
+        check_signature(&sums, &fetch(&s.url)?, &key)?;
+    }
+    let sum = expected_sum(&sums, &name).ok_or("The release has no checksum for this package, so it wasn't used.")?;
     // next to where it goes when it is moved there, so that is instant
     let dir = match k {
         Kind::AppImage(p) => p.parent().map(Path::to_path_buf).unwrap_or_default(),
@@ -932,6 +962,27 @@ mod tests {
         assert_eq!(expected_sum(&s, "a.zip"), Some("a".repeat(64)));
         assert_eq!(expected_sum(&s, "b.exe"), Some("b".repeat(64)));
         assert!(expected_sum(&s, "c").is_none() && expected_sum(&s, "zip").is_none());
+    }
+
+    /// Only what was signed with the right key is taken, unchanged.
+    #[test]
+    fn updates_have_to_be_signed() {
+        // (made with `minisign`, with a key that was thrown away)
+        const TEST_KEY: &str = "RWTyo5kpi3RbJXBLq71Kiy+hu57DQkpW6RYDBOu6msE0AGfyqjTKyaFK";
+        const SUMS: &str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  camtux-999.0.0-linux-x86_64.tar.gz\n";
+        const SIG: &str = "untrusted comment: signature from minisign secret key\nRUTyo5kpi3RbJRijJwBhwzdkJCfRxbZTfwaeAANgct4u6TtE0S5aj6JXDNKlr7VPQBfCvYZG4XKOxa5ss1aibW+y2+NkwPfAjQI=\ntrusted comment: CamTux 999.0.0\n6WidQCyyqzDgHkR8nF2cWoVKVjY7geloteL/rEZ7GXdq4+Jnm1knIwmmHTo7DtgSTltvT6/EV9vz/y5MLxsuAA==\n";
+        assert!(check_signature(SUMS, SIG, TEST_KEY).is_ok());
+        assert!(check_signature(&SUMS.replace("2d71", "2d72"), SIG, TEST_KEY).unwrap_err().contains("isn't right"));
+        assert!(check_signature(SUMS, &SIG.replace("CamTux 999.0.0", "CamTux 999.0.1"), TEST_KEY).is_err());
+        assert!(check_signature(SUMS, "", TEST_KEY).is_err() && check_signature(SUMS, "<html>", TEST_KEY).is_err());
+        let other = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        assert!(check_signature(SUMS, SIG, other).is_err());
+        // the key that is built in is either none or a proper one
+        assert_eq!(key_in(""), None);
+        assert_eq!(key_in(&format!("untrusted comment: x\n{TEST_KEY}\n")), Some(TEST_KEY));
+        if let Some(k) = key_in(KEY) {
+            assert!(minisign_verify::PublicKey::from_base64(k).is_ok(), "assets/update.pub isn't a key");
+        }
     }
 
     #[test]

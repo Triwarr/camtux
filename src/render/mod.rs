@@ -36,10 +36,21 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+/// The pictures of the videos for one moment, by clip.
+pub type Given = Vec<(Id, Arc<Pixmap>)>;
+
+/// Image files that several renderers draw, loaded once.
+pub type SharedImages = Arc<Mutex<HashMap<PathBuf, std::sync::Weak<Pixmap>>>>;
+
 #[derive(Default)]
 pub struct Renderer {
     decoders: HashMap<Id, VideoDecoder>,
-    images: HashMap<Id, Pixmap>,
+    images: HashMap<Id, Arc<Pixmap>>,
+    shared: Option<SharedImages>,
+    /// Only the videos' pictures are looked up, for others to draw…
+    collect: Option<Given>,
+    /// …and these are to be used by one who draws.
+    given: Option<Given>,
     /// Cursor images from editable-cursor recordings, by (media, serial).
     cursor_imgs: HashMap<(Id, u32), (Pixmap, Pixmap)>,
     /// Rasterised emoji by (file, size).
@@ -109,9 +120,40 @@ impl Renderer {
         Self { preview: true, playing, ..Default::default() }
     }
 
+    /// Draws what another one gathered.
+    pub fn handed(images: SharedImages) -> Self {
+        Self { shared: Some(images), given: Some(vec![]), ..Default::default() }
+    }
+
+    /// The pictures of the videos that are on screen at `t`.
+    pub fn gather(&mut self, p: &Project, t: f64, out_w: u32) -> Given {
+        self.collect = Some(vec![]);
+        self.render(p, t, out_w);
+        self.collect.take().unwrap_or_default()
+    }
+
+    /// Draw the moment that these were gathered for.
+    pub fn draw_given(&mut self, p: &Project, t: f64, out_w: u32, given: Given) -> Pixmap {
+        self.given = Some(given);
+        self.render(p, t, out_w)
+    }
+
+    /// An image file, which another renderer may have already.
+    fn load(&self, path: &Path, most: u32) -> Option<Arc<Pixmap>> {
+        let Some(s) = &self.shared else { return load_image(path, most).map(Arc::new) };
+        // (the others wait: they would only load the same)
+        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pm) = s.get(path).and_then(|w| w.upgrade()) {
+            return Some(pm);
+        }
+        let pm = Arc::new(load_image(path, most)?);
+        s.insert(path.to_path_buf(), Arc::downgrade(&pm));
+        Some(pm)
+    }
+
     /// Use `pm` (premultiplied) as the picture for image media `id`.
     pub fn preload_image(&mut self, id: Id, pm: Pixmap) {
-        self.images.insert(id, pm);
+        self.images.insert(id, Arc::new(pm));
         self.smaller.remove(&id);
     }
 
@@ -126,7 +168,7 @@ impl Renderer {
             .clone()
     }
 
-    fn image(&mut self, m: &MediaItem) -> Option<&Pixmap> {
+    fn image(&mut self, m: &MediaItem) -> Option<&Arc<Pixmap>> {
         // (the ids of another project mean other pictures)
         if self.image_src.get(&m.id).is_some_and(|p| *p != m.path) {
             self.images.remove(&m.id);
@@ -141,8 +183,8 @@ impl Renderer {
         if !self.images.contains_key(&m.id) {
             let pm = match self.deadline {
                 None => match self.loading.remove(&m.id) {
-                    Some(rx) => rx.recv().unwrap_or(None),
-                    None => load_image(&m.path, most),
+                    Some(rx) => rx.recv().unwrap_or(None).map(Arc::new),
+                    None => self.load(&m.path, most),
                 },
                 Some(_) => {
                     let rx = self.loading.entry(m.id).or_insert_with(|| {
@@ -155,7 +197,7 @@ impl Renderer {
                     });
                     self.image_src.insert(m.id, m.path.clone());
                     match rx.try_recv() {
-                        Ok(r) => r,
+                        Ok(r) => r.map(Arc::new),
                         Err(TryRecvError::Empty) => return None,
                         Err(TryRecvError::Disconnected) => None,
                     }
@@ -210,7 +252,7 @@ impl Renderer {
                             // it looks jagged and shimmers when it moves
                             let sharp = xs * k * z * size.0;
                             let levels = self.smaller.entry(m.id).or_default();
-                            let full = &self.images[&m.id];
+                            let full: &Pixmap = &self.images[&m.id];
                             let mut n = 0;
                             while sharp * 2.0 <= (full.width() >> n) as f32 && (full.width() >> (n + 1)) > 8 && (full.height() >> (n + 1)) > 8 {
                                 if levels.len() <= n
@@ -347,6 +389,9 @@ impl Renderer {
     /// One clip with its transitions and behaviour, `share` of its opacity.
     #[allow(clippy::too_many_arguments)]
     fn draw_one(&mut self, out: &mut Pixmap, p: &Project, clip: &Clip, t: f64, share: f32, view: Transform, z: f32, k: f32, used: &mut Vec<Id>) {
+        if self.collect.is_some() && !clip.media_id().and_then(|m| p.media(m)).is_some_and(|m| m.kind == MediaKind::Video) {
+            return;
+        }
         let (out_w, out_h) = (out.width(), out.height());
         let (view, z) = if clip.stays_put() { (Transform::identity(), 1.0) } else { (view, z) };
         let size = content_size(p, clip, &mut self.text);
@@ -366,6 +411,17 @@ impl Renderer {
         let ts = view.pre_concat(ts);
         let opacity = opacity * share;
         if opacity <= 0.001 {
+            return;
+        }
+        if self.collect.is_some() {
+            if let Some(m) = clip.media_id().and_then(|m| p.media(m)) {
+                used.push(clip.id);
+                let ds = (clip.xform_at(t).scale * k * z).min(1.0);
+                let pm = self.video_frame(clip.id, m, clip.src_at(t), ds, p.fps as f64, clip.speed).map(|pm| Arc::new(pm.clone()));
+                if let (Some(pm), Some(c)) = (pm, &mut self.collect) {
+                    c.push((clip.id, pm));
+                }
+            }
             return;
         }
         if !fx.needs_layer() {
@@ -406,7 +462,9 @@ impl Renderer {
         let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
         let k = out_w as f32 / p.width as f32;
         let out_h = out_h.clamp(2, 8192);
-        let Some(mut out) = Pixmap::new(out_w, out_h) else { return Pixmap::new(2, 2).unwrap() };
+        // (nothing is drawn while gathering)
+        let (pw, ph) = if self.collect.is_some() { (2, 2) } else { (out_w, out_h) };
+        let Some(mut out) = Pixmap::new(pw, ph) else { return Pixmap::new(2, 2).unwrap() };
         let bg = p.background;
         out.fill(Color::from_rgba8(bg[0], bg[1], bg[2], 255));
         let mut used: Vec<Id> = vec![];

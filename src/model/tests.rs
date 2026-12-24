@@ -352,3 +352,22 @@ fn envelope_and_silence() {
     assert_eq!(clips[1].start, 3.0);
     assert_eq!(clips[2].src_in, 5.0);
 }
+
+/// A text cut in the middle of a letter used to make a project impossible to
+/// open.
+#[test]
+fn long_texts_are_cut_between_letters() {
+    // (20,001 bytes: "a", then 10,000 letters of two bytes)
+    for (text, left) in [(format!("a{}", "é".repeat(10_000)), 19_999), ("é".repeat(10_001), 20_000), ("漢".repeat(9_000), 19_998), ("x".repeat(20_000), 20_000)] {
+        let mut p = Project::default();
+        let c = p.make_clip(ClipContent::Text(TextAnn { text: text.clone(), ..Default::default() }), 0.0, 5.0);
+        p.tracks[0].clips.push(c);
+        let (q, notes) = Project::parse(&serde_json::to_string(&p).unwrap()).unwrap();
+        let ClipContent::Text(t) = &q.tracks[0].clips[0].content else { panic!() };
+        assert_eq!(t.text.len(), left);
+        assert!(text.starts_with(&t.text));
+        assert_eq!(notes.len(), usize::from(text.len() > 20_000), "{notes:?}");
+        // (what was cut once stays as it is)
+        assert!(Project::parse(&serde_json::to_string(&q).unwrap()).unwrap().1.is_empty());
+    }
+}

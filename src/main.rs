@@ -13,6 +13,7 @@ mod export;
 mod extras;
 mod guide;
 mod help;
+mod keys;
 mod library;
 mod links;
 mod log;
@@ -35,7 +36,9 @@ mod render;
 mod sound_card;
 mod sound_in;
 mod studio;
+mod styles;
 mod system;
+mod templates;
 mod text;
 mod theme;
 mod timeline;
@@ -54,11 +57,14 @@ Usage:
   camtux --toggle-record   start/stop recording in the running CamTux
   camtux --start-record    start recording in the running CamTux
   camtux --stop-record     stop recording in the running CamTux
+  camtux --pause-record    pause a recording, or go on with it
   camtux --update          download and install the latest release
   camtux --new-window      open a second CamTux next to the running one
 
 Ctrl+Shift+F9 (on a Mac Shift+Cmd+2) starts and stops a recording in any
-program. Where that isn't possible (Wayland), bind --toggle-record to a key in your desktop settings.";
+program, Ctrl+Shift+F10 (Option+Cmd+2) pauses it. Where that isn't possible
+(Wayland), bind --toggle-record and --pause-record to keys in your desktop
+settings.";
 
 /// Print to the terminal CamTux was started from. (A program with a window
 /// has none of its own on Windows.)
@@ -160,6 +166,7 @@ fn main() -> eframe::Result {
             "--toggle-record" => Some("toggle"),
             "--start-record" => Some("start"),
             "--stop-record" => Some("stop"),
+            "--pause-record" => Some("pause"),
             _ => None,
         };
         if let Some(cmd) = cmd {

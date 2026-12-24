@@ -686,6 +686,10 @@ impl App {
                 let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
                 let dur = self.project.media(dm.0).map(|m| m.duration).unwrap_or(1.0);
                 let ti = track_at(p.y).unwrap_or(0);
+                // (on the sign of a template: into its place)
+                if hit(self, p).is_some_and(|(_, id, _)| Some(id) == self.project.slot()) && self.put_in_slot(dm.0) {
+                    return;
+                }
                 let ti = self.free_track_from(ti, t, dur);
                 let tid = self.project.tracks[ti].id;
                 self.add_media_clip(dm.0, Placement { track_id: tid, start: t, skip: 0.0, role: Role::Normal, batch: None, link: 0 });

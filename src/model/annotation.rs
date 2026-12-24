@@ -106,6 +106,9 @@ pub struct TextAnn {
     /// Marks the text as a caption (exported to .srt).
     #[serde(default)]
     pub caption: bool,
+    /// Drawn as the keys of a keyboard: "Ctrl+Shift+S" (see `keys`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keycaps: bool,
     /// Callout shape behind the text.
     #[serde(default)]
     pub style: BoxStyle,
@@ -134,6 +137,7 @@ impl Default for TextAnn {
             typewriter: 0.0,
             typed: 0.0,
             caption: false,
+            keycaps: false,
             style: BoxStyle::Box,
             tail: d_tail(),
             outline: [0, 0, 0, 0],

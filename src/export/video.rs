@@ -55,7 +55,41 @@ pub(super) fn collect_stderr(child: &mut Child) -> Arc<Mutex<String>> {
     buf
 }
 
-pub fn run_export(
+/// Make it, with the graphics card's encoder if that is wanted and works.
+/// When it lets us down on the way, all of it once more without.
+pub fn run_export(p: &Project, out: &std::path::Path, kind: ExportKind, range: Option<(f64, f64)>, scale: f32, loudness: Option<f32>, job: &ExportJob) -> anyhow::Result<()> {
+    let mut engine = Engine::X264;
+    if matches!(kind, ExportKind::Mp4 { .. }) && job.engines != Engines::Software {
+        job.say("Trying the graphics card…");
+        let (w, h) = size_of(p, scale);
+        engine = encoder::hardware((w & !1, h & !1, p.fps)).unwrap_or(Engine::X264);
+    }
+    #[cfg(test)]
+    if let Some(e) = &job.force {
+        engine = e.clone();
+    }
+    if engine != Engine::X264 {
+        let r = run_with(p, out, kind, range, scale, loudness, job, &engine);
+        if r.is_ok() || job.cancelled() {
+            return r;
+        }
+        if let Err(e) = r {
+            crate::log::note(format!("{} failed: {e:#}", engine.name()));
+        }
+        encoder::give_up_on(&engine);
+        job.at(0.0);
+    }
+    run_with(p, out, kind, range, scale, loudness, job, &Engine::X264)
+}
+
+/// How large the video gets.
+fn size_of(p: &Project, scale: f32) -> (u32, u32) {
+    let w = ((p.width as f32 * scale.clamp(0.05, 8.0)).round() as u32).clamp(16, 7680);
+    (w, ((w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with(
     p: &Project,
     out: &std::path::Path,
     kind: ExportKind,
@@ -63,6 +97,7 @@ pub fn run_export(
     scale: f32,
     loudness: Option<f32>,
     job: &ExportJob,
+    engine: &Engine,
 ) -> anyhow::Result<()> {
     // export threads may build click tracks right away
     MAY_BLOCK.with(|b| b.set(true));
@@ -83,12 +118,24 @@ pub fn run_export(
         }
     };
     if kind.is_video() {
-        let out_w = ((p.width as f32 * scale.clamp(0.1, 1.0)).round() as u32).max(16);
-        let out_h = ((out_w as f64 * p.height as f64 / p.width as f64).round() as u32).max(2);
-        let even = format!("scale=trunc(iw/2)*2:trunc(ih/2)*2:{TO_HD},format=yuv420p,{SAY_HD}");
+        // one that has to fit: first a good copy, which is then encoded twice
+        let mut fit = None;
+        let mut scale = scale;
+        if let ExportKind::Fit { bytes } = kind {
+            let Some(s) = squeeze(p, total, bytes) else {
+                anyhow::bail!("This is too long for {:.0} MB: at most about {:.0} minutes fit. Export a part of it, or choose another size.", bytes as f64 / 1e6, (longest(bytes) / 60.0).floor().max(1.0));
+            };
+            scale = s.w as f32 / p.width as f32;
+            fit = Some((s, bytes, temp_name("mkv")));
+        }
+        let target = fit.as_ref().map_or(out, |f| f.2.as_path());
+        let _copy = fit.as_ref().map(|f| TempFile(f.2.clone()));
+        let (out_w, out_h) = size_of(p, scale);
+        let even = format!("scale=trunc(iw/2)*2:trunc(ih/2)*2:{TO_HD},format=yuv420p,{SAY_HD}{}", engine.filter());
         let mut temps: Vec<TempFile> = vec![];
         let mut cmd = crate::proc::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(engine.before())
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{out_w}x{out_h}")])
             .args(["-r", &p.fps.to_string(), "-i", "-"]);
         // a GIF needs to know all its colours before the first picture is
@@ -122,12 +169,17 @@ pub fn run_export(
                     cmd.args(["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", &crf.to_string(), "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"])
                         .args(["-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "128k"]);
                 } else if let ExportKind::Mp4 { crf } = kind {
-                    cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string(), "-pix_fmt", "yuv420p"])
-                        .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]);
+                    if let Ok(mut m) = job.made_by.lock() {
+                        *m = engine.name();
+                    }
+                    cmd.args(engine.args(crf, (out_w, out_h, p.fps)))
+                        .args(["-c:a", "aac", "-b:a", if crf <= 18 { "320k" } else { "192k" }, "-movflags", "+faststart"]);
+                } else {
+                    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]);
                 }
                 // backstop: never longer than the export range, whatever an
                 // input does
-                cmd.args(["-t", &format!("{total:.3}")]).arg(out);
+                cmd.args(["-t", &format!("{total:.3}")]).arg(target);
             }
         }
         job.say("");
@@ -139,22 +191,16 @@ pub fn run_export(
             anyhow::anyhow!("ffmpeg failed: {}", err.lock().map(|e| e.trim().to_string()).unwrap_or_default())
         };
         let mut stdin = child.stdin.take().unwrap();
-        let mut renderer = Renderer::new(false);
         let n = (total * p.fps as f64).ceil() as u64;
-        let share = if gif.is_some() { 0.8 } else { 1.0 };
-        for i in 0..n {
-            if job.cancelled() {
-                break;
-            }
-            let t = from + i as f64 / p.fps as f64;
-            let frame = renderer.render(p, t, out_w);
-            if stdin.write_all(frame.data()).is_err() {
-                break;
+        let share = if gif.is_some() { 0.8 } else if fit.is_some() { 0.7 } else { 1.0 };
+        drawing::draw(p, from, n, out_w, &mut |i, frame| {
+            if job.cancelled() || stdin.write_all(frame.data()).is_err() {
+                return false;
             }
             job.at((i + 1) as f64 / n.max(1) as f64 * share);
-        }
+            true
+        });
         drop(stdin);
-        drop(renderer);
         if job.cancelled() {
             let _ = child.kill();
             let _ = child.wait();
@@ -185,8 +231,19 @@ pub fn run_export(
                 _ => {}
             }
         }
-        if matches!(kind, ExportKind::Mp4 { .. }) && has_sound {
+        if let Some((s, bytes, copy)) = &fit {
+            fit_into(copy, out, *s, *bytes, total, has_sound, job)?;
+            if job.cancelled() {
+                return Ok(());
+            }
+        }
+        if matches!(kind, ExportKind::Mp4 { .. } | ExportKind::Fit { .. }) && has_sound {
             check_sound(out, total)?;
+        }
+        // (an encoder in a card may say nothing when it stops early)
+        if *engine != Engine::X264 {
+            let made = encoder::pictures(out).unwrap_or(0);
+            anyhow::ensure!(made + 2 >= n, "only {made} of {n} pictures were made");
         }
         job.at(1.0);
         return Ok(());

@@ -283,7 +283,7 @@ fn cancelling_is_quick() {
     let s = p.make_clip(ClipContent::Text(TextAnn::default()), 0.0, 600.0);
     p.tracks[0].clips.push(s);
     for wait in [50, 700] {
-        let job = start_export(p.clone(), d.join("x.mp4"), ExportKind::Mp4 { crf: 20 }, None, 1.0, None);
+        let job = start_export(p.clone(), d.join("x.mp4"), ExportKind::Mp4 { crf: 20 }, None, 1.0, None, Engines::Software);
         std::thread::sleep(std::time::Duration::from_millis(wait));
         job.cancel.store(true, Ordering::Relaxed);
         let t0 = std::time::Instant::now();

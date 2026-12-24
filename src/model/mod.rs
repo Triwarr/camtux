@@ -16,6 +16,8 @@ mod edit_tests;
 
 pub use annotation::*;
 pub use clip::*;
+#[allow(unused_imports)]
+pub use file::cut_text;
 use file::*;
 pub use history::*;
 pub use look::*;

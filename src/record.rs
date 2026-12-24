@@ -41,6 +41,10 @@ mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::*;
 
+#[path = "record_pause.rs"]
+mod pause;
+pub use pause::Pace;
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct RecordSettings {
@@ -58,6 +62,8 @@ pub struct RecordSettings {
     pub region: Region,
     /// X11: record the cursor as its own layer (resize, hide, smooth later).
     pub cursor_layer: bool,
+    /// Note the keyboard shortcuts, to show them in the video (see `keys`).
+    pub keys: bool,
 }
 
 impl Default for RecordSettings {
@@ -76,6 +82,7 @@ impl Default for RecordSettings {
                 .join("CamTux"),
             region: Region::Screen(0),
             cursor_layer: true,
+            keys: false,
         }
     }
 }
@@ -192,6 +199,9 @@ struct Times {
     /// When the cursor log's clock began, likewise (None: the log is on the
     /// video's clock already).
     cursor: Option<f64>,
+    /// The same for the log of shortcuts.
+    #[serde(default)]
+    keys: Option<f64>,
 }
 
 impl Times {
@@ -226,6 +236,11 @@ fn cursor_for_each(dir: &Path, takes: &[Take], began: f64) {
     }
 }
 
+/// The videos of the screen, and when each began.
+fn screens_of(takes: &[Take]) -> Vec<(PathBuf, f64)> {
+    takes.iter().filter(|t| t.source == Source::Screen).map(|t| (t.file.clone(), t.offset)).collect()
+}
+
 /// `a` - `b` in seconds, whichever came first.
 fn between(a: Instant, b: Instant) -> f64 {
     a.saturating_duration_since(b).as_secs_f64() - b.saturating_duration_since(a).as_secs_f64()
@@ -258,7 +273,12 @@ pub fn unfinished(root: &Path) -> (Vec<RecordedFiles>, bool) {
             }
             if let Some(began) = times.cursor {
                 cursor_for_each(&d, &takes, began);
-                Times { cursor: None, ..times }.write(&d);
+            }
+            if let Some(began) = times.keys {
+                crate::keys::for_each(&d, &screens_of(&takes), began);
+            }
+            if times.cursor.is_some() || times.keys.is_some() {
+                Times { cursor: None, keys: None, ..times }.write(&d);
             }
             Some(RecordedFiles { dir: d, takes, troubles: vec![] })
         })
@@ -387,6 +407,11 @@ struct Proc {
     over: bool,
     /// Which attempt in a row this is, after one that stopped by itself.
     tries: u32,
+    /// It finished its file properly.
+    clean: bool,
+    /// The pauses before it, and how many.
+    skipped: Duration,
+    part: usize,
 }
 
 /// A recorder that stopped, to be started again.
@@ -400,11 +425,36 @@ struct Retry {
 impl Proc {
     fn new(source: Option<Source>, mut child: Child, stop: Stop, file: Option<PathBuf>, again: Option<Make>) -> Self {
         let monitor = file.as_ref().map(|_| Monitor::of(&mut child));
-        Proc { source, child, stop, started: Instant::now(), file, monitor, again, over: false, tries: 0 }
+        Proc { source, child, stop, started: Instant::now(), file, monitor, again, over: false, tries: 0, clean: false, skipped: Duration::ZERO, part: 0 }
     }
-    /// When this stream's first sample arrived (falls back to spawn time).
+    /// When its first sample arrived, once that is known.
+    fn first(&self) -> Option<Instant> {
+        self.monitor.as_ref().and_then(|m| m.first.lock().ok().and_then(|g| *g))
+    }
+    /// The same (or when it was started) on the recording's clock, which
+    /// stands still in a pause.
     fn start_time(&self) -> Instant {
-        self.monitor.as_ref().and_then(|m| m.first.lock().ok().and_then(|g| *g)).unwrap_or(self.started)
+        let t = self.first().unwrap_or(self.started);
+        t.checked_sub(self.skipped).unwrap_or(t)
+    }
+    /// Have it finish its file.
+    fn ask_to_stop(&mut self) {
+        match self.stop {
+            Stop::Quit => {
+                if let Some(stdin) = self.child.stdin.as_mut() {
+                    let _ = stdin.write_all(b"q");
+                    let _ = stdin.flush();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Stop::Interrupt => {
+                // (only while it is there: its number may be another's later)
+                if matches!(self.child.try_wait(), Ok(None)) {
+                    unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+                }
+            }
+            Stop::Wait => {}
+        }
     }
     /// (one that was started again) From when on it recorded.
     fn back(&self, s: Source, began: Instant) -> String {
@@ -419,11 +469,13 @@ impl Proc {
 pub struct Recording {
     procs: Vec<Proc>,
     #[cfg(target_os = "linux")]
-    portal_stop: Option<Sender<()>>,
+    portal: Option<Portal>,
     #[cfg(target_os = "linux")]
     _fd: Option<OwnedFd>,
     /// Cursor logger: stop flag, thread, its clock start and its file.
     cursor: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>, Instant, PathBuf)>,
+    /// Notes the shortcuts, when that was asked for.
+    keys: Option<crate::keys::Listener>,
     pub started: Instant,
     pub files: RecordedFiles,
     pub warnings: Vec<String>,
@@ -434,6 +486,12 @@ pub struct Recording {
     pub lost: Vec<(Source, String)>,
     /// When [`Times`] were written, and for how many files.
     noted: Option<(Instant, usize)>,
+    /// Its clock, where it was paused (seconds), and what goes on after that.
+    pace: Arc<Pace>,
+    cuts: Vec<f64>,
+    waiting: Vec<(Source, Make)>,
+    /// The screen can't go on (Wayland): the recording has to end.
+    lost_screen: bool,
 }
 
 /// How a running recording is doing.
@@ -480,7 +538,7 @@ fn new_dir(settings: &RecordSettings) -> Result<PathBuf> {
 
 /// Start the sources, on top of those that run already. The ones that can't
 /// start are left out, with a warning; the screen has to work.
-fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: Vec<Plan>, mut warnings: Vec<String>) -> Result<Recording> {
+fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: Vec<Plan>, mut warnings: Vec<String>, pace: Arc<Pace>) -> Result<Recording> {
     for p in plans {
         let (stem, ext) = p.source.file();
         let f = dir.join(format!("{stem}.{ext}"));
@@ -504,10 +562,11 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: V
     let mut rec = Recording {
         procs,
         #[cfg(target_os = "linux")]
-        portal_stop: None,
+        portal: None,
         #[cfg(target_os = "linux")]
         _fd: None,
         cursor: None,
+        keys: None,
         started: Instant::now(),
         files: RecordedFiles { dir: dir.clone(), ..Default::default() },
         warnings,
@@ -516,8 +575,11 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: V
         retries: vec![],
         lost: vec![],
         noted: None,
+        pace,
+        cuts: vec![],
+        waiting: vec![],
+        lost_screen: false,
     };
-    let _ = settings;
     if let Some(f) = fatal {
         let _ = rec.stop_inner();
         let _ = std::fs::remove_dir_all(&dir);
@@ -527,6 +589,9 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: V
         let w = std::mem::take(&mut rec.warnings);
         let _ = rec.stop_inner();
         return Err(nothing(&w));
+    }
+    if settings.keys && settings.record_screen {
+        rec.keys = Some(crate::keys::Listener::start(&rec.files.dir, rec.pace.clone()));
     }
     Ok(rec)
 }
@@ -764,7 +829,7 @@ fn xfixes_cursor_images() -> bool {
 #[cfg(target_os = "linux")]
 /// Log cursor position, pressed buttons and (when `layer`) every cursor
 /// image, ~60 times a second, into `path` as a [`crate::media::CursorLog`].
-fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool, t0: Instant) -> std::thread::JoinHandle<()> {
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer: bool, pace: Arc<Pace>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use crate::media::{CursorImage, CursorSample};
         use x11rb::protocol::xfixes::ConnectionExt as _;
@@ -832,6 +897,11 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                     keeper.log.images.push(CursorImage { serial, w: img.width, h: img.height, xhot: img.xhot, yhot: img.yhot, argb: img.cursor_image });
                 }
             }
+            let Some(t) = pace.now() else {
+                clicked = 0;
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            };
             if let Ok(cookie) = conn.query_pointer(root)
                 && let Ok(r) = cookie.reply()
             {
@@ -840,7 +910,6 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), layer
                     last_child = r.child;
                     changed = true;
                 }
-                let t = t0.elapsed().as_secs_f32();
                 let m = u16::from(r.mask);
                 let buttons = u8::from(m & (1 << 8) != 0) | (u8::from(m & (1 << 10) != 0) << 1) | std::mem::take(&mut clicked);
                 let p = CursorSample(t, r.root_x as f32 - origin.0, r.root_y as f32 - origin.1, buttons, serial);
@@ -1001,62 +1070,122 @@ fn token_path() -> PathBuf {
     d.join("portal-restore-token")
 }
 
-/// Ask the portal for a screencast. Returns (pipewire fd, node id, size) and
-/// a sender that ends the portal session when the recording stops.
-/// Screencast stream fd, PipeWire node, optional stream size and a sender
-/// that closes the portal session when dropped.
+/// A screen or window the desktop shares with us (Wayland).
 #[cfg(target_os = "linux")]
-type PortalStream = (OwnedFd, u32, Option<(i32, i32)>, Sender<()>);
+struct Portal {
+    /// Asks for another way into the same stream; the sharing ends when this
+    /// goes.
+    ask: Sender<Sender<Option<OwnedFd>>>,
+    node: u32,
+    size: (u32, u32),
+    fps: u32,
+}
 
 #[cfg(target_os = "linux")]
-fn open_portal() -> Result<PortalStream> {
-    let (tx, rx) = channel::<Result<(OwnedFd, u32, Option<(i32, i32)>)>>();
-    let (stop_tx, stop_rx) = channel::<()>();
-    std::thread::spawn(move || {
-        use ashpd::desktop::PersistMode;
-        use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
-        pollster::block_on(async move {
-            let res: Result<_> = async {
-                let proxy = Screencast::new().await.context("screen-cast portal unavailable")?;
-                let session = proxy.create_session(Default::default()).await?;
-                let token = std::fs::read_to_string(token_path()).ok();
-                let cursor = proxy.available_cursor_modes().await.unwrap_or(CursorMode::EMBEDDED);
-                let mode = if cursor.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
-                let opts = SelectSourcesOptions::default()
-                    .set_cursor_mode(mode)
-                    .set_sources(SourceType::MONITOR | SourceType::WINDOW)
-                    .set_multiple(false)
-                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
-                    .set_restore_token(token.as_deref().map(str::trim));
-                proxy.select_sources(&session, opts).await?.response()?;
-                let streams = proxy.start(&session, None, Default::default()).await?.response()?;
-                if let Some(tok) = streams.restore_token() {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(token_path()) {
-                        let _ = f.write_all(tok.as_bytes());
+impl Portal {
+    /// Have the user choose (or use what was chosen last time).
+    fn open(fps: u32) -> Result<(Portal, OwnedFd)> {
+        type Stream = (OwnedFd, u32, Option<(i32, i32)>);
+        let (tx, rx) = channel::<Result<Stream>>();
+        let (ask, asked) = channel::<Sender<Option<OwnedFd>>>();
+        std::thread::spawn(move || {
+            use ashpd::desktop::PersistMode;
+            use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+            pollster::block_on(async move {
+                let res: Result<_> = async {
+                    let proxy = Screencast::new().await.context("screen-cast portal unavailable")?;
+                    let session = proxy.create_session(Default::default()).await?;
+                    let token = std::fs::read_to_string(token_path()).ok();
+                    let cursor = proxy.available_cursor_modes().await.unwrap_or(CursorMode::EMBEDDED);
+                    let mode = if cursor.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
+                    let opts = SelectSourcesOptions::default()
+                        .set_cursor_mode(mode)
+                        .set_sources(SourceType::MONITOR | SourceType::WINDOW)
+                        .set_multiple(false)
+                        .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                        .set_restore_token(token.as_deref().map(str::trim));
+                    proxy.select_sources(&session, opts).await?.response()?;
+                    let streams = proxy.start(&session, None, Default::default()).await?.response()?;
+                    if let Some(tok) = streams.restore_token() {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(token_path()) {
+                            let _ = f.write_all(tok.as_bytes());
+                        }
+                    }
+                    let stream = streams.streams().first().ok_or_else(|| anyhow!("no stream selected"))?;
+                    let node = stream.pipe_wire_node_id();
+                    let size = stream.size();
+                    let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await?;
+                    Ok((fd, node, size, session, proxy))
+                }
+                .await;
+                match res {
+                    Ok((fd, node, size, session, proxy)) => {
+                        let _ = tx.send(Ok((fd, node, size)));
+                        while let Ok(back) = asked.recv() {
+                            let _ = back.send(proxy.open_pipe_wire_remote(&session, Default::default()).await.ok());
+                        }
+                        let _ = session.close().await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
                     }
                 }
-                let stream = streams.streams().first().ok_or_else(|| anyhow!("no stream selected"))?;
-                let node = stream.pipe_wire_node_id();
-                let size = stream.size();
-                let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await?;
-                Ok((fd, node, size, session))
-            }
-            .await;
-            match res {
-                Ok((fd, node, size, session)) => {
-                    let _ = tx.send(Ok((fd, node, size)));
-                    let _ = stop_rx.recv();
-                    let _ = session.close().await;
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                }
-            }
+            });
         });
-    });
-    let (fd, node, size) = rx.recv().map_err(|_| anyhow!("portal thread died"))??;
-    Ok((fd, node, size, stop_tx))
+        let (fd, node, size) = rx.recv().map_err(|_| anyhow!("portal thread died"))??;
+        let (w, h) = size.map(|(w, h)| (w.max(2) as u32, h.max(2) as u32)).unwrap_or((1920, 1080));
+        Ok((Portal { ask, node, size: (w & !1, h & !1), fps }, fd))
+    }
+
+    /// The same stream once more, after a pause.
+    fn again(&self) -> Result<OwnedFd> {
+        let (tx, rx) = channel();
+        self.ask.send(tx).map_err(|_| anyhow!("the sharing has ended"))?;
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten().ok_or_else(|| anyhow!("the sharing has ended"))
+    }
+
+    /// Record it into `out`: GStreamer hands ffmpeg the pictures.
+    fn record(&self, fd: &OwnedFd, out: &Path) -> Result<Vec<Proc>> {
+        let raw = fd.as_raw_fd();
+        let ((w, h), fps) = (self.size, self.fps);
+        let mut gst = crate::proc::command("gst-launch-1.0");
+        gst.args(["-q", "-e", "pipewiresrc"])
+            .arg(format!("fd={raw}"))
+            .arg(format!("path={}", self.node))
+            .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert", "!", "videoscale", "add-borders=true", "!", "videorate", "!"])
+            .arg(format!("video/x-raw,format=I420,width={w},height={h},framerate={fps}/1"))
+            .args(["!", "fdsink", "fd=1", "sync=false"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        unsafe {
+            gst.pre_exec(move || {
+                let flags = libc::fcntl(raw, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(raw, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
+        let mut gchild = crate::system::spawn_tied(gst).context("could not start gst-launch-1.0")?;
+        let pipe = gchild.stdout.take().unwrap();
+        let mut enc = ff();
+        enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)", "-video_track_timescale", "90000"])
+            .args(["-flush_packets", "1", "-movflags", mp4_flags()])
+            .arg(out)
+            .stdin(Stdio::from(pipe));
+        let echild = match crate::system::spawn_tied(enc) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = gchild.kill();
+                let _ = gchild.wait();
+                return Err(e).context("could not start ffmpeg");
+            }
+        };
+        Ok(vec![Proc::new(None, gchild, Stop::Interrupt, None, None), Proc::new(Some(Source::Screen), echild, Stop::Wait, Some(out.to_path_buf()), None)])
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1066,7 +1195,8 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     let dir = new_dir(settings)?;
     let mut procs: Vec<Proc> = vec![];
     let mut plans: Vec<Plan> = vec![];
-    let mut portal_stop = None;
+    let mut portal = None;
+    let pace = Pace::new();
     let mut keep_fd = None;
     let mut cursor = None;
     let fps = settings.fps.clamp(5, 120);
@@ -1081,43 +1211,12 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
                     "Wayland recording needs GStreamer with the PipeWire plugin.\nOn CachyOS/Arch: sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire"
                 );
             }
-            let (fd, node, size, stop) = open_portal().inspect_err(|_| {
+            let made = Portal::open(fps).and_then(|(p, fd)| Ok((p.record(&fd, &screen)?, p, fd)));
+            let (p, share, fd) = made.inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&dir);
             })?;
-            let (w, h) = size.map(|(w, h)| (w.max(2) as u32, h.max(2) as u32)).unwrap_or((1920, 1080));
-            let (w, h) = (w & !1, h & !1);
-            let raw = fd.as_raw_fd();
-            let mut gst = crate::proc::command("gst-launch-1.0");
-            gst.args(["-q", "-e", "pipewiresrc"])
-                .arg(format!("fd={raw}"))
-                .arg(format!("path={node}"))
-                .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert", "!", "videoscale", "add-borders=true", "!", "videorate", "!"])
-                .arg(format!("video/x-raw,format=I420,width={w},height={h},framerate={fps}/1"))
-                .args(["!", "fdsink", "fd=1", "sync=false"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            unsafe {
-                gst.pre_exec(move || {
-                    let flags = libc::fcntl(raw, libc::F_GETFD);
-                    if flags >= 0 {
-                        libc::fcntl(raw, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
-                    }
-                    Ok(())
-                });
-            }
-            let mut gchild = crate::system::spawn_tied(gst).context("could not start gst-launch-1.0")?;
-            let pipe = gchild.stdout.take().unwrap();
-            let mut enc = ff();
-            enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)"])
-                .args(["-flush_packets", "1", "-movflags", mp4_flags()])
-                .arg(&screen)
-                .stdin(Stdio::from(pipe));
-            let echild = crate::system::spawn_tied(enc).context("could not start ffmpeg")?;
-            procs.push(Proc::new(None, gchild, Stop::Interrupt, None, None));
-            procs.push(Proc::new(Some(Source::Screen), echild, Stop::Wait, Some(screen.clone()), None));
-            portal_stop = Some(stop);
+            procs.extend(p);
+            portal = Some(share);
             keep_fd = Some(fd);
         } else {
             let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
@@ -1145,9 +1244,8 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             };
             plans.push(Plan { source: Source::Screen, make: Box::new(make) });
             let stop = Arc::new(AtomicBool::new(false));
-            let t0 = Instant::now();
             let cpath = dir.join("cursor.json");
-            cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), layer, t0), t0, cpath));
+            cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), layer, pace.clone()), pace.t0, cpath));
         }
     }
     if let Some(src) = settings.mic.clone() {
@@ -1165,7 +1263,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         };
         plans.push(Plan { source: Source::Camera, make: Box::new(make) });
     }
-    let mut rec = match begin(settings, dir, procs, plans, vec![]) {
+    let mut rec = match begin(settings, dir, procs, plans, vec![], pace) {
         Ok(r) => r,
         Err(e) => {
             if let Some((stop, ..)) = cursor {
@@ -1174,7 +1272,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             return Err(e);
         }
     };
-    rec.portal_stop = portal_stop;
+    rec.portal = portal;
     rec._fd = keep_fd;
     rec.cursor = cursor;
     Ok(rec)
@@ -1182,11 +1280,13 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
 
 /// How the screen is written: quickly, and with colours every player shows
 /// the same way.
-const SCREEN_ENCODER: [&str; 20] = [
+/// (Pieces of a paused recording can only be joined when they count time in
+/// the same steps, whatever frame rate a busy screen seemed to have.)
+const SCREEN_ENCODER: [&str; 22] = [
     "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-force_key_frames", "expr:gte(t,n_forced)", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-    "-color_range", "tv",
+    "-color_range", "tv", "-video_track_timescale", "90000",
 ];
-const CAMERA_ENCODER: [&str; 12] = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)"];
+const CAMERA_ENCODER: [&str; 14] = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)", "-video_track_timescale", "90000"];
 
 impl Drop for Recording {
     /// Never leave recorders running: if a Recording is dropped without
@@ -1269,17 +1369,19 @@ fn finalize_mp4(path: &Path) {
 impl Recording {
     /// When what is being recorded began: the first picture or sound.
     pub fn began(&self) -> Instant {
-        let first = |p: &Proc| p.monitor.as_ref().and_then(|m| m.first.lock().ok().and_then(|f| *f));
-        self.procs.iter().filter_map(first).min().unwrap_or(self.started)
+        self.procs.iter().filter_map(Proc::first).min().unwrap_or(self.started)
     }
 
     /// Look after the recorders (about once a second): one that stopped by
     /// itself is started again, in a new file.
     pub fn watch(&mut self) -> News {
         let mut news = News::default();
+        if self.paused() {
+            return news;
+        }
+        news.over = self.lost_screen;
         let began = self.began();
-        let at = fmt_secs(began.elapsed().as_secs());
-        let mut fresh = vec![];
+        let at = fmt_secs(self.length().as_secs());
         for p in self.procs.iter_mut().filter(|p| !p.over) {
             if !matches!(p.child.try_wait(), Ok(Some(_))) {
                 continue;
@@ -1324,7 +1426,7 @@ impl Recording {
                 self.lost.retain(|l| Some(l.0) != p.source);
             }
             if let Some(m) = &p.monitor {
-                self.files.troubles.extend(m.switched(began));
+                self.files.troubles.extend(m.switched(began + p.skipped));
             }
         }
         let due: Vec<Retry> = {
@@ -1333,21 +1435,8 @@ impl Recording {
             due
         };
         for r in due {
-            // (every attempt has a file name of its own: one that fails may
-            // not even make its file)
-            let (stem, ext) = r.source.file();
-            let n = 2 + self.procs.iter().filter(|p| p.source == Some(r.source)).count().saturating_sub(1);
-            let f = self.files.dir.join(format!("{stem}-{n}.{ext}"));
-            match crate::system::spawn_tied((r.make)(&f)) {
-                Ok(c) => {
-                    let mut p = Proc::new(Some(r.source), c, Stop::Quit, Some(f), Some(r.make));
-                    p.tries = r.tries;
-                    fresh.push(p);
-                }
-                Err(_) => self.retries.push(Retry { at: Instant::now() + Duration::from_secs(4), tries: r.tries + 1, ..r }),
-            }
+            self.spawn(r.source, r.make, r.tries);
         }
-        self.procs.extend(fresh);
         if self.procs.iter().all(|p| p.over) && self.retries.is_empty() {
             news.over = true;
         }
@@ -1362,6 +1451,60 @@ impl Recording {
             }
         }
         news
+    }
+
+    /// The file for a source that is started once more. (Every attempt has a
+    /// name of its own: one that fails may not even make its file.)
+    fn next_file(&self, source: Source) -> PathBuf {
+        let (stem, ext) = source.file();
+        let n = 1 + self.procs.iter().filter(|p| p.source == Some(source)).count();
+        self.files.dir.join(if n < 2 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") })
+    }
+
+    fn spawn(&mut self, source: Source, make: Make, tries: u32) {
+        let f = self.next_file(source);
+        match crate::system::spawn_tied(make(&f)) {
+            Ok(c) => {
+                let mut p = Proc::new(Some(source), c, Stop::Quit, Some(f), Some(make));
+                (p.tries, p.skipped, p.part) = (tries, self.pace.gone(), self.cuts.len());
+                self.procs.push(p);
+            }
+            Err(_) => self.retries.push(Retry { source, make, at: Instant::now() + Duration::from_secs(4), tries: tries + 1 }),
+        }
+    }
+
+    /// What stopped by itself and came back only just now.
+    fn say_who_is_back(&mut self) {
+        let began = self.began();
+        for p in self.procs.iter().filter(|p| p.tries > 0 && !p.over) {
+            if p.first().is_some()
+                && let Some(s) = p.source
+            {
+                self.lost.retain(|l| l.0 != s);
+                self.files.troubles.push(p.back(s, began));
+            }
+        }
+    }
+
+    /// Wait until the recorders that were asked to stop have finished.
+    fn reap(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        for p in &mut self.procs {
+            loop {
+                match p.child.try_wait() {
+                    Ok(Some(st)) => {
+                        p.clean = st.success();
+                        break;
+                    }
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                    _ => {
+                        let _ = p.child.kill();
+                        let _ = p.child.wait();
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     /// Write down when each file began (see [`Times`]).
@@ -1379,6 +1522,7 @@ impl Recording {
         Times {
             files: recorded().filter_map(|p| Some((name(p)?, between(p.start_time(), first)))).collect(),
             cursor: self.cursor.as_ref().map(|c| between(c.2, first)),
+            keys: self.keys.as_ref().map(|k| between(k.t0, first)),
         }
         .write(&self.files.dir);
     }
@@ -1391,64 +1535,30 @@ impl Recording {
     }
 
     fn stop_inner(&mut self) -> RecordedFiles {
-        let began = self.began();
-        for p in self.procs.iter().filter(|p| p.tries > 0 && !p.over) {
-            if p.monitor.as_ref().is_some_and(|m| m.first.lock().is_ok_and(|f| f.is_some()))
-                && let Some(s) = p.source
-            {
-                self.lost.retain(|l| l.0 != s);
-                self.files.troubles.push(p.back(s, began));
-            }
-        }
+        // (first of all: from now on no key is looked at)
+        let keys = self.keys.take().map(|k| k.t0);
+        self.say_who_is_back();
+        self.waiting.clear();
         // (one that is just being tried once more isn't back)
         self.retries.clear();
         for (s, _) in std::mem::take(&mut self.lost) {
             self.files.troubles.push(format!("{} didn't come back: its end is missing.", s.label()));
         }
-        for p in &mut self.procs {
-            match p.stop {
-                Stop::Quit => {
-                    if let Some(stdin) = p.child.stdin.as_mut() {
-                        let _ = stdin.write_all(b"q");
-                        let _ = stdin.flush();
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                Stop::Interrupt => unsafe {
-                    libc::kill(p.child.id() as i32, libc::SIGINT);
-                },
-                Stop::Wait => {}
-            }
+        for p in self.procs.iter_mut().filter(|p| !p.over) {
+            p.ask_to_stop();
         }
-        let deadline = Instant::now() + Duration::from_secs(8);
+        self.reap();
         // files their recorder has finished properly
-        let mut finished: Vec<PathBuf> = vec![];
-        for p in &mut self.procs {
-            loop {
-                match p.child.try_wait() {
-                    Ok(Some(st)) => {
-                        if st.success() && hybrid_mp4() {
-                            finished.extend(p.file.clone());
-                        }
-                        break;
-                    }
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                    _ => {
-                        let _ = p.child.kill();
-                        let _ = p.child.wait();
-                        break;
-                    }
-                }
-            }
-        }
+        let finished: Vec<PathBuf> = self.procs.iter().filter(|p| p.clean && hybrid_mp4()).filter_map(|p| p.file.clone()).collect();
         // align streams by when their first sample arrived
         let recorded: Vec<&Proc> = self.procs.iter().filter(|p| p.file.is_some()).collect();
         let first = recorded.iter().map(|p| p.start_time()).min();
-        let mut takes = vec![];
+        let (mut takes, mut parts) = (vec![], vec![]);
         for p in recorded {
             if let (Some(f), Some(first), Some(source)) = (&p.file, first, p.source) {
                 let speed = p.monitor.as_ref().filter(|_| source.sound()).map(|m| m.speed()).unwrap_or(1.0);
                 takes.push(Take { source, file: f.clone(), offset: p.start_time().duration_since(first).as_secs_f64(), speed });
+                parts.push(p.part);
             }
         }
         self.procs.clear();
@@ -1459,6 +1569,7 @@ impl Recording {
                 }
             }
         });
+        let mut takes = self.join(takes, parts);
         if let Some((stop, h, t0, _)) = self.cursor.take() {
             stop.store(true, Ordering::Relaxed);
             let _ = h.join();
@@ -1468,15 +1579,18 @@ impl Recording {
                 cursor_for_each(&self.files.dir, &takes, between(t0, first));
             }
         }
+        if let Some(k) = keys
+            && let Some(first) = first
+        {
+            crate::keys::for_each(&self.files.dir, &screens_of(&takes), between(k, first));
+        }
         // (from here on the log is right, should the program end now)
         if self.files.dir.join(UNFINISHED).is_file() {
             let name = |t: &Take| t.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            Times { files: takes.iter().map(|t| (name(t), t.offset)).collect(), cursor: None }.write(&self.files.dir);
+            Times { files: takes.iter().map(|t| (name(t), t.offset)).collect(), cursor: None, keys: None }.write(&self.files.dir);
         }
         #[cfg(target_os = "linux")]
-        if let Some(s) = self.portal_stop.take() {
-            let _ = s.send(());
-        }
+        drop(self.portal.take());
         // (one that stopped before its first picture is no use; one that was
         // finished properly needn't be looked into for that)
         takes.retain(|t| if t.source.sound() || finished.contains(&t.file) { std::fs::metadata(&t.file).is_ok_and(|m| m.len() > 1024) } else { crate::media::probe(&t.file, 0).is_ok() });
@@ -1802,7 +1916,7 @@ mod take_tests {
             c.arg(out);
             c
         };
-        let mut r = begin(&s, dir, vec![], vec![Plan { source: Source::Microphone, make: Box::new(make) }], vec![]).unwrap();
+        let mut r = begin(&s, dir, vec![], vec![Plan { source: Source::Microphone, make: Box::new(make) }], vec![], Pace::new()).unwrap();
         let t0 = Instant::now();
         let mut told = vec![];
         while t0.elapsed().as_secs_f64() < 14.5 {

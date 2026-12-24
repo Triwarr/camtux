@@ -1136,3 +1136,118 @@ fn callouts_end_with_the_video() {
         u.a.project = n;
     }
 }
+
+/// Two windows, one project: nobody's work is lost without a question.
+#[test]
+fn a_file_changed_elsewhere_is_not_overwritten() {
+    let d = std::env::temp_dir().join(format!("camtux-clash-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("p.camtux");
+    let mut u = User::new();
+    u.text("mine", 0, 0.0, 4.0);
+    u.a.project.save(&f).unwrap();
+    u.a.open_path(&f);
+    assert!(u.a.path.as_ref() == Some(&f) && u.a.clash.is_none());
+    let id = u.a.project.tracks[0].clips[0].id;
+    let set = |u: &mut User, s: f64| u.a.project.clip_mut(id).unwrap().duration = s;
+    // saving again and again is no clash, nor is a file that was only touched
+    set(&mut u, 5.0);
+    assert!(u.a.save(false));
+    std::fs::write(&f, std::fs::read(&f).unwrap()).unwrap();
+    set(&mut u, 6.0);
+    assert!(u.a.save(false));
+    // somebody else saves it
+    let mut other = Project::load(&f).unwrap();
+    other.clip_mut(id).unwrap().duration = 9.0;
+    other.save(&f).unwrap();
+    set(&mut u, 7.0);
+    assert!(!u.a.save(false));
+    u.wait(3);
+    assert!(u.sees("was changed on the disk"));
+    assert_eq!(Project::load(&f).unwrap().clip(id).unwrap().duration, 9.0);
+    u.click(u.find("Cancel"));
+    assert!(u.a.clash.is_none() && u.a.dirty());
+    assert!(!u.a.save(false));
+    u.wait(3);
+    u.click(u.find("Reload"));
+    assert_eq!(u.a.project.clip(id).unwrap().duration, 9.0);
+    other.clip_mut(id).unwrap().duration = 3.0;
+    other.save(&f).unwrap();
+    set(&mut u, 8.0);
+    assert!(!u.a.save(false));
+    u.wait(3);
+    u.click(u.find("Overwrite"));
+    assert!(!u.a.dirty() && Project::load(&f).unwrap().clip(id).unwrap().duration == 8.0);
+    // it is this window's until another project is opened
+    assert!(!u.a.open_elsewhere(&f));
+    let sign = u.a.mine.take();
+    assert!(sign.is_some() && u.a.open_elsewhere(&f), "another window has it");
+    u.a.reset_with(Project::default(), None);
+    u.a.open_path(&f);
+    u.wait(3);
+    assert!(u.sees("is open in another CamTux window") && u.a.path.is_none());
+    u.click(u.find("Don't open it here"));
+    assert!(u.a.path.is_none());
+    drop(sign);
+    u.a.open_path(&f);
+    assert!(u.a.clash.is_none() && u.a.path.as_ref() == Some(&f));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// Several exports, one after the other: parts between markers, another
+/// project, one that is called off, and one that can't be made.
+#[test]
+fn exports_wait_for_their_turn() {
+    if !crate::media::tool_available("ffmpeg") {
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("camtux-queue-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let mut u = User::new();
+    u.text("one", 0, 0.0, 2.0);
+    u.a.project.width = 320;
+    u.a.project.height = 180;
+    let order = |u: &User, name: &str, range| queue::Order { project: u.a.project.clone(), out: d.join(name), kind: ExportKind::Mp4 { crf: 30 }, range, scale: 1.0, loud: None, engines: crate::export::Engines::Software };
+    let all = vec![order(&u, "a.mp4", Some((0.0, 1.0))), order(&u, "nowhere/b.mp4", None), order(&u, "c.mp4", None), order(&u, "d.mp4", None)];
+    u.a.enqueue(all);
+    assert!(u.a.exporting() && u.a.queue.len() == 3);
+    u.wait(2);
+    assert!(u.sees("Exporting 1 of 4") && u.sees("d.mp4"));
+    // editing goes on, and what is added later comes last
+    u.a.project.background = [255, 0, 0, 255];
+    let late = order(&u, "e.mp4", Some((0.0, 0.5)));
+    u.a.enqueue(vec![late]);
+    let i = u.a.queue.iter().position(|o| o.out.ends_with("d.mp4")).unwrap();
+    u.a.queue.remove(i);
+    let t = Instant::now();
+    while u.a.exporting() {
+        assert!(t.elapsed().as_secs() < 90);
+        u.wait(1);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    u.wait(2);
+    assert!(u.sees("Exports finished"));
+    let how: Vec<bool> = u.a.exported.iter().map(|d| d.result.is_ok()).collect();
+    assert_eq!(how, [true, false, true]);
+    for (f, secs) in [("a.mp4", 1.0), ("c.mp4", 2.0), ("e.mp4", 0.5)] {
+        let m = media::probe(&d.join(f), 1).unwrap();
+        assert!((m.duration - secs).abs() < 0.1, "{f}: {}", m.duration);
+    }
+    assert!(!d.join("d.mp4").exists());
+    let red = |f: &str| media::grab_frame(&d.join(f), 0.1, 32, 18).unwrap().2[0] > 200;
+    assert!(red("e.mp4") && !red("c.mp4"), "each is as the project was when it was added");
+    u.click(u.find("Close"));
+    assert!(u.a.export_job.is_none() && u.a.exported.is_empty());
+    // all of them called off
+    let (a, b) = (order(&u, "f.mp4", None), order(&u, "g.mp4", None));
+    u.a.enqueue(vec![a, b]);
+    u.a.cancel_exports();
+    let t = Instant::now();
+    while u.a.exporting() {
+        assert!(t.elapsed().as_secs() < 20);
+        u.wait(1);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert!(!d.join("g.mp4").exists() && std::fs::read_dir(&d).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().contains("part")));
+    std::fs::remove_dir_all(&d).unwrap();
+}

@@ -29,4 +29,4 @@ The preview may leave out pictures on a slow computer. **The exported video alwa
 If CamTux didn't close properly, it asks the next time whether you want to report that. **Don't ask again** is there, too.
 
 ---
-← [Save your project, or take it with you](../7-export-save/save-project.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [All shortcuts](../8-help/shortcuts.md) →
+← [Begin every video the same way](../7-export-save/templates.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [All shortcuts](../8-help/shortcuts.md) →

@@ -44,6 +44,7 @@ impl Project {
             trans_out: None,
             audio_fx: AudioFx::default(),
             cursor: CursorFx::default(),
+            slot: false,
             mute_audio: false,
             hide_video: false,
             envelope: vec![],

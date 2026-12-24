@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// The most a text can hold, in bytes.
+pub const MOST_TEXT: usize = 20_000;
+
+/// Keep a text within [`MOST_TEXT`], whole letters only. True: some of it had
+/// to go.
+pub fn cut_text(t: &mut String) -> bool {
+    if t.len() <= MOST_TEXT {
+        return false;
+    }
+    t.truncate(t.floor_char_boundary(MOST_TEXT));
+    true
+}
+
 /// The state arrow `i` of `sorted` (arrows by start time) starts from: the
 /// arrows before it have all finished by then.
 pub(super) fn start_state(sorted: &[crate::motion::Anim], i: usize) -> crate::motion::AnimState {
@@ -297,8 +310,8 @@ impl Project {
                         }
                         t.tail = (finf(t.tail.0, -4.0, 4.0, -0.25), finf(t.tail.1, -4.0, 4.0, 1.1));
                         t.outline_width = finf(t.outline_width, 0.0, 60.0, 0.0);
-                        if t.text.len() > 20_000 {
-                            t.text.truncate(20_000);
+                        if cut_text(&mut t.text) {
+                            notes.push(format!("The text \"{}…\" was longer than a callout can be, so its end was left out.", t.text.chars().take(30).collect::<String>().replace('\n', " ")));
                         }
                     }
                     ClipContent::Shape(sh) => {

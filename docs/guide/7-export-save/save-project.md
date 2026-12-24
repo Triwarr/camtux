@@ -25,9 +25,19 @@ After that it is an ordinary project again, in a folder of its own. **Save** sav
 > [!TIP]
 > It is a zip file inside. To get a video out of it without CamTux, open it with 7-Zip or another zip program.
 
+## "The file was changed"
+
+CamTux looks before it saves. If the project was changed on the disk since you opened it, for example in a second window or by someone you share the folder with, it asks:
+
+- **Save as…** keeps both: yours gets another name. When in doubt, choose this.
+- **Overwrite**: yours stays, the other changes are gone.
+- **Reload**: the other one stays, and what you did since then is gone.
+
+It also tells you when you open a project that is **already open** in another CamTux window.
+
 ## The computer crashed
 
 CamTux saves a copy of your work now and then. Start it again, and it offers to **recover** it. A recording that was cut off is offered, too.
 
 ---
-← [Export a video](../7-export-save/export.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [It is slow, or it hangs](../8-help/slow.md) →
+← [Export a video](../7-export-save/export.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Begin every video the same way](../7-export-save/templates.md) →

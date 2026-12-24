@@ -22,4 +22,4 @@ In the **New recording** window:
 - **Mac:** CamTux needs *Microphone* and *Screen & System Audio Recording* in *System Settings › Privacy & Security*. Sound of the computer needs macOS 14.6 or newer.
 
 ---
-← [Record your screen](../2-record/screen.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Start and stop from any program](../2-record/shortcut.md) →
+← [Record your screen](../2-record/screen.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Start, pause and stop from any program](../2-record/shortcut.md) →

@@ -7,6 +7,8 @@ pub enum RecState {
     Countdown(Instant),
     Starting,
     Recording(Box<Recording>),
+    /// Going on after a pause.
+    Resuming,
     Stopping,
 }
 
@@ -157,9 +159,38 @@ impl App {
                 self.status = "Recording cancelled".into();
             }
             // just begun: as soon as it runs
-            RecState::Starting if self.rec_after.is_none() => self.rec_after = Some(true),
+            RecState::Starting | RecState::Resuming if self.rec_after.is_none() => self.rec_after = Some(true),
             _ => {}
         }
+    }
+
+    /// Pause the recording, or go on with it.
+    pub fn pause_recording(&mut self, ctx: &egui::Context) {
+        let RecState::Recording(r) = &mut self.rec_state else { return };
+        if !r.paused() {
+            r.pause();
+            crate::log::note("recording paused");
+            // (nothing is recorded now, so the window may be seen: it shows
+            // that the recording waits)
+            self.restore_window = true;
+            return;
+        }
+        let RecState::Recording(mut r) = std::mem::replace(&mut self.rec_state, RecState::Resuming) else { unreachable!() };
+        crate::log::note("recording goes on");
+        // the window goes first, so that it isn't in the recording
+        let goes = self.rec_settings.minimize;
+        if goes {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(if goes { 350 } else { 0 }));
+            r.resume();
+            let _ = tx.send(Ok(*r));
+            ctx.request_repaint();
+        });
+        self.rec_rx = Some(rx);
     }
 
     /// Esc: call off a recording that is about to begin.
@@ -202,13 +233,17 @@ impl App {
     }
 
     pub(super) fn poll_recording(&mut self, ctx: &egui::Context) {
-        while self.hotkey_rx.try_recv().is_ok() {
-            self.toggle_recording();
+        while let Ok(k) = self.hotkey_rx.try_recv() {
+            match k {
+                crate::system::Hot::Record => self.toggle_recording(),
+                crate::system::Hot::Pause => self.pause_recording(ctx),
+            }
         }
         while let Ok(cmd) = self.ipc_rx.try_recv() {
             match cmd.as_str() {
                 "toggle" => self.toggle_recording(),
                 "stop" => self.stop_recording(),
+                "pause" => self.pause_recording(ctx),
                 "start" => {
                     if matches!(self.rec_state, RecState::Idle) {
                         self.begin_recording()
@@ -328,6 +363,12 @@ impl App {
                         self.status = "Recording cancelled".into();
                         self.restore_window = true;
                     }
+                    Ok(rec) if matches!(self.rec_state, RecState::Resuming) => {
+                        self.rec_state = RecState::Recording(Box::new(rec));
+                        if self.close_after_stop || self.rec_after.take().is_some() {
+                            self.stop_recording();
+                        }
+                    }
                     Ok(rec) => {
                         let stop = self.close_after_stop || std::mem::take(&mut self.rec_after).is_some();
                         self.rec_troubles = rec.warnings.clone();
@@ -429,7 +470,7 @@ impl App {
             ctx.request_repaint();
         }
         self.was_asking = asking;
-        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting) {
+        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting | RecState::Resuming) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if matches!(self.rec_state, RecState::Stopping) || self.importing > 0 {
@@ -519,7 +560,18 @@ impl App {
         }
         // an empty project becomes one for this recording
         let empty = self.project.tracks.iter().all(|t| t.clips.is_empty());
-        let start = self.project.duration();
+        let mut start = self.project.duration();
+        // time counts from the first picture of the screen: what the others
+        // recorded before it is left out
+        let zero = takes.iter().filter(|(t, _)| t.source == Source::Screen).map(|(t, _)| t.offset).reduce(f64::min).unwrap_or(0.0);
+        // a project from a template has a place for it
+        let mut slot = None;
+        if self.project.slot().is_some() {
+            let long = takes.iter().map(|(t, m)| t.offset - zero + m.duration / t.speed).fold(0.05, f64::max);
+            if let Some((at, ti)) = self.project.open_slot(long) {
+                (start, slot) = (at, Some(ti));
+            }
+        }
         if empty {
             self.project.tracks.clear();
             if let Some((_, m)) = takes.iter().find(|(t, _)| t.source == Source::Screen).or(takes.iter().find(|(t, _)| t.source == Source::Camera)) {
@@ -528,19 +580,18 @@ impl App {
                 self.project.fps = a.fps.clamp(5, 120);
             }
         }
-        // time counts from the first picture of the screen: what the others
-        // recorded before it is left out
-        let zero = takes.iter().filter(|(t, _)| t.source == Source::Screen).map(|(t, _)| t.offset).reduce(f64::min).unwrap_or(0.0);
         let link = self.project.new_id();
         let mut screen = None;
         let mut added = vec![];
+        let mut screens = vec![];
+        let main = takes.iter().find(|(t, _)| t.source == Source::Screen).or(takes.iter().find(|(t, _)| t.source == Source::Camera)).map(|(t, _)| t.source);
         for source in Source::ALL {
             let ours: Vec<_> = takes.iter().filter(|(t, _)| t.source == source).cloned().collect();
             if ours.is_empty() {
                 continue;
             }
             // (the next recording goes on where the last one is)
-            let ti = self.project.tracks.iter().position(|t| t.name == source.label() && !t.locked && !t.muted && !t.hidden && t.clips.iter().all(|c| c.end() <= start + 1e-6)).unwrap_or_else(|| {
+            let ti = slot.filter(|_| main == Some(source)).or_else(|| self.project.tracks.iter().position(|t| t.name == source.label() && !t.locked && !t.muted && !t.hidden && t.clips.iter().all(|c| c.end() <= start + 1e-6))).unwrap_or_else(|| {
                 let ti = self.project.add_track();
                 self.project.tracks[ti].name = source.label().into();
                 ti
@@ -568,7 +619,7 @@ impl App {
                     c.xform.cy = self.project.height as f32 - m.height as f32 * s / 2.0 - 40.0;
                 }
                 // (a second piece after a hiccup never overlaps the first)
-                if let Some(e) = self.project.tracks[ti].clips.last().map(|l| l.end()).filter(|e| *e > c.start) {
+                if let Some(e) = self.project.tracks[ti].clips.iter().filter(|l| l.link == link).map(|l| l.end()).reduce(f64::max).filter(|e| *e > c.start) {
                     let cut = e - c.start;
                     c.start = e;
                     c.src_in += cut * c.speed;
@@ -580,6 +631,9 @@ impl App {
                 if screen.is_none() && source == Source::Screen {
                     screen = Some(c.id);
                 }
+                if source == Source::Screen {
+                    screens.push(c.id);
+                }
                 let id = c.id;
                 self.project.tracks[ti].clips.push(c);
                 self.selected = Some(screen.unwrap_or(id));
@@ -588,10 +642,14 @@ impl App {
         for m in added {
             self.spawn_assets(m);
         }
+        for t in &mut self.project.tracks {
+            t.sort();
+        }
+        let keys = self.show_keys(&screens, self.keys_all, self.keys_secs);
         record::mark_finished(&a.dir);
         self.playhead = start;
         self.reveal = true;
-        self.status = format!("Recording saved in {}", a.dir.display());
+        self.status = format!("Recording saved in {}{}", a.dir.display(), if keys > 0 { format!("; its {keys} shortcuts are on the track \"{}\"", crate::keys::TRACK) } else { String::new() });
         if !self.rec_report.is_empty() {
             let t = std::mem::take(&mut self.rec_report).join("\n");
             self.add_error(format!("The recording is on the timeline, but:\n\n{t}"));
@@ -750,6 +808,15 @@ impl App {
                 ui.add_enabled(screen_on, egui::Checkbox::new(&mut s.cursor_layer, "Editable cursor")).on_hover_text("Record the cursor as its own layer so you can resize, hide or smooth it later in Cursor Effects.");
                 ui.end_row();
             }
+            ui.label("Keys");
+            ui.vertical(|ui| {
+                ui.add_enabled(screen_on, egui::Checkbox::new(&mut s.keys, "Show keyboard shortcuts")).on_hover_text("Shortcuts like Ctrl+S that you press while recording come into the video as keycaps, on a track of their own. What you type is never written down: no letters, no passwords. The list stays in the recording's folder on this computer.");
+                if s.keys {
+                    ui.set_max_width(270.0);
+                    ui.label(RichText::new(crate::keys::note().unwrap_or("Only shortcuts and keys like F5 and Esc, never what you type.")).small().weak());
+                }
+            });
+            ui.end_row();
             ui.label("Save to");
             ui.horizontal(|ui| {
                 ui.label(s.out_root.display().to_string());
@@ -774,7 +841,8 @@ impl App {
         }
         ui.add_space(8.0);
         if crate::system::hotkey_works() {
-            ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
+            let pause = if crate::system::pause_key_works() { format!(" {} pauses.", crate::system::keys(crate::system::PAUSE_KEY)) } else { String::new() };
+            ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.{pause}", crate::system::keys(crate::system::HOTKEY))).small().weak());
         } else {
             ui.label(RichText::new("Stop with the red button or Ctrl+R in CamTux. To stop from any program, bind this command to a key in your desktop's settings:").small().weak());
             ui.horizontal(|ui| {

@@ -155,7 +155,7 @@ impl App {
             }
             });
         }
-        if let Some(id) = add {
+        if let Some(id) = add.filter(|id| !self.put_in_slot(*id)) {
             let dur = self.project.media(id).map(|m| m.duration).unwrap_or(1.0);
             let ti = self.free_track_from(0, self.playhead, dur);
             let tid = self.project.tracks[ti].id;
@@ -179,6 +179,7 @@ impl App {
         let big = vec2(ui.available_width(), 30.0);
         if once(&ui.add_sized(big, egui::Button::new("T   Text callout"))) {
             self.add_annotation(ClipContent::Text(TextAnn::default()));
+            self.usual_look();
         }
         if once(&ui.add_sized(big, egui::Button::new("T   Title (large, no background)"))) {
             self.add_annotation(ClipContent::Text(TextAnn { text: "Title".into(), size: 110.0, background: [0, 0, 0, 0], ..Default::default() }));
@@ -188,6 +189,9 @@ impl App {
         }
         if once(&ui.add_sized(big, egui::Button::new("CC  Caption"))) {
             self.add_caption(None);
+        }
+        if once(&ui.add_sized(big, egui::Button::new("⌨  Keys (Ctrl+S)")).on_hover_text("A shortcut drawn as keys. Write it as Ctrl+Shift+S, or two of them as Ctrl+K Ctrl+S.")) {
+            self.add_keys();
         }
         if once(&ui.add_sized(big, egui::Button::new("T   Lower third"))) {
             let (w, h) = (self.project.width as f32, self.project.height as f32);
@@ -854,8 +858,11 @@ impl App {
             && let ClipContent::Text(t) = &mut c.content
         {
             ui.add_space(4.0);
-            let r = ui.add(egui::TextEdit::multiline(&mut t.text).desired_rows(3).desired_width(f32::INFINITY));
+            let r = if t.keycaps { ui.add(egui::TextEdit::singleline(&mut t.text).desired_width(f32::INFINITY)).on_hover_text("Ctrl+Shift+S, or two shortcuts with a space between them") } else { ui.add(egui::TextEdit::multiline(&mut t.text).desired_rows(3).desired_width(f32::INFINITY)) };
             self.long_text = Some(r.id);
+            if cut_text(&mut t.text) {
+                self.status = "That is as long as a text can be: about ten pages. Put the rest in another one.".into();
+            }
             if type_into {
                 r.request_focus();
             }
@@ -1140,6 +1147,7 @@ impl App {
             }
         }
 
+        let keycaps = matches!(&c.content, ClipContent::Text(t) if t.keycaps);
         let scale = c.xform.scale;
         if !matches!(&c.content, ClipContent::Text(t) if t.caption) && !matches!(media.as_ref().map(|m| m.kind), Some(MediaKind::Audio)) {
             ui.add_space(4.0);
@@ -1161,6 +1169,7 @@ impl App {
                     ui.end_row();
                     drag_f32(ui, "Padding", &mut t.padding, 0.5, 0.0..=200.0, " px");
                     drag_f32(ui, "Corners", &mut t.corner, 0.5, 0.0..=200.0, " px");
+                    if !keycaps {
                     ui.label("Line length");
                     ui.horizontal(|ui| {
                         let mut on = t.wrap > 0.0;
@@ -1171,6 +1180,8 @@ impl App {
                     });
                     ui.end_row();
                     drag_f32(ui, "Typewriter", &mut t.typewriter, 0.05, 0.0..=20.0, " s");
+                    }
+                    if !keycaps {
                     ui.label("Shape");
                     egui::ComboBox::from_id_salt("txt-style").selected_text(t.style.label()).show_ui(ui, |ui| {
                         for st in BoxStyle::ALL {
@@ -1178,7 +1189,8 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    if t.style.has_tail() {
+                    }
+                    if t.style.has_tail() && !keycaps {
                         ui.label("Tail");
                         ui.horizontal(|ui| {
                             ui.add(crate::theme::num(&mut t.tail.0).speed(0.01).range(-3.0..=3.0).prefix("x "));
@@ -1193,7 +1205,7 @@ impl App {
                     });
                     ui.end_row();
                 });
-                if ui.checkbox(&mut t.caption, "Caption (included in .srt export)").changed() && t.caption && t.wrap == 0.0 {
+                if !keycaps && ui.checkbox(&mut t.caption, "Caption (included in .srt export)").changed() && t.caption && t.wrap == 0.0 {
                     t.wrap = caption_wrap(pw, scale, t.padding);
                 }
             }
@@ -1239,6 +1251,8 @@ impl App {
             }
             ClipContent::Media { .. } => {}
         }
+        self.style_ui(ui, id);
+        let Some(c) = self.project.clip_mut(id) else { return };
 
         if visual {
             section(ui, "Transitions");

@@ -630,6 +630,7 @@ impl App {
             ui.label(RichText::new("Select a screen recording on the timeline.").weak());
             return;
         };
+        self.keys_ui(ui, &c);
         let Some(log_path) = m.cursor_log.clone() else {
             ui.label(RichText::new(if cfg!(target_os = "linux") { "This clip has no cursor data. Record with CamTux on X11, Windows or a Mac to use cursor effects. (Wayland's screen-sharing portal doesn't tell apps where the cursor is, so it's drawn into the video there.)" } else { "This clip has no cursor data: it wasn't recorded with CamTux (or on Wayland, which doesn't tell where the cursor is)." }).weak());
             return;

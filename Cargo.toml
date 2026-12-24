@@ -1,6 +1,6 @@
 [package]
 name = "camtux"
-version = "0.15.0"
+version = "0.16.0"
 license = "GPL-3.0-or-later"
 description = "Screen recorder and video/audio editor for Linux, Windows and macOS"
 edition = "2024"
@@ -24,6 +24,7 @@ sha2 = "0.11"
 tiny-skia = "0.12.0"
 unicode-bidi = "0.3.18"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+minisign-verify = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

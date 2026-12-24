@@ -11,7 +11,7 @@
 //! macOS asks the user before a program may see the screen, the microphone or
 //! the camera: that is settled before a recording starts.
 
-use super::{CAMERA_ENCODER, DesktopPicture, Plan, RecordSettings, Recording, Region, SCREEN_ENCODER, Source, audio_cmd, begin, ff, mp4_flags, new_dir};
+use super::{CAMERA_ENCODER, DesktopPicture, Pace, Plan, RecordSettings, Recording, Region, SCREEN_ENCODER, Source, audio_cmd, begin, ff, mp4_flags, new_dir};
 pub use crate::sound_card::{list_mics, list_outputs};
 use crate::system::Screen;
 use anyhow::Result;
@@ -86,7 +86,7 @@ fn what(screens: &[Screen], region: Region, scale: impl Fn(usize) -> f64) -> Opt
 /// Log pointer position and pressed buttons ~60 times a second into `path`,
 /// in pixels of the recorded part (`origin` is its corner on the desktop, in
 /// points).
-fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f64, f64), scale: f64, t0: Instant) -> std::thread::JoinHandle<()> {
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f64, f64), scale: f64, pace: Arc<Pace>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use crate::mac::{button_down, clicks, pointer};
         let mut keeper = super::CursorKeeper::new(path, false);
@@ -97,9 +97,11 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f64, f64), scale
             let now = clicks();
             let (left, right) = (button_down(0) || now.0 != counted.0, button_down(1) || now.1 != counted.1);
             counted = now;
-            if let Some((x, y)) = pointer() {
+            if let Some(t) = pace.now()
+                && let Some((x, y)) = pointer()
+            {
                 let buttons = u8::from(left) | (u8::from(right) << 1);
-                keeper.add(crate::media::CursorSample(t0.elapsed().as_secs_f32(), ((x - origin.0) * scale) as f32, ((y - origin.1) * scale) as f32, buttons, 0));
+                keeper.add(crate::media::CursorSample(t, ((x - origin.0) * scale) as f32, ((y - origin.1) * scale) as f32, buttons, 0));
             }
             keeper.save_now_and_then();
             std::thread::sleep(Duration::from_millis(16));
@@ -136,6 +138,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     let dir = new_dir(settings)?;
     let mut plans: Vec<Plan> = vec![];
     let mut cursor = None;
+    let pace = Pace::new();
     let fps = settings.fps.clamp(5, 120);
     if settings.record_screen {
         let screens = crate::system::screens();
@@ -155,11 +158,10 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         };
         plans.push(Plan { source: Source::Screen, make: Box::new(make) });
         let stop = Arc::new(AtomicBool::new(false));
-        let t0 = Instant::now();
         let cpath = dir.join("cursor.json");
         let k = crate::mac::screen_scale(n);
         let corner = (screens[n].area.0 as f64 + x as f64 / k, screens[n].area.1 as f64 + y as f64 / k);
-        cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, corner, k, t0), t0, cpath));
+        cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, corner, k, pace.clone()), pace.t0, cpath));
     }
     if let Some(src) = mic {
         plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
@@ -184,7 +186,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         };
         plans.push(Plan { source: Source::Camera, make: Box::new(make) });
     }
-    match begin(settings, dir, vec![], plans, warnings.into_iter().chain(extra).collect()) {
+    match begin(settings, dir, vec![], plans, warnings.into_iter().chain(extra).collect(), pace) {
         Ok(mut rec) => {
             rec.cursor = cursor;
             Ok(rec)

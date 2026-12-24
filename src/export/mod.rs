@@ -2,8 +2,11 @@
 //! giving the finished file its name.
 
 mod clicks;
+mod drawing;
+mod encoder;
 mod heard;
 mod mix;
+mod presets;
 mod video;
 #[cfg(test)]
 mod tests;
@@ -13,12 +16,16 @@ mod click_tests;
 mod heard_tests;
 
 pub use clicks::*;
+pub use encoder::{Engines, hardware};
+use encoder::Engine;
 pub use heard::*;
 pub use mix::*;
+pub use presets::*;
 pub use video::*;
 
 use crate::media;
 use crate::model::*;
+#[cfg(test)]
 use crate::render::Renderer;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -44,6 +51,8 @@ pub fn ffmpeg_major() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ExportKind {
     Mp4 { crf: u32 },
+    /// An MP4 that is no larger than this.
+    Fit { bytes: u64 },
     WebM { crf: u32 },
     Gif { fps: u32 },
     Mp3 { kbps: u32 },
@@ -55,11 +64,11 @@ pub enum ExportKind {
 
 impl ExportKind {
     pub fn is_video(self) -> bool {
-        matches!(self, ExportKind::Mp4 { .. } | ExportKind::WebM { .. } | ExportKind::Gif { .. })
+        matches!(self, ExportKind::Mp4 { .. } | ExportKind::Fit { .. } | ExportKind::WebM { .. } | ExportKind::Gif { .. })
     }
     pub fn ext(self) -> &'static str {
         match self {
-            ExportKind::Mp4 { .. } => "mp4",
+            ExportKind::Mp4 { .. } | ExportKind::Fit { .. } => "mp4",
             ExportKind::WebM { .. } => "webm",
             ExportKind::Gif { .. } => "gif",
             ExportKind::Mp3 { .. } => "mp3",
@@ -71,7 +80,7 @@ impl ExportKind {
     }
     pub fn label(self) -> &'static str {
         match self {
-            ExportKind::Mp4 { .. } => "MP4 video",
+            ExportKind::Mp4 { .. } | ExportKind::Fit { .. } => "MP4 video",
             ExportKind::WebM { .. } => "WebM video",
             ExportKind::Gif { .. } => "Animated GIF",
             ExportKind::Mp3 { .. } => "MP3 audio",
@@ -91,6 +100,13 @@ pub struct ExportJob {
     /// What it is doing now, in a few words.
     pub stage: Arc<Mutex<&'static str>>,
     pub out: PathBuf,
+    /// Who may make the H.264, and who does.
+    pub engines: Engines,
+    pub made_by: Arc<Mutex<&'static str>>,
+    began: std::time::Instant,
+    ended: Arc<Mutex<Option<f64>>>,
+    #[cfg(test)]
+    pub(super) force: Option<encoder::Engine>,
 }
 
 impl ExportJob {
@@ -101,6 +117,12 @@ impl ExportJob {
             result: Arc::new(Mutex::new(None)),
             stage: Default::default(),
             out,
+            engines: Engines::Software,
+            made_by: Default::default(),
+            began: std::time::Instant::now(),
+            ended: Default::default(),
+            #[cfg(test)]
+            force: None,
         }
     }
     fn say(&self, what: &'static str) {
@@ -114,14 +136,18 @@ impl ExportJob {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+    /// How long it took, in seconds.
+    pub fn took(&self) -> f64 {
+        self.ended.lock().ok().and_then(|e| *e).unwrap_or_else(|| self.began.elapsed().as_secs_f64())
+    }
     pub fn fraction(&self) -> f32 {
         self.progress.load(Ordering::Relaxed) as f32 / 1000.0
     }
 }
 
 /// `scale` is the output size as a fraction of the project size (video only).
-pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f64, f64)>, scale: f32, loudness: Option<f32>) -> ExportJob {
-    let job = ExportJob::new(out.clone());
+pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f64, f64)>, scale: f32, loudness: Option<f32>, engines: Engines) -> ExportJob {
+    let job = ExportJob { engines, ..ExportJob::new(out.clone()) };
     let j = job.clone();
     std::thread::spawn(move || {
         let from = std::time::Instant::now();
@@ -130,6 +156,9 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
         crate::log::note(format!("export {} after {:.0} s", if r.is_ok() { "done" } else if j.cancelled() { "cancelled" } else { "failed" }, from.elapsed().as_secs_f64()));
         // (cancelled when it was just finished: it is finished)
         let r = if r.is_err() && j.cancelled() { Err(CANCELLED.into()) } else { r };
+        if let Ok(mut e) = j.ended.lock() {
+            *e = Some(from.elapsed().as_secs_f64());
+        }
         if let Ok(mut g) = j.result.lock() {
             *g = Some(r);
         }

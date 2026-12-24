@@ -5,7 +5,7 @@ use super::*;
 impl App {
     /// A question or message is open.
     pub fn asking(&self) -> bool {
-        self.ask_tutorial || self.cut_off || self.pack_job.is_some() || self.unpack_ask.is_some() || self.pending.is_some() || self.recover.is_some() || self.error.is_some() || self.quit_export || self.remove_sure.is_some() || !self.leftovers.is_empty()
+        self.clash.is_some() || self.ask_tutorial || self.cut_off || self.pack_job.is_some() || self.unpack_ask.is_some() || self.pending.is_some() || self.recover.is_some() || self.error.is_some() || self.quit_export || self.remove_sure.is_some() || !self.leftovers.is_empty()
     }
 
     /// Show a message, below the one that is already there.
@@ -21,6 +21,8 @@ impl App {
         self.scopes_window(ctx);
         self.help_windows(ctx);
         self.pack_windows(ctx);
+        self.template_window(ctx);
+        self.clash_window(ctx);
         self.tutorial_window(ctx);
         self.guide_window(ctx);
         self.update_window(ctx);
@@ -126,7 +128,7 @@ impl App {
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 let what = match &p {
                     Pending::Quit => "quitting".to_string(),
-                    Pending::New => "starting a new one".into(),
+                    Pending::New | Pending::Template(_) => "starting a new one".into(),
                     Pending::Open => "opening another one".into(),
                     Pending::OpenPath(f) => format!("opening {}", f.file_name().unwrap_or_default().to_string_lossy()),
                 };
@@ -181,16 +183,35 @@ impl App {
         if self.export_dialog.is_some() {
             let mut open = true;
             let mut go = false;
-            let has_range = self.range.is_some();
             let gone: Vec<String> = self.project.media.iter().filter(|m| self.missing.contains(&m.id) && self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.media_id() == Some(m.id))).map(|m| m.path.display().to_string()).collect();
             let room = ctx.content_rect();
-            let top = egui::pos2(room.center().x, (room.center().y - 190.0).min(room.bottom() - 490.0).max(room.top() + 8.0));
+            let top = egui::pos2(room.center().x, (room.center().y - 330.0).max(room.top() + 8.0));
             egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).show(ctx, |ui| {
                 // (the same size for every kind: the buttons stay put)
-                ui.set_min_size(egui::vec2(420.0, 270.0));
+                ui.set_min_size(egui::vec2(430.0, 270.0));
+                ui.set_max_width(430.0);
+                let most = (room.height() - 90.0).max(200.0);
+                egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| {
                 self.help_mark(ui, "7-export-save/export");
                 let (pw, ph) = (self.project.width as f32, self.project.height as f32);
+                let slot = self.project.slot().is_some();
+                let picture = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| self.has_picture(c));
                 let d = self.export_dialog.as_mut().unwrap();
+                ui.label(RichText::new("Ready-made").weak().small());
+                ui.add_enabled_ui(picture, |ui| ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(430.0);
+                    ui.selectable_value(&mut d.preset, None, "My own settings");
+                    for p in export::Preset::ALL {
+                        ui.selectable_value(&mut d.preset, Some(p), p.label());
+                    }
+                }));
+                ui.separator();
+                let ready = d.preset;
+                if let Some(p) = ready {
+                    self.preset_ui(ui, p);
+                }
+                let d = self.export_dialog.as_mut().unwrap();
+                if ready.is_none() {
                 ui.label(RichText::new("Video").weak().small());
                 ui.horizontal(|ui| {
                     for (i, name) in EXPORT_KINDS.iter().enumerate().take(3) {
@@ -264,19 +285,38 @@ impl App {
                         });
                     });
                 }
-                ui.add_enabled(has_range, egui::Checkbox::new(&mut d.only_range, match self.range {
-                    Some((a, b)) => format!("Only the selected range ({:.1} s of {:.1} s)", b - a, self.project.duration()),
-                    None => "Only the selected range".into(),
-                }));
+                }
+                let h264 = match d.preset {
+                    Some(p) => p.limit().is_none(),
+                    None => d.kind == 0,
+                };
+                if h264 {
+                    self.engine_ui(ui);
+                }
+                ui.separator();
+                self.what_ui(ui);
+                if slot {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("⚠ \"Your video goes here\" is still on the timeline: it would be in the export.").color(REC_RED));
+                }
                 if !gone.is_empty() {
                     ui.add_space(4.0);
                     ui.label(RichText::new(format!("⚠ These files can't be found, so they will be missing from the export:\n{}", gone.join("\n"))).color(REC_RED));
                     ui.label(RichText::new("Right-click them in Media › Locate… to point CamTux to them.").weak().small());
                 }
                 ui.add_space(6.0);
-                if ui.add(theme::primary("Choose file and export…")).clicked() {
+                let d = self.export_dialog.as_ref();
+                let many = d.is_some_and(|d| d.by_markers || !d.others.is_empty());
+                let text = match (many, self.exporting()) {
+                    (false, false) => "Choose file and export…",
+                    (true, false) => "Choose folder and export…",
+                    (false, true) => "Choose file and add to the queue…",
+                    (true, true) => "Choose folder and add to the queue…",
+                };
+                if ui.add(theme::primary(text)).clicked() {
                     go = true;
                 }
+                });
             });
             if go {
                 self.start_export();
@@ -284,64 +324,7 @@ impl App {
                 self.export_dialog = None;
             }
         }
-        // export progress
-        if let Some(job) = self.export_job.clone().filter(|_| !self.quit_export) {
-            let done = job.result.lock().unwrap().clone();
-            let title = match &done {
-                None => "Exporting",
-                Some(Ok(_)) => "Export finished",
-                Some(Err(e)) if e == export::CANCELLED => e,
-                Some(Err(_)) => "Export failed",
-            };
-            // (it can be moved out of the way: editing goes on meanwhile)
-            egui::Window::new(title).id(egui::Id::unique("exporting")).collapsible(done.is_none()).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
-                ui.label(job.out.display().to_string());
-                match &done {
-                    None => {
-                        ui.add(egui::ProgressBar::new(job.fraction()).show_percentage().desired_width(360.0));
-                        let stage = job.stage.lock().map(|s| *s).unwrap_or("");
-                        // how long still, once that can be told
-                        let left = self.export_began.map(|b| b.elapsed().as_secs_f64()).filter(|s| *s > 4.0 && job.fraction() > 0.03).map(|s| s * (1.0 / job.fraction() as f64 - 1.0));
-                        let left = left.map(|l| if l < 60.0 { format!("about {} seconds left", (l / 5.0).ceil().max(1.0) * 5.0) } else { format!("about {} minutes left", (l / 60.0).ceil()) });
-                        let text = if stage.is_empty() { left.unwrap_or_else(|| " ".into()) } else { stage.to_string() };
-                        ui.label(RichText::new(text).weak().small());
-                        if ui.button("Cancel").clicked() {
-                            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                    Some(Ok(p)) => {
-                        ui.label(RichText::new("Export finished ✔").color(ACCENT));
-                        if *p != job.out {
-                            ui.label(RichText::new(format!("The old file is open in another program and couldn't be replaced, so this one is called {}.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).weak());
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
-                                crate::proc::show(p);
-                            }
-                            if ui.button("Play").clicked() {
-                                crate::proc::open(p);
-                            }
-                            if ui.button("Close").clicked() {
-                                self.export_job = None;
-                            }
-                        });
-                    }
-                    Some(Err(e)) => {
-                        if e == export::CANCELLED {
-                            ui.label("Nothing was changed on the disk.");
-                        } else {
-                            ui.label(RichText::new(e).color(REC_RED));
-                        }
-                        if ui.button("Close").clicked() {
-                            self.export_job = None;
-                        }
-                    }
-                }
-            });
-            if done.is_none() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            }
-        }
+        self.exports_window(ctx);
         // closing while an export is being made
         if self.quit_export {
             egui::Window::new("Export still running").collapsible(false).resizable(false).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -353,6 +336,7 @@ impl App {
                     }
                     if ui.button("Stop and close").clicked() {
                         self.quit_export = false;
+                        self.queue.clear();
                         if let Some(j) = self.export_job.take() {
                             j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                             // (long enough for it to clean up after itself)

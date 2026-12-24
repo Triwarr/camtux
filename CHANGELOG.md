@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.16.0 — 2026-12-24
+
+**Pause a recording, export in one click, and show the keys you press.**
+
+Recording
+- **Pause and go on**: the *Pause* button beside *Stop*, `Ctrl+Shift+F10` in any program (`Option+Command+2` on a
+  Mac), or `camtux --pause-record`. Picture, sound, camera, pointer and shortcuts all stop, and afterwards each is
+  one file without a gap
+- **Keyboard shortcuts in the picture**: tick *Show keyboard shortcuts* in the recording window, and what you press
+  comes as keycaps on a track of its own. Only shortcuts and keys such as F5 and Esc are noted, never what you type,
+  and nothing at all in a pause. By hand: *Annotate › Keys*
+
+Export
+- **Ready-made**: YouTube 1080p and 4K, Discord under 10 or 25 MB, and Vertical 9:16 for Shorts, Reels and TikTok,
+  where you choose which part of the picture fills the screen
+- **With the graphics card**: NVIDIA NVENC, VAAPI, Intel Quick Sync, AMD AMF and Apple VideoToolbox. Choose *Auto*,
+  *Hardware* or *Software*. Each is tried out first, and if one fails on the way the processor makes the video
+- The pictures are drawn by several processor cores at a time, which is most of the work
+- **A queue**: add exports while others are being made, also of other projects, or a file for each part between the
+  markers
+
+Texts and projects
+- **Styles**: keep the font, colours, padding and corners of a text under a name, give them to others, or to every
+  new one
+- **Templates**: *File › Save as template* keeps your intro, outro, logo and music. The next recording goes in between
+- CamTux warns before it saves over a project that was changed on the disk in the meantime: overwrite it, save yours
+  under another name, or reload
+- It also warns when a project is already open in another window
+
+Fixed
+- A project with a text of more than 20,000 bytes could become impossible to open if it was cut in the middle of a
+  letter like é. Texts that are too long are now cut between letters, and CamTux says so
+
+Updates
+- Updates can be signed: once the project's key is in place, CamTux only installs what was signed with it
+
 ## 0.15.0 — 2026-12-24
 
 **Import always works on Linux, and a tidier window.**

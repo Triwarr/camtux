@@ -44,6 +44,11 @@ unsafe extern "C" {
     fn CGEventGetLocation(event: *mut c_void) -> Point;
     fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventKeyboardGetUnicodeString(event: *mut c_void, most: usize, len: *mut usize, s: *mut u16);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -114,6 +119,43 @@ pub fn button_down(b: u32) -> bool {
 pub fn clicks() -> (u32, u32) {
     // SAFETY: plain queries.
     unsafe { (CGEventSourceCounterForEventType(0, 1), CGEventSourceCounterForEventType(0, 3)) }
+}
+
+/// Is the key with this number held?
+pub fn key_down(key: u16) -> bool {
+    // SAFETY: a plain query.
+    unsafe { CGEventSourceKeyState(0, key) }
+}
+
+/// Which of Shift, Control, Option and Command are held (as in CGEventFlags).
+pub fn modifiers() -> u64 {
+    // SAFETY: a plain query.
+    unsafe { CGEventSourceFlagsState(0) }
+}
+
+/// What a key types by itself, on the keyboard layout that is on.
+pub fn letter_of(key: u16) -> Option<String> {
+    let (mut buf, mut n) = ([0u16; 4], 0usize);
+    // SAFETY: the event is made (never sent), asked and released here.
+    unsafe {
+        let e = CGEventCreateKeyboardEvent(std::ptr::null(), key, true);
+        if e.is_null() {
+            return None;
+        }
+        CGEventSetFlags(e, 0);
+        CGEventKeyboardGetUnicodeString(e, buf.len(), &mut n, buf.as_mut_ptr());
+        CFRelease(e);
+    }
+    let s = String::from_utf16_lossy(&buf[..n.min(4)]).trim().to_uppercase();
+    (!s.is_empty() && !s.chars().any(|c| c.is_control())).then_some(s)
+}
+
+#[test]
+fn keys_have_letters() {
+    // (on any layout the runners have)
+    let all: Vec<_> = (0..50).filter_map(letter_of).collect();
+    eprintln!("KEYS {all:?}, held {:?}, modifiers {:x}", (0..128).filter(|k| key_down(*k)).collect::<Vec<_>>(), modifiers());
+    assert!(all.iter().any(|l| l == "A") && all.len() > 20, "{all:?}");
 }
 
 // ---------------------------------------------------------------- permissions
@@ -473,24 +515,30 @@ type EventProc = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> 
 unsafe extern "C" {
     fn GetApplicationEventTarget() -> *mut c_void;
     fn InstallEventHandler(target: *mut c_void, proc_: EventProc, n: usize, kinds: *const EventKind, data: *mut c_void, out: *mut *mut c_void) -> i32;
+    fn GetEventParameter(event: *mut c_void, name: u32, kind: u32, actual: *mut u32, size: usize, got: *mut usize, data: *mut c_void) -> i32;
     fn RegisterEventHotKey(key: u32, modifiers: u32, id: HotKeyId, target: *mut c_void, options: u32, out: *mut *mut c_void) -> i32;
 }
 
 type Pressed = Box<dyn Fn() + Send + Sync>;
-static PRESSED: OnceLock<Pressed> = OnceLock::new();
+type Hotkeys = Box<dyn Fn(crate::system::Hot) + Send + Sync>;
+static PRESSED: OnceLock<Hotkeys> = OnceLock::new();
 
-unsafe extern "C" fn hot_key_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
+unsafe extern "C" fn hot_key_pressed(_: *mut c_void, event: *mut c_void, _: *mut c_void) -> i32 {
+    let mut id = HotKeyId { signature: 0, id: 0 };
+    let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+    // SAFETY: writes at most the size of the struct that is ours.
+    let ok = unsafe { GetEventParameter(event, code(b"----"), code(b"hkid"), std::ptr::null_mut(), size_of::<HotKeyId>(), std::ptr::null_mut(), (&raw mut id).cast()) == 0 };
     if let Some(p) = PRESSED.get() {
-        p();
+        p(if ok && id.id == 2 { crate::system::Hot::Pause } else { crate::system::Hot::Record });
     }
     0
 }
 
-/// ⇧⌘2 in every program. Only on the main thread; false when another
-/// program has it.
-pub fn hotkey(pressed: Pressed) -> bool {
+/// ⇧⌘2 (start and stop) and ⌥⌘2 (pause) in every program: which of them
+/// work, as another program may have them. Only on the main thread.
+pub fn hotkey(pressed: Hotkeys) -> (bool, bool) {
     if PRESSED.set(pressed).is_err() {
-        return false;
+        return (false, false);
     }
     let kind = EventKind { class: u32::from_be_bytes(*b"keyb"), kind: 5 };
     // SAFETY: documented calls; the handler is a plain function that stays.
@@ -500,8 +548,12 @@ pub fn hotkey(pressed: Pressed) -> bool {
         const KEY_2: u32 = 0x13;
         const COMMAND: u32 = 0x100;
         const SHIFT: u32 = 0x200;
-        InstallEventHandler(target, hot_key_pressed, 1, &kind, std::ptr::null_mut(), &mut a) == 0
-            && RegisterEventHotKey(KEY_2, COMMAND | SHIFT, HotKeyId { signature: u32::from_be_bytes(*b"CTux"), id: 1 }, target, 0, &mut b) == 0
+        const OPTION: u32 = 0x800;
+        if InstallEventHandler(target, hot_key_pressed, 1, &kind, std::ptr::null_mut(), &mut a) != 0 {
+            return (false, false);
+        }
+        let mut get = |with: u32, id: u32| RegisterEventHotKey(KEY_2, COMMAND | with, HotKeyId { signature: u32::from_be_bytes(*b"CTux"), id }, target, 0, &mut b) == 0;
+        (get(SHIFT, 1), get(OPTION, 2))
     }
 }
 

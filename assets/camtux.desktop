@@ -9,8 +9,12 @@ Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;Recorder;
 MimeType=application/x-camtux;video/mp4;video/x-matroska;video/webm;audio/mpeg;audio/x-wav;audio/flac;
 StartupWMClass=camtux
-Actions=ToggleRecord;
+Actions=ToggleRecord;PauseRecord;
 
 [Desktop Action ToggleRecord]
 Name=Start/stop recording
 Exec=camtux --toggle-record
+
+[Desktop Action PauseRecord]
+Name=Pause recording/go on
+Exec=camtux --pause-record

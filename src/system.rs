@@ -152,6 +152,26 @@ pub fn run(mut c: Command) -> std::io::Result<std::process::Output> {
     spawn_helper(c)?.wait_with_output()
 }
 
+/// This thread has time: what the user does with the computer goes first.
+pub fn be_gentle() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: a plain system call; 0 is the calling thread.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: about the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(windows)]
+    // SAFETY: a handle that stands for the calling thread.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
 /// `gently`: it may finish its file when CamTux is gone.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn spawn_with(mut c: Command, gently: bool) -> std::io::Result<Child> {
@@ -338,7 +358,18 @@ pub fn let_others_forward() {
 
 /// What the shortcut is called.
 pub const HOTKEY: &str = if cfg!(target_os = "macos") { "Shift+Cmd+2" } else { "Ctrl+Shift+F9" };
+/// The one that pauses a recording and goes on with it.
+pub const PAUSE_KEY: &str = if cfg!(target_os = "macos") { "Option+Cmd+2" } else { "Ctrl+Shift+F10" };
 static HOTKEY_WORKS: AtomicBool = AtomicBool::new(false);
+static PAUSE_WORKS: AtomicBool = AtomicBool::new(false);
+
+/// What a shortcut that works in every program asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hot {
+    /// Start or stop a recording.
+    Record,
+    Pause,
+}
 
 /// Does the shortcut work here? (Not on Wayland, or when another program has
 /// it already.)
@@ -346,29 +377,35 @@ pub fn hotkey_works() -> bool {
     HOTKEY_WORKS.load(Ordering::Relaxed)
 }
 
-/// Tell each time the shortcut for starting and stopping a recording is
-/// pressed, in whatever program.
-pub fn hotkey(pressed: impl Fn() + Send + Sync + 'static) -> Receiver<()> {
+pub fn pause_key_works() -> bool {
+    PAUSE_WORKS.load(Ordering::Relaxed)
+}
+
+/// Tell each time one of the shortcuts for recording is pressed, in whatever
+/// program.
+pub fn hotkey(pressed: impl Fn() + Send + Sync + 'static) -> Receiver<Hot> {
     let (tx, rx) = channel();
     #[cfg(target_os = "macos")]
     {
         // (here the window's own thread hears it)
-        let ok = crate::mac::hotkey(Box::new(move || {
-            let _ = tx.send(());
+        let (ok, pause) = crate::mac::hotkey(Box::new(move |h| {
+            let _ = tx.send(h);
             pressed();
         }));
         HOTKEY_WORKS.store(ok, Ordering::Relaxed);
+        PAUSE_WORKS.store(pause, Ordering::Relaxed);
     }
     #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || {
         let _ = hotkey_loop(tx, pressed);
         HOTKEY_WORKS.store(false, Ordering::Relaxed);
+        PAUSE_WORKS.store(false, Ordering::Relaxed);
     });
     rx
 }
 
 #[cfg(target_os = "linux")]
-fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
+fn hotkey_loop(tx: Sender<Hot>, pressed: impl Fn()) -> Option<()> {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{ConnectionExt, GrabMode, ModMask};
@@ -379,27 +416,35 @@ fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
     let root = conn.setup().roots[screen].root;
     let (lo, hi) = (conn.setup().min_keycode, conn.setup().max_keycode);
     const F9: u32 = 0xffc6;
+    const F10: u32 = 0xffc7;
     let map = conn.get_keyboard_mapping(lo, hi - lo + 1).ok()?.reply().ok()?;
     let per = map.keysyms_per_keycode as usize;
-    let code = lo + map.keysyms.chunks(per.max(1)).position(|k| k.contains(&F9))? as u8;
+    let code = |sym: u32| Some(lo + map.keysyms.chunks(per.max(1)).position(|k| k.contains(&sym))? as u8);
     let want = ModMask::CONTROL | ModMask::SHIFT;
     // (Caps Lock and Num Lock count as held keys here)
-    for extra in [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
-        conn.grab_key(true, root, want | extra, code, GrabMode::ASYNC, GrabMode::ASYNC).ok()?.check().ok()?;
-    }
+    let grab = |code: u8| {
+        for extra in [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
+            conn.grab_key(true, root, want | extra, code, GrabMode::ASYNC, GrabMode::ASYNC).ok()?.check().ok()?;
+        }
+        Some(code)
+    };
+    let record = grab(code(F9)?)?;
+    let pause = code(F10).and_then(grab);
     conn.flush().ok()?;
     HOTKEY_WORKS.store(true, Ordering::Relaxed);
+    PAUSE_WORKS.store(pause.is_some(), Ordering::Relaxed);
     loop {
-        if let Event::KeyPress(_) = conn.wait_for_event().ok()? {
-            tx.send(()).ok()?;
+        if let Event::KeyPress(e) = conn.wait_for_event().ok()? {
+            let what = if e.detail == record { Hot::Record } else if Some(e.detail) == pause { Hot::Pause } else { continue };
+            tx.send(what).ok()?;
             pressed();
         }
     }
 }
 
 #[cfg(windows)]
-fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F9};
+fn hotkey_loop(tx: Sender<Hot>, pressed: impl Fn()) -> Option<()> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F9, VK_F10};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
     // SAFETY: registered for this thread, which reads its own messages.
     unsafe {
@@ -407,10 +452,11 @@ fn hotkey_loop(tx: Sender<()>, pressed: impl Fn()) -> Option<()> {
             return None;
         }
         HOTKEY_WORKS.store(true, Ordering::Relaxed);
+        PAUSE_WORKS.store(RegisterHotKey(std::ptr::null_mut(), 2, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F10 as u32) != 0, Ordering::Relaxed);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             if m.message == WM_HOTKEY {
-                tx.send(()).ok()?;
+                tx.send(if m.wParam == 2 { Hot::Pause } else { Hot::Record }).ok()?;
                 pressed();
             }
         }

@@ -11,7 +11,7 @@
 //!   sounds.
 
 pub use crate::sound_card::{list_mics, list_outputs};
-use super::{audio_cmd, CAMERA_ENCODER, Plan, RecordSettings, Recording, SCREEN_ENCODER, Source, begin, ff, mp4_flags, new_dir};
+use super::{audio_cmd, CAMERA_ENCODER, Pace, Plan, RecordSettings, Recording, SCREEN_ENCODER, Source, begin, ff, mp4_flags, new_dir};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -74,7 +74,7 @@ fn capture_area(desk: (i32, i32, i32, i32), area: Option<(i32, i32, u32, u32)>) 
 /// Log cursor position and pressed buttons ~60 times a second into `path`
 /// as a [`crate::media::CursorLog`] (positions relative to the recorded
 /// area's corner).
-fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), t0: Instant) -> std::thread::JoinHandle<()> {
+fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), pace: Arc<Pace>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use crate::media::CursorSample;
         use windows_sys::Win32::Foundation::POINT;
@@ -96,9 +96,9 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), t0: I
             // SAFETY: GetCursorPos writes into the POINT we own.
             let ok = unsafe { GetCursorPos(&mut pt) != 0 };
             let (left, right) = (pressed(first), pressed(second));
-            if ok {
+            if ok && let Some(t) = pace.now() {
                 let buttons = u8::from(left) | (u8::from(right) << 1);
-                let p = CursorSample(t0.elapsed().as_secs_f32(), pt.x as f32 - origin.0, pt.y as f32 - origin.1, buttons, 0);
+                let p = CursorSample(t, pt.x as f32 - origin.0, pt.y as f32 - origin.1, buttons, 0);
                 keeper.add(p);
             }
             keeper.save_now_and_then();
@@ -113,6 +113,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     let dir = new_dir(settings)?;
     let mut plans: Vec<Plan> = vec![];
     let mut cursor = None;
+    let pace = Pace::new();
     let fps = settings.fps.clamp(5, 120);
     if settings.record_screen {
         let (x, y, w, h) = capture_area(virtual_screen(), settings.region.area());
@@ -128,9 +129,8 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         };
         plans.push(Plan { source: Source::Screen, make: Box::new(make) });
         let stop = Arc::new(AtomicBool::new(false));
-        let t0 = Instant::now();
         let cpath = dir.join("cursor.json");
-        cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), t0), t0, cpath));
+        cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), pace.clone()), pace.t0, cpath));
     }
     if let Some(src) = settings.mic.clone() {
         plans.push(Plan { source: Source::Microphone, make: Box::new(move |out| audio_cmd("mic", &src, out)) });
@@ -147,7 +147,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
         };
         plans.push(Plan { source: Source::Camera, make: Box::new(make) });
     }
-    match begin(settings, dir, vec![], plans, vec![]) {
+    match begin(settings, dir, vec![], plans, vec![], pace) {
         Ok(mut rec) => {
             rec.cursor = cursor;
             Ok(rec)

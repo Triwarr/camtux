@@ -19,6 +19,7 @@ impl App {
                 if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text(crate::system::keys("Ctrl+O"))).clicked() {
                     self.request(Pending::Open, &ctx);
                 }
+                ui.add_enabled_ui(!busy, |ui| ui.menu_button("New from template", |ui| self.template_menu(ui, &ctx)));
                 let recents = self.recents.clone();
                 ui.add_enabled_ui(!busy && !recents.is_empty(), |ui| {
                     ui.menu_button("Open recent", |ui| {
@@ -43,6 +44,10 @@ impl App {
                 if ui.add_enabled(!busy, egui::Button::new("Save a copy with all media…")).on_hover_text("One file with the project and every video, sound and picture in it: as a backup, or to take to another computer").clicked() {
                     ui.close();
                     self.pack_dialog();
+                }
+                if ui.button("Save as template…").on_hover_text("Begin your next videos from this one: with its intro, logo, music and outro, and a place for the new recording").clicked() {
+                    ui.close();
+                    self.template_dialog();
                 }
                 ui.separator();
                 if ui.add(egui::Button::new("Import media…").shortcut_text(crate::system::keys("Ctrl+I"))).clicked() {
@@ -168,16 +173,31 @@ impl App {
                     }
                 }
                 RecState::Recording(r) => {
-                    let secs = r.began().elapsed().as_secs();
-                    let blink = (r.began().elapsed().as_millis() / 500) % 2 == 0;
+                    let (long, paused) = (r.length(), r.paused());
+                    let secs = long.as_secs();
+                    let blink = paused || (long.as_millis() / 500) % 2 == 0;
                     let txt = format!("{}  Stop  {:02}:{:02}", if blink { "⏺" } else { "  " }, secs / 60, secs % 60);
                     let lost = r.lost.iter().map(|(s, at)| format!("⚠ {} lost at {at}", s.label())).collect::<Vec<_>>().join("   ");
                     if ui.add(theme::record(txt)).clicked() {
                         self.stop_recording();
+                    } else {
+                        let keys = if crate::system::pause_key_works() { format!(" ({})", crate::system::keys(crate::system::PAUSE_KEY)) } else { String::new() };
+                        let b = if paused { theme::primary("▶  Go on") } else { egui::Button::new("⏸  Pause") };
+                        let tip = if paused { format!("Go on recording{keys}. What happens until then isn't in the video.") } else { format!("Pause the recording{keys}: nothing is recorded until you go on, no sound and no keys either") };
+                        if ui.add(b).on_hover_text(tip).clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.pause_recording(&ctx);
+                        }
+                        if paused {
+                            ui.label(RichText::new("Paused").strong());
+                        }
                     }
                     if !lost.is_empty() {
                         ui.label(RichText::new(lost).color(REC_RED).strong()).on_hover_text("It stopped by itself. CamTux keeps trying to get it back; the rest is being recorded.");
                     }
+                }
+                RecState::Resuming => {
+                    ui.add_enabled(false, egui::Button::new("Going on…"));
                 }
                 RecState::Stopping => {
                     ui.add_enabled(false, egui::Button::new("Finalizing recording…"));

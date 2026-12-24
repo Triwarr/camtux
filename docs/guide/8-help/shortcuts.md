@@ -32,6 +32,7 @@ You can also see them in CamTux with **F1**. On a Mac, use **Cmd** instead of **
 |---|---|
 | **Ctrl+R** | New recording, or stop |
 | **Ctrl+Shift+F9** (Mac: **Shift+Cmd+2**) | Start or stop recording in any program |
+| **Ctrl+Shift+F10** (Mac: **Option+Cmd+2**) | Pause a recording, or go on, in any program |
 | **Ctrl+I** · **Ctrl+E** | Import · export |
 | **Ctrl+N** · **Ctrl+O** · **Ctrl+S** | New · open · save |
 

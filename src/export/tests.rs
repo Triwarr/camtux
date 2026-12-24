@@ -267,3 +267,40 @@ fn envelope_tree_matches_model() {
         assert!((samples[i] - want).abs() < 0.01, "t={t}: ffmpeg {} vs model {want}", samples[i]);
     }
 }
+
+/// How long an export takes, and what of it.
+/// `CAMTUX_PERF_EXPORT=1 cargo test --release export_speed -- --nocapture`
+#[test]
+fn export_speed() {
+    if std::env::var_os("CAMTUX_PERF_EXPORT").is_none() {
+        return;
+    }
+    let d = std::env::temp_dir().join("camtux-perf-export");
+    std::fs::create_dir_all(&d).unwrap();
+    let src = d.join("screen.mp4");
+    if !src.exists() {
+        assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=10", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-force_key_frames", "expr:gte(t,n_forced)", "-pix_fmt", "yuv420p"]).arg(&src).status().unwrap().success());
+    }
+    let mut p = Project { width: 1920, height: 1080, fps: 30, ..Default::default() };
+    p.media.push(media::probe(&src, 1).unwrap());
+    let c = p.make_clip(ClipContent::Media { media_id: 1 }, 0.0, 10.0);
+    p.tracks[0].clips.push(c);
+    let plain = p.clone();
+    p.add_track();
+    for i in 0..5 {
+        let c = p.make_clip(ClipContent::Text(TextAnn { text: "A callout with some words".into(), ..Default::default() }), i as f64 * 2.0, 1.8);
+        p.tracks[1].clips.push(c);
+    }
+    p.zooms.push(ZoomKey { id: 900, time: 3.0, ramp: 1.0, scale: 1.8, cx: 600.0, cy: 500.0, auto: false });
+    for (name, p) in [("video", &plain), ("video, callouts, zoom", &p)] {
+        let mut r = Renderer::new(false);
+        let t0 = std::time::Instant::now();
+        for i in 0..300 {
+            r.render(p, i as f64 / 30.0, 1920);
+        }
+        eprintln!("PERF {name}: drawing alone {:.1} s, of which waiting for the video {:.1} s", t0.elapsed().as_secs_f64(), r.take_waited().as_secs_f64());
+        let t0 = std::time::Instant::now();
+        export_to(p, &d.join("out.mp4"), ExportKind::Mp4 { crf: 20 }, None, 1.0, None, &ExportJob::new(d.join("out.mp4"))).unwrap();
+        eprintln!("PERF {name}: whole export {:.1} s", t0.elapsed().as_secs_f64());
+    }
+}

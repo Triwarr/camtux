@@ -70,6 +70,9 @@ jobs:
           export CAMTUX_SOUND_TEST=1
           cargo test --release player:: -- --nocapture --test-threads=1
           cargo test --release preview_speed -- --nocapture
+          export CAMTUX_PERF_EXPORT=1
+          cargo test --release export_speed -- --nocapture
+          cargo test --release a_graphics_card -- --nocapture
           cargo test --release record_screen -- --nocapture
           cargo test --release recorded_sound -- --nocapture
       - name: Everything

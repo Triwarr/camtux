@@ -19,6 +19,20 @@ Click the red **Record** button, then **Start recording**. Stop with **Ctrl+Shif
 </details>
 
 <details>
+<summary><b>Can I pause a recording?</b></summary>
+
+Yes: **Pause** beside the red button, or **Ctrl+Shift+F10** (on a Mac **Option+Cmd+2**). More: [Record your screen](2-record/screen.md)
+
+</details>
+
+<details>
+<summary><b>How do I show the shortcuts that I press?</b></summary>
+
+Tick **Show keyboard shortcuts** in the recording window. What you type is never written down. More: [Show the keys you press](2-record/keys.md)
+
+</details>
+
+<details>
 <summary><b>How do I cut out a piece?</b></summary>
 
 Hold **Shift** and drag over it in the row of times above the tracks, then click **Ripple cut**. More: [Cut and trim](3-edit/cut.md)
@@ -29,6 +43,13 @@ Hold **Shift** and drag over it in the row of times above the tracks, then click
 <summary><b>How do I make an MP4 of it?</b></summary>
 
 Click **Export** at the top right, then **Choose file and export…**. More: [Export a video](7-export-save/export.md)
+
+</details>
+
+<details>
+<summary><b>My video is too big for Discord.</b></summary>
+
+**Export**, then **Discord 10 MB** (or 25 MB). CamTux works out the best picture that fits. More: [Export a video](7-export-save/export.md)
 
 </details>
 
@@ -84,7 +105,7 @@ They were moved or renamed. Right-click the file under **Media** and choose **Lo
 <details>
 <summary><b>Can I make an upright video for TikTok or Shorts?</b></summary>
 
-Yes: click the size at the top right and choose **Vertical**. More: [Upright, square or 4K](3-edit/project-size.md)
+Yes: **Export › Vertical 9:16** makes one of the video you have. To edit upright from the start, click the size at the top right and choose **Vertical**. More: [Export a video](7-export-save/export.md), [Upright, square or 4K](3-edit/project-size.md)
 
 </details>
 
@@ -139,7 +160,8 @@ Your screen, voice, computer sound and camera.
 
 - [Record your screen](2-record/screen.md)
 - [Microphone, computer sound and camera](2-record/voice-sound-camera.md)
-- [Start and stop from any program](2-record/shortcut.md)
+- [Start, pause and stop from any program](2-record/shortcut.md)
+- [Show the keys you press](2-record/keys.md)
 - [Record a voice-over](2-record/narration.md)
 
 ### ✂️ [Edit](3-edit/README.md)
@@ -184,6 +206,7 @@ Make a video of it, and keep your project safe.
 
 - [Export a video](7-export-save/export.md)
 - [Save your project, or take it with you](7-export-save/save-project.md)
+- [Begin every video the same way](7-export-save/templates.md)
 
 ### 🛟 [When something is wrong](8-help/README.md)
 

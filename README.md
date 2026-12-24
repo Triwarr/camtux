@@ -27,7 +27,8 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 ## Highlights
 
 - **Record** the screen on Linux (Wayland or X11), Windows or a Mac, together with the microphone,
-  system audio and webcam. Each source gets its own track, ready to edit.
+  system audio and webcam. Pause whenever you like, and show the shortcuts you press.
+  Each source gets its own track, ready to edit.
 - **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
   markers, undo, autosave and crash recovery.
 - **Make it clear**: callouts and speech bubbles, arrows and highlights, an animated
@@ -35,7 +36,8 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 - **Sound right**: volume points, noise removal, levelling, auto-duck music under speech,
   and automatic silence removal.
 - **Caption it**: caption clips, SRT import and export, and local auto captions with Whisper.
-- **Export** to MP4, WebM, GIF, MP3, M4A, OGG, FLAC or WAV. What you see in the preview is
+- **Export** for YouTube, Discord or a phone with one click, or to MP4, WebM, GIF, MP3, M4A,
+  OGG, FLAC or WAV, on the graphics card where it can. What you see in the preview is
   exactly what you get.
 
 ## Download
@@ -87,10 +89,10 @@ projects. CamTux never sends anything by itself.
   </tr>
   <tr>
     <td><img src="docs/shots/audio.png" alt="Audio panel"><br><b>Audio</b>: speed, auto-duck, silence removal, separate audio</td>
-    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: screen or area, mic, system audio, webcam, countdown</td>
+    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: screen or area, mic, system audio, webcam, keyboard shortcuts, pause</td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/shots/export.png" alt="Export dialog" width="45%"><br><b>Export</b>: video or audio only, size, quality, loudness normalisation, selected range</td>
+    <td colspan="2" align="center"><img src="docs/shots/export.png" alt="Export dialog" width="45%"><br><b>Export</b>: ready-made for YouTube, Discord and phones, or your own settings; graphics card; several at once</td>
   </tr>
 </table>
 
@@ -102,7 +104,9 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 **Recording**
 - Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen)
 - Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
-- **`Ctrl+Shift+F9`** starts and stops a recording in any program (X11 and Windows; `Shift+Command+2` on a Mac; on Wayland bind `camtux --toggle-record` to a key)
+- **Pause and go on**: picture, sound, camera and pointer stop together, and each is one file without a gap afterwards
+- **Shows your keyboard shortcuts** as keycaps, if you want it: only shortcuts and keys like F5, never what you type, and nothing during a pause
+- **`Ctrl+Shift+F9`** starts and stops a recording in any program, **`Ctrl+Shift+F10`** pauses it (X11 and Windows; `Shift+Command+2` and `Option+Command+2` on a Mac; on Wayland bind `camtux --toggle-record` and `camtux --pause-record` to keys)
 - Hard to lose: a recorder that stops is started again, a microphone that is unplugged doesn't end the recording,
   the computer stays awake, and what was recorded before a crash or power cut is offered at the next start
 - On X11, Windows and Mac a cursor log is recorded too, for cursor effects and click sounds (on X11 also an editable cursor)
@@ -120,6 +124,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Clip speed 10–1600 % (picture, and sound with its pitch kept), freeze frame (`F`)
 - Edit while it plays: picture and sound follow at once
 - J/K/L shuttle, frame stepping, undo/redo, autosave with crash recovery, recent projects
+- **Templates**: your intro, outro, logo and music, with a place for the next recording
+- Nothing is lost by accident: a warning before saving over a project that was changed elsewhere, and when it is open twice
 - Splits, cuts and trims keep every animation on its original curve
 
 **Video**
@@ -133,6 +139,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - HDR videos from phones are shown and exported in ordinary colours
 - Annotations: text, titles, typewriter text, lower thirds, captions, arrows, lines, rectangles, ellipses, highlight, spotlight, blur
 - **Callouts**: speech bubble, thought cloud, burst, banner, ribbon, sticky note and more, with a draggable tail
+- **Styles**: keep the font, colours, padding and corners of a text under a name, for callouts, captions and keycaps
 - Text in any script, also right to left, with emoji in the middle of it
 - **Emoji**: the full [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) set, searchable
 - **Library** of animated titles, lower thirds, chapters, calls to action, intros and outros, plus your own saved assets
@@ -155,7 +162,10 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper); nothing leaves your computer
 
 **Export**
+- **Ready-made**: YouTube 1080p and 4K, Discord under 10 or 25 MB, Vertical 9:16 with a choice of what is in the picture
 - Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF, at 100/75/50/25 % size
+- **On the graphics card** where it can: NVENC, VAAPI, Quick Sync, AMF, VideoToolbox, tried out first, with the processor as the fallback. Pictures are drawn by several processor cores at a time
+- **A queue**: several projects, sizes, or a file for each part between the markers, while you go on editing
 - Audio: MP3, M4A, OGG, FLAC, WAV
 - **A whole project in one file**: *File › Save a copy with all media* puts the project and every video, sound and picture
   in one `.camtux` file, as a backup or to take to another computer (a zip file inside; an ordinary project file stays small)
@@ -198,13 +208,14 @@ Download the disk image from the Releases page. To build it yourself: install Ru
 (`brew install ffmpeg`) and run `cargo run --release`. `packaging/macos` has the scripts that build
 the app: `ffmpeg.sh` (its own ffmpeg) and `bundle.sh` (CamTux.app and the disk image).
 
-### Start/stop recording from any program
+### Start, pause and stop recording from any program
 
-`Ctrl+Shift+F9` does it on X11 and Windows while CamTux is open, `Shift+Command+2` on a Mac. Wayland doesn't let programs
+`Ctrl+Shift+F9` does it on X11 and Windows while CamTux is open, `Shift+Command+2` on a Mac (pause: `Ctrl+Shift+F10`, `Option+Command+2`). Wayland doesn't let programs
 have such keys: add a custom shortcut in your desktop settings that runs:
 
 ```
 camtux --toggle-record
+camtux --pause-record
 ```
 
 ## Keyboard shortcuts
@@ -224,7 +235,7 @@ camtux --toggle-record
 | F | Freeze frame (3 s) |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+wheel | Zoom the timeline |
-| Ctrl+Shift+F9 | Start / stop recording, in any program |
+| Ctrl+Shift+F9 / Ctrl+Shift+F10 | Start or stop / pause a recording, in any program |
 | Ctrl+R / Ctrl+I / Ctrl+E | Record / import / export |
 | Ctrl+S / Ctrl+O / Ctrl+N | Save / open / new project |
 
@@ -247,12 +258,15 @@ double-click a point to remove it.
 | `studio.rs` | Library, Behaviors, Animations, Cursor and Narration panels |
 | `transitions.rs` | Transition engine: motion, reveal masks, layer effects, colour dips, preview tiles |
 | `preview.rs` | Background threads rendering preview frames: quick ones for scrubbing and playback, exact ones when the playhead rests |
-| `update.rs` | Updates from GitHub releases: check, download, checksum, install, restart |
+| `update.rs` | Updates from GitHub releases: check, download, signature and checksum, install, restart |
 | `proxy.rs` | Preview copies of videos: built in the background, cached, cleaned up |
-| `export/` | Exports (`video.rs`), the sound mix as an ffmpeg graph (`mix.rs`), click sounds (`clicks.rs`), the sound of playback (`heard.rs`) |
+| `export/` | Exports (`video.rs`), drawing with several cores (`drawing.rs`), the graphics card's encoders (`encoder.rs`), ready-made ones (`presets.rs`), the sound mix as an ffmpeg graph (`mix.rs`), click sounds (`clicks.rs`), the sound of playback (`heard.rs`) |
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
+| `record_pause.rs` | Pausing: the clock that stands still, and joining the pieces |
+| `keys.rs` | Keyboard shortcuts: noting them (and only them), and showing them |
+| `styles.rs`, `templates.rs` | Saved looks of texts; projects as templates |
 | `record_win.rs` | Windows recorders (gdigrab, WASAPI capture helper, DirectShow), toggle shortcut |
 | `record_mac.rs`, `mac.rs` | Mac recorders (AVFoundation), and what CamTux asks of macOS: permissions, the shortcut, files from the Finder |
 | `sound_card.rs` | Recording sound on Windows and the Mac: WASAPI and CoreAudio |
@@ -291,6 +305,10 @@ CAMTUX_TESTMEDIA=/dir/with/clip.mp4+song.mp3+logo.png+gap.mp3 cargo test --relea
 ```
 
 GitHub Actions runs clippy and the full suite on every push.
+
+Releases are signed as soon as `assets/update.pub` holds a key: the owner makes it once with
+`tools/signing-key.sh`, and the release workflow signs `SHA256SUMS.txt` with the secret `MINISIGN_KEY`.
+Check one yourself with `minisign -V -p assets/update.pub -m SHA256SUMS.txt`.
 
 ## License
 

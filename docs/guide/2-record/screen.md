@@ -16,7 +16,13 @@ To stop, press **Ctrl+Shift+F9** in any program (on a Mac **Shift+Cmd+2**), or c
 Each part (screen, voice, computer sound, camera) gets a track of its own, so you can change one without the others.
 
 > [!NOTE]
-> **Linux with Wayland:** your desktop asks which screen or window CamTux may record. The shortcut doesn't work there by itself: see [Start and stop from any program](shortcut.md).
+> **Linux with Wayland:** your desktop asks which screen or window CamTux may record. The shortcut doesn't work there by itself: see [Start, pause and stop from any program](shortcut.md).
+
+## Pause
+
+Click **Pause** beside the red button, or press **Ctrl+Shift+F10** in any program (on a Mac **Option+Cmd+2**). Nothing is recorded until you click **Go on** or press it again: no picture, no sound, no keys. In the video there is no gap.
+
+<img src="../images/paused.png" alt="The Stop and Go on buttons while a recording is paused" width="620">
 
 ## Where are my recordings?
 

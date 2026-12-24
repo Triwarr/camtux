@@ -275,6 +275,12 @@ jobs:
     outputs:
       run: ${{ steps.find.outputs.run }}
     steps:
+      # (nothing is published that nobody could update to)
+      - uses: actions/checkout@v4
+      - name: Is there a key to sign with?
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: bash tools/sign-release.sh - - check
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
@@ -314,6 +320,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -328,6 +335,7 @@ jobs:
           MAC="\`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications"
           [ -f "dist/CamTux-$V-macos.dmg" ] || MAC="on its way: it is added here as soon as it is ready"
           (cd dist && sha256sum * > SHA256SUMS.txt)
+          bash tools/sign-release.sh dist/SHA256SUMS.txt "$V"
           {
             echo "## Downloads"
             echo
@@ -361,6 +369,7 @@ jobs:
       - name: Add it to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
         run: |
           set -euo pipefail
           TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -368,9 +377,10 @@ jobs:
           test -f "dist/CamTux-$V-macos.dmg"
           gh release download "$TAG" -p SHA256SUMS.txt -D .
           (cd dist && sha256sum "CamTux-$V-macos.dmg") >> SHA256SUMS.txt
+          bash tools/sign-release.sh SHA256SUMS.txt "$V"
           # the package first: its checksum is of no use without it
           gh release upload "$TAG" "dist/CamTux-$V-macos.dmg"
-          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" SHA256SUMS.txt* --clobber
           gh release view "$TAG" --json body -q .body > notes.md
           sed -i "s/on its way: it is added here as soon as it is ready/\`CamTux-$V-macos.dmg\`: open it, drag CamTux to Applications/" notes.md
           gh release edit "$TAG" --notes-file notes.md

@@ -6,6 +6,8 @@ mod edit;
 mod exporting;
 mod files;
 mod frame;
+mod guard;
+mod queue;
 mod import;
 mod playback;
 mod recording;
@@ -101,6 +103,8 @@ pub enum Pending {
     New,
     Open,
     OpenPath(PathBuf),
+    /// Begin a new project from this template.
+    Template(PathBuf),
     Quit,
 }
 
@@ -265,6 +269,22 @@ pub struct App {
     window: Option<Parent>,
     /// The clip that Properties was last drawn for.
     props_of: Option<Id>,
+    /// The project's file: the sign that it is open here, what it was like
+    /// when it was read, and what there is to ask about it.
+    mine: Option<guard::Mine>,
+    disk: Option<guard::Stamp>,
+    clash: Option<guard::Clash>,
+    /// Saved looks for texts, and the name one is being saved under.
+    pub styles: crate::styles::Styles,
+    pub style_name: Option<String>,
+    pub template_save: Option<crate::templates::SaveAs>,
+    /// Which videos have a log of shortcuts.
+    pub keys_known: HashMap<PathBuf, bool>,
+    /// How keys are shown: also Enter and the arrows, and for how long.
+    pub keys_all: bool,
+    pub keys_secs: f64,
+    /// The tall picture in the export window: what it shows, and the picture.
+    pub(crate) tall_shot: exporting::TallShot,
     quit_export: bool,
     /// Where the picture is on the screen.
     pub canvas_rect: Option<egui::Rect>,
@@ -283,7 +303,7 @@ pub struct App {
     /// it, and the places of those that are there.
     import_nth: Option<(u64, usize)>,
     media_order: std::collections::HashMap<Id, (u64, usize)>,
-    hotkey_rx: Receiver<()>,
+    hotkey_rx: Receiver<crate::system::Hot>,
     screens: Vec<crate::system::Screen>,
     /// Recordings that were never finished.
     pub leftovers: Vec<RecordedFiles>,
@@ -417,6 +437,12 @@ pub struct App {
 
     pub export_dialog: Option<ExportDialog>,
     pub export_job: Option<ExportJob>,
+    /// Exports that wait for their turn, and those before the one that runs.
+    queue: std::collections::VecDeque<queue::Order>,
+    exported: Vec<queue::Done>,
+    /// The graphics card's encoder, once that is known (None in it: none).
+    card: Option<Option<&'static str>>,
+    card_rx: Option<Receiver<Option<&'static str>>>,
     pub project_dialog: bool,
     pub error: Option<String>,
     pub status: String,
@@ -544,6 +570,16 @@ impl App {
             type_into: None,
             window: Parent::of(cc),
             props_of: None,
+            mine: None,
+            disk: None,
+            clash: None,
+            styles: crate::styles::Styles::load(),
+            style_name: None,
+            template_save: None,
+            keys_known: HashMap::new(),
+            keys_all: false,
+            keys_secs: 1.5,
+            tall_shot: Default::default(),
             quit_export: false,
             canvas_rect: None,
             rec_done: None,
@@ -661,6 +697,10 @@ impl App {
             title: String::new(),
             export_dialog: None,
             export_job: None,
+            queue: Default::default(),
+            exported: vec![],
+            card: None,
+            card_rx: None,
             project_dialog: false,
             error: None,
             status: String::new(),
