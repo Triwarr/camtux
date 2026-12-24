@@ -6,7 +6,7 @@
 
 <img src="../images/record-window.png" alt="The New recording window with numbers" width="432">
 
-2. **What** (1): choose a screen, or **An area** to record only a part. For an area, draw it on the picture of your screen.
+2. **What** (1): choose a screen, or **An area** to record only a part. How that works is under *Record a part of the screen* below.
 3. Choose what else to record: your **microphone** (2), the **sound of the computer** (3), and your **camera** (4).
 4. **Countdown** (5) is the time you have before it starts.
 5. Click **Start recording** (6).
@@ -17,6 +17,30 @@ Each part (screen, voice, computer sound, camera) gets a track of its own, so yo
 
 > [!NOTE]
 > **Linux with Wayland:** your desktop asks which screen or window CamTux may record. The shortcut doesn't work there by itself: see [Start, pause and stop from any program](shortcut.md).
+
+## Record a part of the screen
+
+1. Under **What**, choose **An area**.
+2. Click **Choose on the screen…**. CamTux steps aside, and shows a red frame on your screen.
+
+<img src="../images/area.png" alt="The red frame on the screen, with the buttons below" width="700">
+
+3. Put the frame in the right place:
+   - Drag **inside** it to move it. Its size stays.
+   - Drag an **edge** or a **corner** for another size.
+   - Drag **beside** it to draw a new one.
+4. Click **Use this area**, or press **Enter**.
+
+You need exactly 1920 × 1080? Choose it under **Size**, or type the numbers, and then only move the frame.
+
+## Keep your settings
+
+Do you often record in the same way? Set everything as you like it, click **Save…** beside **Preset**, and type a name.
+
+<img src="../images/preset.png" alt="The menu of a preset: update, rename, delete" width="560">
+
+- Next time, choose it there. Or start at once: **Record › Start with a preset**.
+- Changed something? Click **⋯**: **Update** keeps it under the same name. You can also rename or delete it there.
 
 ## Pause
 

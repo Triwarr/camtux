@@ -6,7 +6,9 @@ mod edit;
 mod exporting;
 mod files;
 mod frame;
+mod area;
 mod guard;
+mod rec_presets;
 mod queue;
 mod import;
 mod playback;
@@ -256,7 +258,10 @@ pub struct App {
     pub hold_step: bool,
     /// A picture of the desktop to choose an area on, and what it shows.
     area_shot: Option<(egui::TextureHandle, (i32, i32, u32, u32))>,
-    area_rx: Option<Receiver<Result<record::DesktopPicture, String>>>,
+    area_rx: Option<Receiver<Result<area::Pictures, String>>>,
+    area_pick: Option<area::Pick>,
+    rec_presets: rec_presets::RecPresets,
+    rec_naming: Option<rec_presets::Naming>,
     /// What was chosen for the last export, and when it began.
     last_export: Option<ExportDialog>,
     export_began: Option<Instant>,
@@ -564,6 +569,9 @@ impl App {
             hold_step: false,
             area_shot: None,
             area_rx: None,
+            area_pick: None,
+            rec_presets: rec_presets::RecPresets::load(),
+            rec_naming: None,
             last_export: Settings::load().export,
             export_began: None,
             after_typing: None,

@@ -1,6 +1,8 @@
 //! Windows recorders.
 //!
-//! * Screen: ffmpeg `gdigrab` (the whole desktop or an area), cursor drawn in.
+//! * Screen: ffmpeg `ddagrab` (Windows' desktop duplication, which hands over
+//!   what the graphics card shows), or `gdigrab` where that doesn't work and
+//!   for several screens at once. Cursor drawn in.
 //! * Microphone and system audio: CamTux's own WASAPI capture helper
 //!   (`camtux --capture-audio …`, a second copy of this program). System
 //!   audio is WASAPI loopback of an output device. The helper behaves like
@@ -11,7 +13,7 @@
 //!   sounds.
 
 pub use crate::sound_card::{list_mics, list_outputs};
-use super::{audio_cmd, CAMERA_ENCODER, Pace, Plan, RecordSettings, Recording, SCREEN_ENCODER, Source, begin, ff, mp4_flags, new_dir};
+use super::{audio_cmd, CAMERA_ENCODER, Pace, Plan, RecordSettings, Recording, Source, begin, ff, mp4_flags, new_dir, screen};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -108,8 +110,83 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f32, f32), pace:
     })
 }
 
-/// Start everything.
-pub fn start(settings: &RecordSettings) -> Result<Recording> {
+/// A part of one screen, as Windows' desktop duplication knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Quick {
+    /// The graphics card, and which of its screens.
+    card: u32,
+    screen: u32,
+    /// Its corner on that screen, and its size.
+    part: (i32, i32, i32, i32),
+}
+
+/// A screen as a graphics card has it: the card, its number there, and its
+/// place on the desktop.
+type Output = (u32, u32, (i32, i32, i32, i32));
+
+/// All of them. Those that are turned are left out: their pictures lie on their
+/// side.
+fn outputs() -> Vec<Output> {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut v = vec![];
+    // SAFETY: plain queries; the objects release themselves.
+    unsafe {
+        let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return v };
+        for card in 0..16 {
+            let Ok(a) = f.EnumAdapters(card) else { break };
+            for screen in 0..16 {
+                let Ok(o) = a.EnumOutputs(screen) else { break };
+                let Ok(d) = o.GetDesc() else { continue };
+                let r = d.DesktopCoordinates;
+                if d.AttachedToDesktop.as_bool() && (d.Rotation == DXGI_MODE_ROTATION_IDENTITY || d.Rotation == DXGI_MODE_ROTATION_UNSPECIFIED) {
+                    v.push((card, screen, (r.left, r.top, r.right - r.left, r.bottom - r.top)));
+                }
+            }
+        }
+    }
+    v
+}
+
+/// The part (x, y, w, h) of the desktop on the one screen that has all of it.
+fn quick(outputs: &[Output], (x, y, w, h): (i32, i32, i32, i32)) -> Option<Quick> {
+    outputs.iter().find(|(_, _, s)| x >= s.0 && y >= s.1 && x + w <= s.0 + s.2 && y + h <= s.1 + s.3).map(|(card, screen, s)| Quick { card: *card, screen: *screen, part: (x - s.0, y - s.1, w, h) })
+}
+
+impl Quick {
+    /// ffmpeg's options up to the encoder. `more`: the filters after it.
+    fn input(&self, fps: u32, more: &str) -> Vec<String> {
+        let (x, y, w, h) = self.part;
+        let source = format!("ddagrab=output_idx={}:draw_mouse=1:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y},hwdownload,format=bgra,{more}[v]", self.screen);
+        ["-init_hw_device", &format!("d3d11va=screen:{}", self.card), "-filter_hw_device", "screen", "-filter_complex", &source, "-map", "[v]"].iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Does it work here? (Not over a remote desktop, on a computer without
+    /// a proper graphics card, or with an old ffmpeg.) Asked once.
+    fn works(&self) -> bool {
+        type Tried = std::collections::HashMap<(u32, u32), bool>;
+        static TRIED: std::sync::Mutex<Option<Tried>> = std::sync::Mutex::new(None);
+        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        *t.get_or_insert_default().entry((self.card, self.screen)).or_insert_with(|| {
+            let mut c = crate::media::ffmpeg();
+            c.args(self.input(30, "null")).args(["-frames:v", "5", "-f", "null", "-"]);
+            let r = crate::media::output_within(c, Duration::from_secs(8));
+            let why = r.as_ref().err().map(|e| e.to_string().lines().next().unwrap_or("").to_string()).unwrap_or_default();
+            crate::log::note(format!("desktop duplication of screen {}.{}: {}", self.card, self.screen, if r.is_ok() { "works".into() } else { format!("doesn't work ({why})") }));
+            r.is_ok()
+        })
+    }
+}
+
+/// Find out before a recording begins how its screen can be recorded.
+pub(super) fn try_quick(settings: &RecordSettings) {
+    if let Some(q) = quick(&outputs(), capture_area(virtual_screen(), settings.region.area())) {
+        q.works();
+    }
+}
+
+/// Start everything. `safe`: the plain way, which works everywhere.
+pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
     let dir = new_dir(settings)?;
     let mut plans: Vec<Plan> = vec![];
     let mut cursor = None;
@@ -117,12 +194,25 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     let fps = settings.fps.clamp(5, 120);
     if settings.record_screen {
         let (x, y, w, h) = capture_area(virtual_screen(), settings.region.area());
+        let size = (w as u32, h as u32);
+        let duplicate = quick(&outputs(), (x, y, w, h)).filter(|q| !safe && q.works());
+        let (plain, enc, starts) = (screen::plain(size.0, size.1, fps), if safe { screen::plain(size.0, size.1, fps) } else { screen::best(size.0, size.1, fps) }, screen::Starts::default());
+        crate::log::note(format!("screen: {w}×{h} at {fps}, {}, {}", if duplicate.is_some() { "desktop duplication" } else { "gdigrab" }, enc.name));
         let make = move |out: &Path| {
             let mut c = ff();
-            c.args(["-f", "gdigrab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
+            // (also after a question of Windows itself, during which nobody
+            // may see the screen)
+            let again = starts.hurried();
+            if let Some(q) = duplicate.filter(|_| !again) {
+                c.args(&enc.before).args(q.input(fps, &enc.filter())).args(&enc.args).args(["-flush_packets", "1", "-movflags", mp4_flags()]).arg(out);
+                return c;
+            }
+            let enc = if again { &plain } else { &enc };
+            c.args(&enc.before).args(["-f", "gdigrab", "-draw_mouse", "1", "-framerate", &fps.to_string()])
                 .args(["-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &format!("{w}x{h}")])
                 .args(["-i", "desktop"])
-                .args(SCREEN_ENCODER)
+                .args(["-vf", &enc.filter()])
+                .args(&enc.args)
                 .args(["-flush_packets", "1", "-movflags", mp4_flags()])
                 .arg(out);
             c
@@ -249,6 +339,30 @@ mod tests {
         assert_eq!(super::capture_area(desk, Some((5000, 5000, 400, 400))), (1904, 1064, 16, 16));
     }
 
+    #[test]
+    fn an_area_is_looked_for_on_one_screen() {
+        // a 4K screen, a Full HD one to its right on another card
+        let all = [(0, 0, (0, 0, 3840, 2160)), (1, 0, (3840, 0, 1920, 1080))];
+        let of = |a| super::quick(&all, a).map(|q| (q.card, q.screen, q.part));
+        assert_eq!(of((0, 0, 3840, 2160)), Some((0, 0, (0, 0, 3840, 2160))));
+        assert_eq!(of((4000, 100, 800, 600)), Some((1, 0, (160, 100, 800, 600))));
+        // across both, or the whole desktop
+        assert_eq!(of((3000, 0, 1920, 1080)), None);
+        assert_eq!(of((0, 0, 5760, 2160)), None);
+        // what Windows says of this computer agrees with what we know of it
+        let screens = crate::system::screens();
+        let o = super::outputs();
+        eprintln!("SCREENS {screens:?} OUTPUTS {o:?}");
+        assert!(o.iter().all(|o| screens.iter().any(|s| (s.area.0, s.area.1, s.area.2 as i32, s.area.3 as i32) == o.2)));
+        // ffmpeg knows all of these options (it may still have no card for it)
+        let q = super::Quick { card: 0, screen: 0, part: (0, 0, 640, 480) };
+        let mut c = crate::media::ffmpeg();
+        c.args(q.input(60, "null")).args(["-frames:v", "3", "-f", "null", "-"]);
+        let said = c.output().map(|o| String::from_utf8_lossy(&o.stderr).to_string()).unwrap();
+        eprintln!("DUPLICATION works: {}; {said}", q.works());
+        assert!(!said.contains("not found") && !said.contains("Error parsing a filter") && !said.contains("Unrecognized"), "{said}");
+    }
+
     /// The toggle shortcut reaches a running CamTux, and says when none runs.
     #[test]
     fn toggle_messages_arrive() {
@@ -284,7 +398,7 @@ mod tests {
             Err(e) => eprintln!("no audio device on this machine: {e:#}"),
         }
         let s = super::RecordSettings { mic: None, system_audio: false, countdown: 0, out_root: std::env::temp_dir().join("camtux-rec"), ..Default::default() };
-        let r = super::start(&s).expect("start");
+        let r = crate::record::start(&s).expect("start");
         std::thread::sleep(std::time::Duration::from_secs(3));
         let t0 = std::time::Instant::now();
         let f = r.stop();

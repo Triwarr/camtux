@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "camtux"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -650,6 +650,7 @@ dependencies = [
  "unicode-bidi",
  "wayland-backend",
  "wayland-client",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "x11rb 0.14.0",

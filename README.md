@@ -89,7 +89,7 @@ projects. CamTux never sends anything by itself.
   </tr>
   <tr>
     <td><img src="docs/shots/audio.png" alt="Audio panel"><br><b>Audio</b>: speed, auto-duck, silence removal, separate audio</td>
-    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: screen or area, mic, system audio, webcam, keyboard shortcuts, pause</td>
+    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: presets, screen or area, mic, system audio, webcam, keyboard shortcuts, pause</td>
   </tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/shots/export.png" alt="Export dialog" width="45%"><br><b>Export</b>: ready-made for YouTube, Discord and phones, or your own settings; graphics card; several at once</td>
@@ -102,6 +102,9 @@ Feature ideas come from Camtasia, CapCut, Premiere and DaVinci Resolve. Every li
 is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpeg filters).
 
 **Recording**
+- **Recording presets**: all settings under a name, to choose or start with one click
+- An area is drawn, moved and resized on the screen itself, or on a small picture of it
+- 4K at 60 pictures a second: desktop duplication on Windows, and the graphics card's encoder for large screens
 - Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen)
 - Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
 - **Pause and go on**: picture, sound, camera and pointer stop together, and each is one file without a gap afterwards
@@ -264,10 +267,11 @@ double-click a point to remove it.
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
+| `record_screen.rs` | How a screen is encoded while it is recorded: the processor, or the graphics card for large ones |
 | `record_pause.rs` | Pausing: the clock that stands still, and joining the pieces |
 | `keys.rs` | Keyboard shortcuts: noting them (and only them), and showing them |
 | `styles.rs`, `templates.rs` | Saved looks of texts; projects as templates |
-| `record_win.rs` | Windows recorders (gdigrab, WASAPI capture helper, DirectShow), toggle shortcut |
+| `record_win.rs` | Windows recorders (desktop duplication or gdigrab, WASAPI capture helper, DirectShow), toggle shortcut |
 | `record_mac.rs`, `mac.rs` | Mac recorders (AVFoundation), and what CamTux asks of macOS: permissions, the shortcut, files from the Finder |
 | `sound_card.rs` | Recording sound on Windows and the Mac: WASAPI and CoreAudio |
 | `choose.rs` | Choosing files: the desktop's file window, `zenity`, or CamTux's own where a Linux desktop has none |

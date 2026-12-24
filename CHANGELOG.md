@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.17.0 — 2026-12-24
+
+**Smooth recording of 4K screens, recording presets, and a frame you can move.**
+([#6](https://github.com/Triwarr/camtux/issues/6), [#7](https://github.com/Triwarr/camtux/issues/7),
+[#8](https://github.com/Triwarr/camtux/issues/8))
+
+Large screens at 60 pictures a second
+- **Windows**: the screen is taken over from the graphics card (desktop duplication) instead of being copied by the
+  processor, which reached only about 16 pictures a second on a 4K screen. Where that doesn't work, for example over
+  a remote desktop, and for several screens at once, it goes the old way
+- **All systems**: above Full HD at 60 the graphics card encodes the recording if it can. Otherwise the processor
+  does, with a quicker setting on computers that need it
+- **Linux with Wayland**: the colours of the picture are converted by several processor cores. One alone couldn't keep
+  up with a 4K screen at 60
+- If far fewer pictures were recorded than you asked for, CamTux says so afterwards, and the log has the numbers
+
+Recording window
+- **Presets**: keep all recording settings under a name; update, rename and delete them. *Record › Start with a preset*
+  begins at once
+- **The area**: drag inside the frame to move it and keep its size, drag its edges for another size, or drag beside it
+  to draw a new one. *Size* has the usual ones
+- **Choose on the screen…** shows the frame on your screens in their real size
+
 ## 0.16.0 — 2026-12-24
 
 **Pause a recording, export in one click, and show the keys you press.**

@@ -23,6 +23,7 @@ impl App {
         self.pack_windows(ctx);
         self.template_window(ctx);
         self.clash_window(ctx);
+        self.area_windows(ctx);
         self.tutorial_window(ctx);
         self.guide_window(ctx);
         self.update_window(ctx);

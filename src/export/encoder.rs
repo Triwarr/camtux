@@ -184,6 +184,30 @@ pub fn hardware(size: (u32, u32, u32)) -> Option<Engine> {
     e
 }
 
+/// What comes before the input, after the last filter, and as the encoder, and
+/// what it is called.
+pub type ForScreen = (Vec<String>, String, Vec<String>, &'static str);
+
+/// The graphics card for a screen that is being recorded: it has to keep up,
+/// so it takes less care.
+pub fn card_for_screen(size: (u32, u32, u32)) -> Option<ForScreen> {
+    let e = hardware(size)?;
+    let mut a: Vec<String> = e
+        .args(20, size)
+        .into_iter()
+        .map(|s| match (&e, s.as_str()) {
+            (Engine::Nvenc, "p5") => "p3".into(),
+            (Engine::Qsv, "medium") => "veryfast".into(),
+            (Engine::Amf, "quality") => "speed".into(),
+            _ => s,
+        })
+        .collect();
+    // pictures that refer to later ones would make it wait, and pieces of a
+    // paused recording couldn't be joined
+    a.extend(["-bf".into(), "0".into()]);
+    Some((e.before(), e.filter().to_string(), a, e.name()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

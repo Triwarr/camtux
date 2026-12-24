@@ -11,7 +11,7 @@
 //! macOS asks the user before a program may see the screen, the microphone or
 //! the camera: that is settled before a recording starts.
 
-use super::{CAMERA_ENCODER, DesktopPicture, Pace, Plan, RecordSettings, Recording, Region, SCREEN_ENCODER, Source, audio_cmd, begin, ff, mp4_flags, new_dir};
+use super::{CAMERA_ENCODER, DesktopPicture, Pace, Plan, RecordSettings, Recording, Region, Source, audio_cmd, begin, ff, mp4_flags, new_dir, screen};
 pub use crate::sound_card::{list_mics, list_outputs};
 use crate::system::Screen;
 use anyhow::Result;
@@ -112,7 +112,7 @@ fn cursor_logger(path: PathBuf, stop: Arc<AtomicBool>, origin: (f64, f64), scale
 
 /// Start everything. (Waits while macOS asks its questions, so not on the
 /// window's thread.)
-pub fn start(settings: &RecordSettings) -> Result<Recording> {
+pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
     use crate::mac::{Ask, may};
     if settings.record_screen && !crate::mac::may_see_screen() {
         anyhow::bail!(
@@ -146,12 +146,15 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             let _ = std::fs::remove_dir_all(&dir);
             anyhow::bail!("No screen could be found to record.");
         };
-        let mut enc: Vec<String> = SCREEN_ENCODER.iter().map(|s| s.to_string()).collect();
-        enc[1] = format!("crop={w}:{h}:{x}:{y},{}", enc[1]);
+        let (w0, h0) = (w as u32, h as u32);
+        let (plain, enc, starts) = (screen::plain(w0, h0, fps), if safe { screen::plain(w0, h0, fps) } else { screen::best(w0, h0, fps) }, screen::Starts::default());
+        crate::log::note(format!("screen: {w}×{h} at {fps}, AVFoundation, {}", enc.name));
         let make = move |out: &Path| {
             let mut c = ff();
-            c.args(["-f", "avfoundation", "-capture_cursor", "1", "-framerate", &fps.to_string(), "-pixel_format", "bgr0", "-i", &format!("Capture screen {n}:none")])
-                .args(&enc)
+            let enc = if starts.hurried() { &plain } else { &enc };
+            c.args(&enc.before).args(["-f", "avfoundation", "-capture_cursor", "1", "-framerate", &fps.to_string(), "-pixel_format", "bgr0", "-i", &format!("Capture screen {n}:none")])
+                .args(["-vf", &format!("crop={w}:{h}:{x}:{y},{}", enc.filter())])
+                .args(&enc.args)
                 .args(["-r", &fps.to_string(), "-flush_packets", "1", "-movflags", mp4_flags()])
                 .arg(out);
             c
@@ -200,11 +203,28 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     }
 }
 
+/// A picture of screen `i`.
+fn screenshot(i: usize) -> Option<tiny_skia::Pixmap> {
+    let png = std::env::temp_dir().join(format!("camtux-screen-{}-{i}.png", std::process::id()));
+    let ok = crate::proc::command("screencapture").args(["-x", "-D", &(i + 1).to_string()]).arg(&png).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    let pic = ok.then(|| tiny_skia::Pixmap::load_png(&png).ok()).flatten();
+    let _ = std::fs::remove_file(&png);
+    pic
+}
+
+fn may_look() -> Result<(), String> {
+    if crate::mac::may_see_screen() { Ok(()) } else { Err("Switch on CamTux in System Settings › Privacy & Security › Screen & System Audio Recording, then open it again".into()) }
+}
+
+/// Each screen as it is now, in its real size.
+pub fn pictures_of_screens() -> Result<Vec<DesktopPicture>, String> {
+    may_look()?;
+    crate::system::screens().iter().enumerate().map(|(i, s)| screenshot(i).map(|p| (p.width() as usize, p.height() as usize, p.take(), s.area)).ok_or_else(|| "No picture of the screen could be taken".to_string())).collect()
+}
+
 /// A small picture of the whole desktop, to choose an area on.
 pub fn picture_of_desktop() -> Result<DesktopPicture, String> {
-    if !crate::mac::may_see_screen() {
-        return Err("Switch on CamTux in System Settings › Privacy & Security › Screen & System Audio Recording, then open it again".into());
-    }
+    may_look()?;
     let s = crate::system::screens();
     let (x0, y0, dw, dh) = super::whole_desktop(&s).ok_or("The screens couldn't be found")?;
     let k = 960.0 / dw as f32;
@@ -212,11 +232,7 @@ pub fn picture_of_desktop() -> Result<DesktopPicture, String> {
     let mut all = tiny_skia::Pixmap::new(w, h).ok_or("The screens couldn't be found")?;
     let mut some = false;
     for (i, s) in s.iter().enumerate() {
-        let png = std::env::temp_dir().join(format!("camtux-screen-{}-{i}.png", std::process::id()));
-        let ok = crate::proc::command("screencapture").args(["-x", "-D", &(i + 1).to_string()]).arg(&png).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
-        let pic = ok.then(|| tiny_skia::Pixmap::load_png(&png).ok()).flatten();
-        let _ = std::fs::remove_file(&png);
-        let Some(pic) = pic else { continue };
+        let Some(pic) = screenshot(i) else { continue };
         some = true;
         let f = s.area.2 as f32 * k / pic.width() as f32;
         let at = tiny_skia::Transform::from_translate((s.area.0 - x0) as f32 * k, (s.area.1 - y0) as f32 * k).pre_scale(f, f);
@@ -257,7 +273,7 @@ mod tests {
         assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,0.3,0.5),0.5*sin(2*PI*880*t),0)':s=48000:d=0.8"]).arg(&beep).status().unwrap().success());
         let s = RecordSettings { mic: Some("default".into()), system_audio: true, countdown: 0, fps: 30, region: Region::Area(100, 0, 640, 360), out_root: dir.clone(), ..Default::default() };
         let t0 = Instant::now();
-        let mut r = start(&s).expect("start");
+        let mut r = crate::record::start(&s).expect("start");
         eprintln!("REC started in {:.2} s, warnings {:?}", t0.elapsed().as_secs_f64(), r.warnings);
         for wait in [1.0, 1.7] {
             std::thread::sleep(Duration::from_secs_f64(wait));

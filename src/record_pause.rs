@@ -149,7 +149,7 @@ impl Recording {
             let _ = p.child.wait();
         }
         let _ = std::fs::remove_file(&out);
-        let fresh = Portal::open(portal.fps).and_then(|(portal, fd)| {
+        let fresh = Portal::open(portal.fps, false).and_then(|(portal, fd)| {
             let p = portal.record(&fd, &out)?;
             (self.portal, self._fd) = (Some(portal), Some(fd));
             Ok(p)
@@ -177,12 +177,14 @@ impl Recording {
             part: usize,
             secs: f64,
             size: (u32, u32),
+            /// (another encoder's pictures can't follow without encoding)
+            kind: Option<String>,
         }
         let mut rest: Vec<Piece> = vec![];
         for (take, part) in takes.into_iter().zip(parts) {
             // (one that was paused before its first picture)
             let Ok(m) = crate::media::probe(&take.file, 0) else { continue };
-            rest.push(Piece { secs: m.duration / take.speed, size: (m.width, m.height), take, part });
+            rest.push(Piece { kind: (!take.source.sound()).then(|| kind_of_stream(&take.file)).flatten(), secs: m.duration / take.speed, size: (m.width, m.height), take, part });
         }
         rest.sort_by(|a, b| a.take.source.label().cmp(b.take.source.label()).then(a.take.offset.total_cmp(&b.take.offset)));
         let mut groups: Vec<Vec<Piece>> = vec![];
@@ -191,6 +193,7 @@ impl Recording {
                 && l.take.source == p.take.source
                 && l.part != p.part
                 && l.size == p.size
+                && l.kind == p.kind
                 && p.take.offset - (l.take.offset + l.secs) < 1.0
             {
                 groups.last_mut().unwrap().push(p);
@@ -233,6 +236,16 @@ impl Recording {
         done.sort_by(|a, b| a.offset.total_cmp(&b.offset));
         done
     }
+}
+
+/// Which encoder made a video, and how: the same for all that one makes with
+/// the same settings. (Its own data would also hold the frame rate that a busy
+/// screen seemed to have.)
+pub(super) fn kind_of_stream(f: &Path) -> Option<String> {
+    let mut c = crate::media::ffprobe();
+    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt,time_base:stream_tags=encoder", "-of", "csv=p=0"]).arg(f);
+    let s = String::from_utf8_lossy(&crate::system::run(c).ok()?.stdout).trim().to_string();
+    (!s.is_empty()).then_some(s)
 }
 
 /// Videos one after the other, without encoding them again. Each begins at
@@ -486,7 +499,7 @@ mod tests {
             .enumerate()
             .map(|(i, (c, secs, at))| {
                 let f = d.join(format!("screen-{i}.mp4"));
-                assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", &format!("color={c}:s=160x90:r={}:d={secs}", if i == 1 { "30000/1001" } else { "30" })]).args(SCREEN_ENCODER).args(["-movflags", mp4_flags()]).arg(&f).status().unwrap().success());
+                assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", &format!("color={c}:s=160x90:r={}:d={secs}", if i == 1 { "30000/1001" } else { "30" })]).args(["-vf", &screen::plain(160, 90, 30).filter()]).args(&screen::plain(160, 90, 30).args).args(["-movflags", mp4_flags()]).arg(&f).status().unwrap().success());
                 Take { source: Source::Screen, file: f, offset: *at, speed: 1.0 }
             })
             .collect();
@@ -517,7 +530,7 @@ mod tests {
                 let mut c = ff();
                 c.args(["-re", "-f", "lavfi", "-i", from]);
                 if source == Source::Screen {
-                    c.args(SCREEN_ENCODER).args(["-flush_packets", "1", "-movflags", mp4_flags()]);
+                    c.args(["-vf", &screen::plain(320, 240, 30).filter()]).args(&screen::plain(320, 240, 30).args).args(["-flush_packets", "1", "-movflags", mp4_flags()]);
                 }
                 c.arg(out);
                 c

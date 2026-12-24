@@ -16,7 +16,7 @@ mod click_tests;
 mod heard_tests;
 
 pub use clicks::*;
-pub use encoder::{Engines, hardware};
+pub use encoder::{Engines, card_for_screen, hardware};
 use encoder::Engine;
 pub use heard::*;
 pub use mix::*;

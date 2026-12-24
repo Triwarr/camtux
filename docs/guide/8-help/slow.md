@@ -14,6 +14,14 @@ CamTux is opening your videos. On a busy computer that can take some seconds. Pi
 
 The preview may leave out pictures on a slow computer. **The exported video always has all of them.**
 
+## My recording isn't smooth
+
+CamTux tells you after a recording when it got far fewer pictures than you asked for. Then:
+
+- Record **An area** instead of the whole screen, or choose **30 fps**.
+- On Windows, update the driver of your graphics card. CamTux uses the card for large screens.
+- Close programs that keep the computer busy.
+
 ## Report it
 
 1. Do it again, so that it is in the log: play the part that goes wrong.

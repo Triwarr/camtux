@@ -126,6 +126,7 @@ impl App {
                 if ui.add(egui::Button::new("New recording…").shortcut_text(crate::system::keys("Ctrl+R"))).clicked() {
                     self.open_record_dialog();
                 }
+                self.presets_menu(ui);
                 if crate::system::hotkey_works() {
                     ui.label(RichText::new(format!("{} starts and stops\na recording in any program.", crate::system::keys(crate::system::HOTKEY))).small().weak());
                 }

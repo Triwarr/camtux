@@ -50,6 +50,7 @@ impl App {
         self.want_devices = true;
         self.screens = if record::is_wayland() { vec![] } else { crate::system::screens() };
         self.rec_dialog = true;
+        record::prepare(&self.rec_settings);
         #[cfg(target_os = "macos")]
         crate::mac::ask_early();
     }
@@ -101,6 +102,7 @@ impl App {
             }
         }
         self.rec_dialog = false;
+        record::prepare(&self.rec_settings);
         self.stop_playback();
         self.remember_settings();
         self.rec_troubles.clear();
@@ -272,13 +274,7 @@ impl App {
         {
             self.area_rx = None;
             self.restore_window = true;
-            match r {
-                Ok((w, h, rgba, desk)) => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                    self.area_shot = Some((ctx.load_texture("desktop", img, egui::TextureOptions::LINEAR), desk));
-                }
-                Err(e) => self.status = e,
-            }
+            self.pictures_came(ctx, r);
         }
         // the shortcut was pressed while the last recording was being finished
         if self.rec_again && !self.recording_busy() {
@@ -661,15 +657,15 @@ impl App {
     }
 
     pub(super) fn record_dialog_ui(&mut self, ui: &mut egui::Ui) {
-        use egui::{Pos2, Sense, pos2};
         let dialog = self.plain_dialog("Where to save recordings");
-        let s = &mut self.rec_settings;
         let wayland = record::is_wayland();
-        let mut take_picture = false;
         egui::Grid::new("rec").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Preset");
+            ui.vertical(|ui| self.presets_ui(ui));
+            ui.end_row();
             ui.label("Screen");
             ui.vertical(|ui| {
-                ui.checkbox(&mut s.record_screen, "Record screen");
+                ui.checkbox(&mut self.rec_settings.record_screen, "Record screen");
                 ui.label(
                     RichText::new(if wayland {
                         "Wayland: your desktop will ask which screen or window to share."
@@ -681,7 +677,7 @@ impl App {
                 );
             });
             ui.end_row();
-            let screen_on = s.record_screen;
+            let screen_on = self.rec_settings.record_screen;
             if !wayland {
                 ui.label("What");
                 ui.add_enabled_ui(screen_on, |ui| ui.vertical(|ui| {
@@ -691,131 +687,101 @@ impl App {
                         Region::All => "All screens together".into(),
                         Region::Area(..) => "An area".into(),
                     };
-                    egui::ComboBox::from_id_salt("region").width(260.0).selected_text(name(s.region)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("region").width(260.0).selected_text(name(self.rec_settings.region)).show_ui(ui, |ui| {
                         for i in 0..self.screens.len().max(1) {
-                            ui.selectable_value(&mut s.region, Region::Screen(i), name(Region::Screen(i)));
+                            ui.selectable_value(&mut self.rec_settings.region, Region::Screen(i), name(Region::Screen(i)));
                         }
                         // (on a Mac each screen is recorded by itself)
                         if self.screens.len() > 1 && !cfg!(target_os = "macos") {
-                            ui.selectable_value(&mut s.region, Region::All, name(Region::All));
+                            ui.selectable_value(&mut self.rec_settings.region, Region::All, name(Region::All));
                         }
-                        let area = matches!(s.region, Region::Area(..));
+                        let area = matches!(self.rec_settings.region, Region::Area(..));
                         if ui.selectable_label(area, "An area").clicked() && !area {
                             let (x, y) = self.screens.first().map(|s| (s.area.0, s.area.1)).unwrap_or((0, 0));
                             let (w, h) = self.screens.iter().find(|s| (s.area.0, s.area.1) == (x, y)).map_or((1280, 720), |s| (s.area.2.min(1280), s.area.3.min(720)));
-                            s.region = Region::Area(x, y, w & !1, h & !1);
+                            self.rec_settings.region = Region::Area(x, y, w & !1, h & !1);
                         }
                     });
-                    if let Region::Area(x, y, w, h) = &mut s.region {
-                        ui.horizontal(|ui| {
-                            ui.add(crate::theme::num(x).prefix("x "));
-                            ui.add(crate::theme::num(y).prefix("y "));
-                            ui.add(crate::theme::num(w).prefix("w ").range(16..=8000));
-                            ui.add(crate::theme::num(h).prefix("h ").range(16..=8000));
-                        });
-                        if self.area_rx.is_some() {
-                            ui.label(RichText::new("Taking a picture of the screen…").weak());
-                        } else if ui.button("Choose it on a picture of the screen").on_hover_text("CamTux steps aside for a moment and takes a picture").clicked() {
-                            take_picture = true;
-                        }
-                        if let Some((tex, desk)) = &self.area_shot {
-                            let k = (420.0 / desk.2.max(1) as f32).min((ui.ctx().content_rect().height() * 0.27).min((ui.ctx().content_rect().height() - 600.0).max(70.0)) / desk.3.max(1) as f32);
-                            let (r, resp) = ui.allocate_exact_size(egui::vec2(desk.2 as f32 * k, desk.3 as f32 * k), Sense::click_and_drag());
-                            ui.painter().image(tex.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_gray(130));
-                            let at = |p: Pos2| ((desk.0 as f32 + (p.x - r.left()) / k).round() as i32, (desk.1 as f32 + (p.y - r.top()) / k).round() as i32);
-                            if resp.dragged()
-                                && let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), resp.interact_pointer_pos())
-                            {
-                                let (a, b) = (at(r.clamp(a)), at(r.clamp(b)));
-                                (*x, *y) = (a.0.min(b.0), a.1.min(b.1));
-                                (*w, *h) = (((a.0 - b.0).unsigned_abs() & !1).max(16), ((a.1 - b.1).unsigned_abs() & !1).max(16));
-                            }
-                            let sel = egui::Rect::from_min_size(r.min + egui::vec2((*x - desk.0) as f32 * k, (*y - desk.1) as f32 * k), egui::vec2(*w as f32 * k, *h as f32 * k)).intersect(r);
-                            let uv = |p: Pos2| pos2((p.x - r.left()) / r.width(), (p.y - r.top()) / r.height());
-                            ui.painter().image(tex.id(), sel, egui::Rect::from_min_max(uv(sel.min), uv(sel.max)), Color32::WHITE);
-                            ui.painter().rect_stroke(sel, 0.0, egui::Stroke::new(1.5, REC_RED), egui::StrokeKind::Outside);
-                            ui.label(RichText::new("Drag over the part to record").small().weak());
-                        }
-                    }
+                    self.area_ui(ui);
                 }));
                 ui.end_row();
             }
             ui.label("Frame rate");
             ui.add_enabled_ui(screen_on, |ui| {
-                egui::ComboBox::from_id_salt("rfps").selected_text(format!("{} fps", s.fps)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("rfps").selected_text(format!("{} fps", self.rec_settings.fps)).show_ui(ui, |ui| {
                     for f in [15, 24, 30, 60] {
-                        ui.selectable_value(&mut s.fps, f, format!("{f} fps"));
+                        ui.selectable_value(&mut self.rec_settings.fps, f, format!("{f} fps"));
                     }
                 });
             });
             ui.end_row();
             ui.label("Microphone");
-            let cur = s
+            let cur = self.rec_settings
                 .mic
                 .as_ref()
                 .and_then(|m| self.mics.iter().find(|x| &x.0 == m).map(|x| x.1.clone()).or(Some(m.clone())))
                 .unwrap_or_else(|| "Off".into());
             egui::ComboBox::from_id_salt("mic").width(260.0).selected_text(cur).show_ui(ui, |ui| {
-                ui.selectable_value(&mut s.mic, None, "Off");
+                ui.selectable_value(&mut self.rec_settings.mic, None, "Off");
                 for (n, d) in &self.mics {
-                    ui.selectable_value(&mut s.mic, Some(n.clone()), d);
+                    ui.selectable_value(&mut self.rec_settings.mic, Some(n.clone()), d);
                 }
             });
             ui.end_row();
             ui.label("System audio");
-            let cur = if !s.system_audio {
+            let cur = if !self.rec_settings.system_audio {
                 "Off".to_string()
             } else {
-                match &s.system_device {
+                match &self.rec_settings.system_device {
                     None => "Default output".to_string(),
                     Some(d) => self.outputs.iter().find(|x| &x.0 == d).map(|x| x.1.clone()).unwrap_or_else(|| d.clone()),
                 }
             };
             egui::ComboBox::from_id_salt("sysaudio").width(260.0).selected_text(cur).show_ui(ui, |ui| {
-                if ui.selectable_label(!s.system_audio, "Off").clicked() {
-                    s.system_audio = false;
+                if ui.selectable_label(!self.rec_settings.system_audio, "Off").clicked() {
+                    self.rec_settings.system_audio = false;
                 }
-                if ui.selectable_label(s.system_audio && s.system_device.is_none(), "Default output").clicked() {
-                    s.system_audio = true;
-                    s.system_device = None;
+                if ui.selectable_label(self.rec_settings.system_audio && self.rec_settings.system_device.is_none(), "Default output").clicked() {
+                    self.rec_settings.system_audio = true;
+                    self.rec_settings.system_device = None;
                 }
                 for (n, d) in &self.outputs {
-                    if ui.selectable_label(s.system_audio && s.system_device.as_ref() == Some(n), d).clicked() {
-                        s.system_audio = true;
-                        s.system_device = Some(n.clone());
+                    if ui.selectable_label(self.rec_settings.system_audio && self.rec_settings.system_device.as_ref() == Some(n), d).clicked() {
+                        self.rec_settings.system_audio = true;
+                        self.rec_settings.system_device = Some(n.clone());
                     }
                 }
             });
             ui.end_row();
             ui.label("Camera");
-            let cur = s
+            let cur = self.rec_settings
                 .webcam
                 .as_ref()
                 .and_then(|m| self.webcams.iter().find(|x| &x.0 == m).map(|x| x.1.clone()).or(Some(m.clone())))
                 .unwrap_or_else(|| "Off".into());
             egui::ComboBox::from_id_salt("cam").width(260.0).selected_text(cur).show_ui(ui, |ui| {
-                ui.selectable_value(&mut s.webcam, None, "Off");
+                ui.selectable_value(&mut self.rec_settings.webcam, None, "Off");
                 for (n, d) in &self.webcams {
-                    ui.selectable_value(&mut s.webcam, Some(n.clone()), d);
+                    ui.selectable_value(&mut self.rec_settings.webcam, Some(n.clone()), d);
                 }
             });
             ui.end_row();
             ui.label("Countdown");
-            ui.add(crate::theme::slider(&mut s.countdown, 0..=10).suffix(" s"));
+            ui.add(crate::theme::slider(&mut self.rec_settings.countdown, 0..=10).suffix(" s"));
             ui.end_row();
             ui.label("Window");
-            ui.checkbox(&mut s.minimize, "Minimise CamTux while recording");
+            ui.checkbox(&mut self.rec_settings.minimize, "Minimise CamTux while recording");
             ui.end_row();
             // (an editable cursor layer needs X11's cursor images)
             if cfg!(target_os = "linux") && !record::is_wayland() {
                 ui.label("Cursor");
-                ui.add_enabled(screen_on, egui::Checkbox::new(&mut s.cursor_layer, "Editable cursor")).on_hover_text("Record the cursor as its own layer so you can resize, hide or smooth it later in Cursor Effects.");
+                ui.add_enabled(screen_on, egui::Checkbox::new(&mut self.rec_settings.cursor_layer, "Editable cursor")).on_hover_text("Record the cursor as its own layer so you can resize, hide or smooth it later in Cursor Effects.");
                 ui.end_row();
             }
             ui.label("Keys");
             ui.vertical(|ui| {
-                ui.add_enabled(screen_on, egui::Checkbox::new(&mut s.keys, "Show keyboard shortcuts")).on_hover_text("Shortcuts like Ctrl+S that you press while recording come into the video as keycaps, on a track of their own. What you type is never written down: no letters, no passwords. The list stays in the recording's folder on this computer.");
-                if s.keys {
+                ui.add_enabled(screen_on, egui::Checkbox::new(&mut self.rec_settings.keys, "Show keyboard shortcuts")).on_hover_text("Shortcuts like Ctrl+S that you press while recording come into the video as keycaps, on a track of their own. What you type is never written down: no letters, no passwords. The list stays in the recording's folder on this computer.");
+                if self.rec_settings.keys {
                     ui.set_max_width(270.0);
                     ui.label(RichText::new(crate::keys::note().unwrap_or("Only shortcuts and keys like F5 and Esc, never what you type.")).small().weak());
                 }
@@ -823,26 +789,14 @@ impl App {
             ui.end_row();
             ui.label("Save to");
             ui.horizontal(|ui| {
-                ui.label(s.out_root.display().to_string());
+                ui.label(self.rec_settings.out_root.display().to_string());
                 if ui.small_button("…").clicked()
-                    && let Some(d) = dialog.set_directory(&s.out_root).pick_folder() {
-                        s.out_root = d;
+                    && let Some(d) = dialog.set_directory(&self.rec_settings.out_root).pick_folder() {
+                        self.rec_settings.out_root = d;
                     }
             });
             ui.end_row();
         });
-        if take_picture {
-            let (tx, rx) = channel();
-            let ctx = ui.ctx().clone();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            std::thread::spawn(move || {
-                // (until the window is out of the picture)
-                std::thread::sleep(std::time::Duration::from_millis(if cfg!(target_os = "macos") { 1000 } else { 600 }));
-                let _ = tx.send(record::picture_of_desktop());
-                ctx.request_repaint();
-            });
-            self.area_rx = Some(rx);
-        }
         ui.add_space(8.0);
         if crate::system::hotkey_works() {
             let pause = if crate::system::pause_key_works() { format!(" {} pauses.", crate::system::keys(crate::system::PAUSE_KEY)) } else { String::new() };

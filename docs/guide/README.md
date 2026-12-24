@@ -26,6 +26,27 @@ Yes: **Pause** beside the red button, or **Ctrl+Shift+F10** (on a Mac **Option+C
 </details>
 
 <details>
+<summary><b>How do I record only a part of the screen?</b></summary>
+
+In the recording window, choose **What › An area**, then **Choose on the screen…**. More: [Record your screen](2-record/screen.md)
+
+</details>
+
+<details>
+<summary><b>Do I have to set everything again for each recording?</b></summary>
+
+No. CamTux remembers what you used last, and you can keep several settings as presets. More: [Record your screen](2-record/screen.md)
+
+</details>
+
+<details>
+<summary><b>My 4K recording isn't smooth.</b></summary>
+
+CamTux tells you after the recording if the computer couldn't keep up. Record an area or 30 pictures a second then. More: [It is slow, or it hangs](8-help/slow.md)
+
+</details>
+
+<details>
 <summary><b>How do I show the shortcuts that I press?</b></summary>
 
 Tick **Show keyboard shortcuts** in the recording window. What you type is never written down. More: [Show the keys you press](2-record/keys.md)

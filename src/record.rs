@@ -44,6 +44,8 @@ pub use mac::*;
 #[path = "record_pause.rs"]
 mod pause;
 pub use pause::Pace;
+#[path = "record_screen.rs"]
+mod screen;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -492,6 +494,7 @@ pub struct Recording {
     waiting: Vec<(Source, Make)>,
     /// The screen can't go on (Wayland): the recording has to end.
     lost_screen: bool,
+    fps: u32,
 }
 
 /// How a running recording is doing.
@@ -579,6 +582,7 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: V
         cuts: vec![],
         waiting: vec![],
         lost_screen: false,
+        fps: settings.fps,
     };
     if let Some(f) = fatal {
         let _ = rec.stop_inner();
@@ -1079,12 +1083,13 @@ struct Portal {
     node: u32,
     size: (u32, u32),
     fps: u32,
+    enc: screen::Encoder,
 }
 
 #[cfg(target_os = "linux")]
 impl Portal {
     /// Have the user choose (or use what was chosen last time).
-    fn open(fps: u32) -> Result<(Portal, OwnedFd)> {
+    fn open(fps: u32, safe: bool) -> Result<(Portal, OwnedFd)> {
         type Stream = (OwnedFd, u32, Option<(i32, i32)>);
         let (tx, rx) = channel::<Result<Stream>>();
         let (ask, asked) = channel::<Sender<Option<OwnedFd>>>();
@@ -1135,7 +1140,8 @@ impl Portal {
         });
         let (fd, node, size) = rx.recv().map_err(|_| anyhow!("portal thread died"))??;
         let (w, h) = size.map(|(w, h)| (w.max(2) as u32, h.max(2) as u32)).unwrap_or((1920, 1080));
-        Ok((Portal { ask, node, size: (w & !1, h & !1), fps }, fd))
+        let enc = if safe { screen::plain(w, h, fps) } else { screen::best(w, h, fps) };
+        Ok((Portal { ask, node, size: (w & !1, h & !1), fps, enc }, fd))
     }
 
     /// The same stream once more, after a pause.
@@ -1153,7 +1159,11 @@ impl Portal {
         gst.args(["-q", "-e", "pipewiresrc"])
             .arg(format!("fd={raw}"))
             .arg(format!("path={}", self.node))
-            .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert", "!", "videoscale", "add-borders=true", "!", "videorate", "!"])
+            .args(["do-timestamp=true", "keepalive-time=1000", "always-copy=true", "!", "queue", "!", "videoconvert"])
+            .args(gst_threads())
+            .args(["!", "videoscale", "add-borders=true"])
+            .args(gst_threads())
+            .args(["!", "videorate", "!"])
             .arg(format!("video/x-raw,format=I420,width={w},height={h},framerate={fps}/1"))
             .args(["!", "fdsink", "fd=1", "sync=false"])
             .stdin(Stdio::null())
@@ -1171,8 +1181,9 @@ impl Portal {
         let mut gchild = crate::system::spawn_tied(gst).context("could not start gst-launch-1.0")?;
         let pipe = gchild.stdout.take().unwrap();
         let mut enc = ff();
-        enc.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)", "-video_track_timescale", "90000"])
+        enc.args(&self.enc.before).args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+            .args(["-vf", &self.enc.filter_yuv()])
+            .args(&self.enc.args)
             .args(["-flush_packets", "1", "-movflags", mp4_flags()])
             .arg(out)
             .stdin(Stdio::from(pipe));
@@ -1188,10 +1199,22 @@ impl Portal {
     }
 }
 
+/// GStreamer's conversion of colours takes one core by default, which is too
+/// slow for a 4K screen. (Older ones can't be told.)
+#[cfg(target_os = "linux")]
+fn gst_threads() -> &'static [String] {
+    static T: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let has = |e: &str| crate::proc::command("gst-inspect-1.0").arg(e).stdin(Stdio::null()).stderr(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("n-threads"));
+        let n = std::thread::available_parallelism().map_or(2, |c| c.get() / 2).clamp(1, 6);
+        if has("videoconvert") && has("videoscale") { vec![format!("n-threads={n}")] } else { vec![] }
+    })
+}
+
 #[cfg(target_os = "linux")]
 /// Start everything. Blocks while the Wayland portal dialog is open, so call
 /// from a worker thread.
-pub fn start(settings: &RecordSettings) -> Result<Recording> {
+fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
     let dir = new_dir(settings)?;
     let mut procs: Vec<Proc> = vec![];
     let mut plans: Vec<Plan> = vec![];
@@ -1211,7 +1234,7 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
                     "Wayland recording needs GStreamer with the PipeWire plugin.\nOn CachyOS/Arch: sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire"
                 );
             }
-            let made = Portal::open(fps).and_then(|(p, fd)| Ok((p.record(&fd, &screen)?, p, fd)));
+            let made = Portal::open(fps, safe).and_then(|(p, fd)| Ok((p.record(&fd, &screen)?, p, fd)));
             let (p, share, fd) = made.inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&dir);
             })?;
@@ -1232,12 +1255,16 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
             // with an editable cursor layer the video has no cursor and
             // CamTux draws the logged one (resizable, hideable, smoothable)
             let layer = settings.cursor_layer && xfixes_cursor_images();
+            let (plain, enc, starts) = (screen::plain(w, h, fps), if safe { screen::plain(w, h, fps) } else { screen::best(w, h, fps) }, screen::Starts::default());
+            crate::log::note(format!("screen: {}×{} at {fps}, x11grab, {}", w & !1, h & !1, enc.name));
             let make = move |out: &Path| {
                 let mut c = ff();
-                c.args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
+                let enc = if starts.hurried() { &plain } else { &enc };
+                c.args(&enc.before).args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
                     .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                     .args(["-i", &format!("{display}+{x},{y}")])
-                    .args(SCREEN_ENCODER)
+                    .args(["-vf", &enc.filter()])
+                    .args(&enc.args)
                     .args(["-flush_packets", "1", "-movflags", mp4_flags()])
                     .arg(out);
                 c
@@ -1278,14 +1305,6 @@ pub fn start(settings: &RecordSettings) -> Result<Recording> {
     Ok(rec)
 }
 
-/// How the screen is written: quickly, and with colours every player shows
-/// the same way.
-/// (Pieces of a paused recording can only be joined when they count time in
-/// the same steps, whatever frame rate a busy screen seemed to have.)
-const SCREEN_ENCODER: [&str; 22] = [
-    "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "20", "-force_key_frames", "expr:gte(t,n_forced)", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-    "-color_range", "tv", "-video_track_timescale", "90000",
-];
 const CAMERA_ENCODER: [&str; 14] = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)", "-video_track_timescale", "90000"];
 
 impl Drop for Recording {
@@ -1315,30 +1334,71 @@ fn whole_desktop(s: &[crate::system::Screen]) -> Option<(i32, i32, u32, u32)> {
     (w >= 16 && h >= 16).then_some((x0, y0, w, h))
 }
 
-/// A small picture of the whole desktop, to choose an area on.
+/// A picture of that part of the desktop, `w` pixels wide.
 #[cfg(not(target_os = "macos"))]
-pub fn picture_of_desktop() -> Result<DesktopPicture, String> {
-    let (x0, y0, dw, dh) = whole_desktop(&crate::system::screens()).ok_or("The screens couldn't be found")?;
-    let (w, h) = (960usize, ((960.0 * dh as f64 / dw as f64) as usize).clamp(16, 4000));
+fn picture((x, y, dw, dh): (i32, i32, u32, u32), w: usize) -> Result<DesktopPicture, String> {
+    let h = ((w as f64 * dh as f64 / dw as f64).round() as usize).clamp(16, 8192);
     let mut c = crate::media::ffmpeg();
     let size = format!("{dw}x{dh}");
     if cfg!(windows) {
-        c.args(["-f", "gdigrab", "-offset_x", &x0.to_string(), "-offset_y", &y0.to_string(), "-video_size", &size, "-i", "desktop"]);
+        c.args(["-f", "gdigrab", "-draw_mouse", "0", "-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &size, "-i", "desktop"]);
     } else {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
-        c.args(["-f", "x11grab", "-video_size", &size, "-i", &format!("{display}+{x0},{y0}")]);
+        c.args(["-f", "x11grab", "-draw_mouse", "0", "-video_size", &size, "-i", &format!("{display}+{x},{y}")]);
     }
     c.args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
     let o = crate::media::output_within(c, Duration::from_secs(10)).map_err(|e| format!("No picture of the screen: {e}"))?;
     if o.stdout.len() != w * h * 4 {
         return Err("No picture of the screen could be taken".into());
     }
-    Ok((w, h, o.stdout, (x0, y0, dw, dh)))
+    Ok((w, h, o.stdout, (x, y, dw, dh)))
+}
+
+/// A small picture of the whole desktop, to choose an area on.
+#[cfg(not(target_os = "macos"))]
+pub fn picture_of_desktop() -> Result<DesktopPicture, String> {
+    picture(whole_desktop(&crate::system::screens()).ok_or("The screens couldn't be found")?, 960)
+}
+
+/// Each screen as it is now, in its real size.
+#[cfg(not(target_os = "macos"))]
+pub fn pictures_of_screens() -> Result<Vec<DesktopPicture>, String> {
+    // (graphics cards take pictures up to 8192 wide)
+    crate::system::screens().iter().map(|s| picture(s.area, s.area.2.min(8192) as usize)).collect()
+}
+
+/// Start everything. When the quick ways of recording a large screen don't
+/// work after all, once more the plain way.
+pub fn start(settings: &RecordSettings) -> Result<Recording> {
+    start_with(settings, false).or_else(|e| {
+        let (w, h) = settings.region.area().map_or((9999, 9999), |a| (a.2, a.3));
+        if !settings.record_screen || (cfg!(not(windows)) && screen::plain(w, h, settings.fps).name == screen::best(w, h, settings.fps).name) {
+            return Err(e);
+        }
+        crate::log::note("the quick way of recording the screen failed, once more the plain way");
+        start_with(settings, true).map_err(|_| e)
+    })
 }
 
 /// Find out now what recording will need to know, not when it starts.
 pub fn warm_up() {
     std::thread::spawn(hybrid_mp4);
+}
+
+/// The same for these settings: which encoder a large screen gets, and how
+/// it can be recorded.
+pub fn prepare(settings: &RecordSettings) {
+    let s = settings.clone();
+    std::thread::spawn(move || {
+        if !s.record_screen || is_wayland() {
+            return;
+        }
+        if let Some((_, _, w, h)) = s.region.area() {
+            screen::best(w, h, s.fps.clamp(5, 120));
+        }
+        #[cfg(windows)]
+        win::try_quick(&s);
+    });
 }
 
 /// Rewrite a fragmented recording as a regular, seekable MP4. The fragmented
@@ -1569,6 +1629,14 @@ impl Recording {
                 }
             }
         });
+        for t in takes.iter().filter(|t| t.source == Source::Screen) {
+            let Some(got) = screen::pictures_a_second(&t.file) else { continue };
+            crate::log::note(format!("screen: {got:.1} of {} pictures a second", self.fps));
+            // (tests keep a computer busy with other things)
+            if !cfg!(test) && let Some(s) = screen::too_slow(got, self.fps) && !self.files.troubles.contains(&s) {
+                self.files.troubles.push(s);
+            }
+        }
         let mut takes = self.join(takes, parts);
         if let Some((stop, h, t0, _)) = self.cursor.take() {
             stop.store(true, Ordering::Relaxed);
