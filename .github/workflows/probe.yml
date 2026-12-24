@@ -1,0 +1,46 @@
+name: Capture probe
+on:
+  push:
+    branches: [capture-test]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    steps:
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip" -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ff
+          Add-Content $env:GITHUB_PATH (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate
+      - name: What it has
+        shell: bash
+        run: |
+          ffmpeg -version | head -1
+          ffmpeg -hide_banner -filters | grep -iE "d3d|dda|gfx|qsv|cuda|amf|hwmap|hwdown"
+          ffmpeg -hide_banner -encoders | grep -iE "264|hevc"
+          for f in ddagrab gfxcapture scale_d3d11 scale_qsv scale_amf vpp_amf; do echo "== $f"; ffmpeg -hide_banner -h filter=$f; done
+          for f in h264_mf h264_qsv h264_amf h264_nvenc h264_d3d12va; do echo "== $f"; ffmpeg -hide_banner -h encoder=$f | grep -iE "pixel|hardware|threading"; done
+      - name: Try
+        shell: bash
+        run: |
+          t() { echo "::group::$1"; shift; s=$(date +%s%N); ffmpeg -hide_banner -loglevel info -y "$@" 2>&1 | tail -14; e=$(date +%s%N); echo "took $(( (e-s)/1000000 )) ms"; [ -f o.mp4 ] && ffprobe -v error -select_streams v -show_entries stream=nb_frames,avg_frame_rate,duration,color_space,width,height -of default=nw=1 o.mp4 | tr '\n' ' '; echo; rm -f o.mp4; echo "::endgroup::"; }
+          X="-c:v libx264 -preset veryfast -tune zerolatency -crf 20"
+          t gdigrab -f gdigrab -framerate 60 -i desktop -t 4 $X -pix_fmt yuv420p o.mp4
+          t dda -init_hw_device d3d11va -f lavfi -i "ddagrab=framerate=60,hwdownload,format=bgra" -t 4 $X -pix_fmt yuv420p o.mp4
+          t dda-plain -f lavfi -i "ddagrab=0:framerate=60,hwdownload,format=bgra" -t 4 $X -pix_fmt yuv420p o.mp4
+          t dda-warp -init_hw_device d3d11va=dx,driver=warp -filter_hw_device dx -f lavfi -i "ddagrab=0:framerate=60,hwdownload,format=bgra" -t 4 $X -pix_fmt yuv420p o.mp4
+          t gfx -f lavfi -i "gfxcapture=monitor_idx=0:max_framerate=60,hwdownload,format=bgra" -t 4 $X -pix_fmt yuv420p o.mp4
+          t dda-mf -f lavfi -i "ddagrab=0:framerate=60" -t 4 -c:v h264_mf o.mp4
+          t dda-d3d11-mf -f lavfi -i "ddagrab=0:framerate=60,scale_d3d11=format=nv12" -t 4 -c:v h264_mf -hw_encoding 1 o.mp4
+          t dda-qsv -f lavfi -i "ddagrab=0:framerate=60,hwmap=derive_device=qsv,format=qsv" -t 4 -c:v h264_qsv o.mp4
+          t 4k-bgra-veryfast -f lavfi -i "color=gray:s=3840x2160:r=60:d=5,format=bgra" -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" $X o.mp4
+          t 4k-bgra-ultrafast -f lavfi -i "color=gray:s=3840x2160:r=60:d=5,format=bgra" -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" -c:v libx264 -preset ultrafast -tune zerolatency -crf 18 o.mp4
+          t 4k-conv-only -f lavfi -i "color=gray:s=3840x2160:r=60:d=5,format=bgra" -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" -f null -
+          t 4k-src-only -f lavfi -i "color=gray:s=3840x2160:r=60:d=5,format=bgra" -f null -
