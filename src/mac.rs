@@ -46,9 +46,10 @@ unsafe extern "C" {
     fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventSourceFlagsState(state: i32) -> u64;
+    #[cfg(test)]
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
-    fn CGEventSetFlags(event: *mut c_void, flags: u64);
-    fn CGEventKeyboardGetUnicodeString(event: *mut c_void, most: usize, len: *mut usize, s: *mut u16);
+    #[cfg(test)]
+    fn CGEventPost(tap: u32, event: *mut c_void);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -133,29 +134,108 @@ pub fn modifiers() -> u64 {
     unsafe { CGEventSourceFlagsState(0) }
 }
 
-/// What a key types by itself, on the keyboard layout that is on.
-pub fn letter_of(key: u16) -> Option<String> {
-    let (mut buf, mut n) = ([0u16; 4], 0usize);
-    // SAFETY: the event is made (never sent), asked and released here.
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
+    fn TISGetInputSourceProperty(source: *const c_void, key: *const c_void) -> *const c_void;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(layout: *const c_void, key: u16, action: u16, modifiers: u32, keyboard: u32, options: u32, dead: *mut u32, most: usize, len: *mut usize, s: *mut u16) -> i32;
+    fn CFDataGetBytePtr(d: *const c_void) -> *const u8;
+    fn CFDataGetLength(d: *const c_void) -> isize;
+}
+
+unsafe extern "C" {
+    fn pthread_main_np() -> i32;
+}
+
+/// The keyboard layout that is on: its table (kept as u32, which it has to be
+/// aligned to), and the kind of keyboard.
+static LAYOUT: Mutex<Option<(Vec<u32>, u32)>> = Mutex::new(None);
+
+/// Look which keyboard layout is on. Only the main thread may ask macOS that.
+pub fn note_layout() -> bool {
+    // SAFETY: called on the main thread only; what is copied is released, and
+    // the table is read within its length.
     unsafe {
-        let e = CGEventCreateKeyboardEvent(std::ptr::null(), key, true);
-        if e.is_null() {
-            return None;
+        if pthread_main_np() != 1 {
+            return false;
         }
-        CGEventSetFlags(e, 0);
-        CGEventKeyboardGetUnicodeString(e, buf.len(), &mut n, buf.as_mut_ptr());
-        CFRelease(e);
+        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        if source.is_null() {
+            return false;
+        }
+        let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+        let table = (!data.is_null()).then(|| {
+            let n = CFDataGetLength(data).max(0) as usize;
+            let mut v = vec![0u32; n.div_ceil(4)];
+            std::ptr::copy_nonoverlapping(CFDataGetBytePtr(data), v.as_mut_ptr().cast::<u8>(), n);
+            v
+        });
+        CFRelease(source);
+        let found = table.as_ref().is_some_and(|t| !t.is_empty());
+        if let Ok(mut l) = LAYOUT.lock() {
+            *l = table.filter(|t| !t.is_empty()).map(|t| (t, LMGetKbdType() as u32));
+        }
+        found
     }
-    let s = String::from_utf16_lossy(&buf[..n.min(4)]).trim().to_uppercase();
+}
+
+/// What the keys of an American keyboard type, by their numbers.
+const AMERICAN: &str = "ASDFHGZXCV\u{a7}BQWERYT123465=97-80]OU[IP\u{0}LJ'K;\\,/NM.\u{0} `";
+
+/// What a key types by itself, on the keyboard layout that was on when it was
+/// looked at last.
+pub fn letter_of(key: u16) -> Option<String> {
+    let l = LAYOUT.lock().ok()?;
+    let s = match &*l {
+        Some((table, keyboard)) => {
+            let (mut buf, mut n, mut dead) = ([0u16; 4], 0usize, 0u32);
+            // SAFETY: the table is a whole one; the buffer's size is given.
+            // (3: as it is printed on the key; 1: no waiting for an accent)
+            let r = unsafe { UCKeyTranslate(table.as_ptr().cast(), key, 3, 0, *keyboard, 1, &mut dead, buf.len(), &mut n, buf.as_mut_ptr()) };
+            if r != 0 {
+                return None;
+            }
+            String::from_utf16_lossy(&buf[..n.min(4)])
+        }
+        None => AMERICAN.chars().nth(key as usize)?.to_string(),
+    };
+    let s = s.trim().to_uppercase();
     (!s.is_empty() && !s.chars().any(|c| c.is_control())).then_some(s)
 }
 
 #[test]
 fn keys_have_letters() {
-    // (on any layout the runners have)
-    let all: Vec<_> = (0..50).filter_map(letter_of).collect();
-    eprintln!("KEYS {all:?}, held {:?}, modifiers {:x}", (0..128).filter(|k| key_down(*k)).collect::<Vec<_>>(), modifiers());
-    assert!(all.iter().any(|l| l == "A") && all.len() > 20, "{all:?}");
+    let all = || (0..50).filter_map(|k| Some((k, letter_of(k)?))).collect::<Vec<(u16, String)>>();
+    let has = |v: &[(u16, String)], k: u16, l: &str| v.iter().any(|x| x.0 == k && x.1 == l);
+    // without a layout: S, 1, comma and M are where they are in America
+    if LAYOUT.lock().unwrap().is_none() {
+        let v = all();
+        assert!(has(&v, 1, "S") && has(&v, 18, "1") && has(&v, 43, ",") && has(&v, 46, "M") && has(&v, 50, "`") && has(&v, 40, "K") && has(&v, 31, "O"), "{v:?}");
+    }
+    // (tests run on the main thread only one at a time)
+    if note_layout() {
+        let v = all();
+        eprintln!("KEYS {v:?}");
+        // (on any layout the runners have)
+        assert!(v.iter().any(|l| l.1 == "A") && v.len() > 40, "{v:?}");
+    }
+    if std::env::var_os("CAMTUX_REC_TEST").is_some() {
+        // does this Mac show a key that is held? (F16: it does nothing)
+        // SAFETY: the events are ours until they are released.
+        unsafe {
+            for down in [true, false] {
+                let e = CGEventCreateKeyboardEvent(std::ptr::null(), 0x6A, down);
+                if !e.is_null() {
+                    CGEventPost(0, e);
+                    CFRelease(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                eprintln!("KEYS F16 {}: seen {}", if down { "down" } else { "up" }, key_down(0x6A));
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- permissions

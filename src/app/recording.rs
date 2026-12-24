@@ -129,6 +129,10 @@ impl App {
 
     pub(super) fn launch_recorder(&mut self) {
         crate::log::note(format!("recording starts: {} fps", self.rec_settings.fps));
+        #[cfg(target_os = "macos")]
+        if self.rec_settings.keys {
+            crate::mac::note_layout();
+        }
         let (tx, rx) = channel();
         let s = self.rec_settings.clone();
         std::thread::spawn(move || {

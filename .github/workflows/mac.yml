@@ -49,7 +49,7 @@ jobs:
         if: always()
         run: |
           export CAMTUX_REC_TEST=1 CAMTUX_SOUND_TEST=1
-          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in 2>&1 | grep -vE "^\s*(Compiling|Finished)" | tail -120
+          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in mac:: keys:: 2>&1 | grep -vE "^\s*(Compiling|Finished)" | tail -120
           screencapture -x shots/after-rec.png || true
           exit ${PIPESTATUS[0]}
       - name: Everything
