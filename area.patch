@@ -61,7 +61,7 @@ index eeeda9d..40e7e59 100644
  edition = "2024"
 diff --git a/packaging/windows/try-area.ps1 b/packaging/windows/try-area.ps1
 new file mode 100644
-index 0000000..71b3911
+index 0000000..e7d0ced
 --- /dev/null
 +++ b/packaging/windows/try-area.ps1
 @@ -0,0 +1,44 @@
@@ -96,11 +96,11 @@ index 0000000..71b3911
 +for ($i = 0; $i -lt $s64.Length; $i += 4000) { Write-Output $s64.Substring($i, [Math]::Min(4000, $s64.Length - $i)) }
 +Write-Output "=== SHOT area END"
 +if ($now -ne 'shown') { Write-Error "the area can't be chosen on the screen: '$now'" }
-+# the frame is drawn in CamTux's green, at 100, 100: so it is in front
-+$green = 0
-+foreach ($x in 150..450) { foreach ($y in 98..102) { $c = $bmp.GetPixel($x, $y); if ($c.G -gt 150 -and $c.R -lt 100 -and $c.B -gt 120 -and $c.B -lt 200) { $green++ } } }
-+Write-Output "green pixels on the frame's edge: $green"
-+if ($green -lt 100) { Write-Error "the frame isn't to be seen: something is in front of it" }
++# the frame is drawn in red, at 100, 100: so it is in front
++$red = 0
++foreach ($x in 150..450) { foreach ($y in 98..102) { $c = $bmp.GetPixel($x, $y); if ($c.R -gt 180 -and $c.G -lt 110 -and $c.B -lt 110) { $red++ } } }
++Write-Output "red pixels on the frame's edge: $red"
++if ($red -lt 100) { Write-Error "the frame isn't to be seen: something is in front of it" }
 +for ($i = 0; $i -lt 40 -and (Get-Content $said -Raw) -ne 'closed'; $i++) { Start-Sleep -Milliseconds 500 }
 +Start-Sleep -Seconds 2
 +if ((Get-Content $said -Raw) -ne 'closed' -or $p.HasExited) { Write-Error "CamTux didn't go on after it" }
