@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.3 — 2026-12-25
+
+**Quicker recording of large screens on Windows, again.** ([#8](https://github.com/Triwarr/camtux/issues/8))
+
+- Taking a picture of the screen, converting its colours and encoding it now happen at the same time instead of one
+  after the other. Before, they waited for each other, so pictures were lost while the processor had nothing to do
+- The screen is looked at twice as often as needed, so that a picture that comes a little late isn't missed
+- Intel's encoder uses its own circuit in the chip, which leaves the rest to the desktop
+- CamTux tries out more ways on your screen and takes the quickest whose colours are right. If you start recording
+  before it is done, it takes the best one so far
+- When none of them keeps up, the log says how quick each step is by itself
+- CamTux now tells you when a recording got less than 92% of the pictures that you asked for (it was 85%)
+
 ## 0.17.2 — 2026-12-24
 
 **Signed updates.** Each release is now signed with a key that only CamTux's maker has. From this version on, CamTux

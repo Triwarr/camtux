@@ -214,17 +214,36 @@ pub fn card_for_screen(size: (u32, u32, u32)) -> Option<ForScreen> {
 }
 
 /// The same for pictures that lie on a graphics card already (as Direct3D has
-/// them) and stay there until they are encoded. By who made the card.
+/// them) and stay there until they are encoded: every way there is with a card
+/// of this maker, the most promising first. `true`: ffmpeg doesn't let us say
+/// which colours it makes, so they have to be looked at.
 /// (NVIDIA's encoder would also take them, but its driver decides what the
 /// colours become.)
 #[cfg(any(windows, test))]
-pub fn card_for_its_own(maker: u32, size: (u32, u32, u32)) -> Option<ForScreen> {
-    let (e, filter) = match maker {
-        0x8086 => (Engine::Qsv, "hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:out_color_matrix=bt709:out_range=limited"),
-        0x1002 => (Engine::Amf, "vpp_amf=format=nv12:color_profile=bt709:color_range=studio"),
-        _ => return None,
+pub fn card_for_its_own(maker: u32, size: (u32, u32, u32)) -> Vec<(ForScreen, bool)> {
+    // Intel's encoder has a circuit of its own (`low_power`), which leaves the
+    // rest of the chip to the desktop, and a way that uses that rest.
+    const INTEL: &str = "hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:out_color_matrix=bt709:out_range=limited";
+    const INTEL_BY_D3D: &str = "scale_d3d11=format=nv12,hwmap=derive_device=qsv,format=qsv";
+    const AMD: &str = "vpp_amf=format=nv12:color_profile=bt709:color_range=studio";
+    const AMD_BY_D3D: &str = "scale_d3d11=format=nv12";
+    const CIRCUIT: &[&str] = &["-low_power", "1"];
+    const ALL: &[&str] = &["-low_power", "0"];
+    type Row = (&'static str, &'static [&'static str], &'static str, bool);
+    let (e, ways): (Engine, &[Row]) = match maker {
+        0x8086 => (Engine::Qsv, &[(INTEL, CIRCUIT, "Intel Quick Sync (own circuit)", false), (INTEL, ALL, "Intel Quick Sync", false), (INTEL_BY_D3D, CIRCUIT, "Intel Quick Sync (own circuit, Direct3D's colours)", true)]),
+        0x1002 => (Engine::Amf, &[(AMD, &[], "AMD AMF", false), (AMD_BY_D3D, &[], "AMD AMF (Direct3D's colours)", true)]),
+        _ => return vec![],
     };
-    (size.0 <= WIDEST && size.1 <= WIDEST && listed().contains(e.encoder())).then(|| (vec![], filter.to_string(), e.keeping_up(size), e.name()))
+    if size.0 > WIDEST || size.1 > WIDEST || !listed().contains(e.encoder()) {
+        return vec![];
+    }
+    ways.iter()
+        .map(|(filter, more, name, unsure)| {
+            let args = [e.keeping_up(size), more.iter().map(|s| s.to_string()).collect()].concat();
+            ((vec![], filter.to_string(), args, *name), *unsure)
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -8,7 +8,8 @@
 //! On Windows the pictures may never leave the graphics card, from the screen
 //! to the encoder ([`stays_on_card`]). As cards and their drivers differ, that
 //! is tried out first: whether the colours are right, and how many pictures a
-//! second it really makes ([`looks_right`], [`speed`]).
+//! second it really makes ([`looks_right`], [`speed`],
+//! [`quickest`]).
 
 use super::*;
 
@@ -34,6 +35,9 @@ pub(super) struct Encoder {
     /// The pictures come from a graphics card and stay there.
     #[cfg(any(windows, test))]
     pub stays: bool,
+    /// Its colours have to be looked at on a screen that has some.
+    #[cfg(any(windows, test))]
+    pub unsure: bool,
     pub args: Vec<String>,
     pub name: &'static str,
 }
@@ -62,7 +66,7 @@ fn strings(a: &[&str]) -> Vec<String> {
 fn x264(quick: bool) -> Encoder {
     let (preset, crf) = if quick { ("ultrafast", "18") } else { ("veryfast", "20") };
     let args = [&["-c:v", "libx264", "-preset", preset, "-tune", "zerolatency", "-crf", crf][..], &ALWAYS].concat();
-    Encoder { before: vec![], card: String::new(), #[cfg(any(windows, test))] stays: false, args: strings(&args), name: "x264" }
+    Encoder { before: vec![], card: String::new(), #[cfg(any(windows, test))] stays: false, #[cfg(any(windows, test))] unsure: false, args: strings(&args), name: "x264" }
 }
 
 /// Pixels a second.
@@ -86,7 +90,7 @@ pub(super) fn best(w: u32, h: u32, fps: u32) -> Encoder {
     if rate(w, h, fps) > MUCH
         && let Some((before, card, args, name)) = crate::export::card_for_screen((w & !1, h & !1, fps))
     {
-        return Encoder { before, card, #[cfg(any(windows, test))] stays: false, args: [args, strings(&ALWAYS)].concat(), name };
+        return Encoder { before, card, #[cfg(any(windows, test))] stays: false, #[cfg(any(windows, test))] unsure: false, args: [args, strings(&ALWAYS)].concat(), name };
     }
     plain(w, h, fps)
 }
@@ -98,11 +102,27 @@ pub(super) fn much(w: u32, h: u32, fps: u32) -> bool {
 }
 
 /// Pictures of a screen that hangs on a card made by `maker` are converted
-/// and encoded there, without ever being fetched.
+/// and encoded there, without ever being fetched. All the ways to do that.
 #[cfg(any(windows, test))]
-pub(super) fn stays_on_card(maker: u32, w: u32, h: u32, fps: u32) -> Option<Encoder> {
-    let (before, card, args, name) = crate::export::card_for_its_own(maker, (w & !1, h & !1, fps))?;
-    Some(Encoder { before, card, stays: true, args: [args, strings(&ALWAYS)].concat(), name })
+pub(super) fn stays_on_card(maker: u32, w: u32, h: u32, fps: u32) -> Vec<Encoder> {
+    let ways = crate::export::card_for_its_own(maker, (w & !1, h & !1, fps));
+    ways.into_iter().map(|((before, card, args, name), unsure)| Encoder { before, card, stays: true, unsure, args: [args, strings(&ALWAYS)].concat(), name }).collect()
+}
+
+/// ffmpeg's options for filters that work at the same time, each on a thread of
+/// its own: while one picture is converted the next is taken already. The
+/// screen (`source`, which gets the pictures a second) is looked at twice as
+/// often as it has to be, and the first picture in each moment is kept: so a
+/// late one costs nothing. (Needs ffmpeg 7.1; nothing is repeated to fill gaps.
+/// The encoder shouldn't think that it gets twice as many: hence `strip_fps`.)
+#[cfg(any(windows, test))]
+pub(super) fn side_by_side(source: impl Fn(u32) -> String, fps: u32, steps: &[&str]) -> Vec<String> {
+    let mut v = strings(&["-filter_complex", &format!("{},select='isnan(prev_selected_t)+gt(floor(t*{fps}+0.5),floor(prev_selected_t*{fps}+0.5))',setpts=PTS:strip_fps=1[s0]", source(fps * 2))]);
+    for (i, step) in steps.iter().enumerate() {
+        v.extend(strings(&["-filter_complex", &format!("[s{i}]{step}[s{}]", i + 1)]));
+    }
+    v.extend(strings(&["-map", &format!("[s{}]", steps.len()), "-fps_mode", "vfr", "-enc_time_base", &format!("1:{fps}")]));
+    v
 }
 
 /// How long a way of recording may take to be tried out.
@@ -136,6 +156,11 @@ pub(super) fn looks_right(before: &[String], source: &str, fetch: &str, enc: &En
     if is.len() != 64 * 36 * 3 || became.len() != is.len() {
         return Err("no picture came out".into());
     }
+    // (grey is grey with any colours)
+    let colourful = is.chunks(3).filter(|p| p.iter().max().unwrap() - p.iter().min().unwrap() > 60).count() * 100 / (64 * 36);
+    if enc.unsure && colourful < 2 {
+        return Err("too little colour on the screen to tell whether it is right".into());
+    }
     let off = is.iter().zip(&became).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / is.len() as f64;
     // (a mostly grey screen shows wrong colours in a few places only)
     let bad = is.iter().zip(&became).filter(|(a, b)| a.abs_diff(**b) > 16).count() * 100 / is.len();
@@ -150,8 +175,12 @@ pub(super) fn speed(input: &[String], enc: &Encoder) -> Result<f64, String> {
     const TO: f64 = 2.3;
     let out = crate::export::TempFile(crate::export::temp_name("mp4"));
     let mut c = crate::media::ffmpeg();
-    // (none may be repeated to fill the gaps)
-    c.arg("-y").args(&enc.before).args(input).args(&enc.args).args(["-fps_mode", "passthrough", "-t", "2.4"]).arg(&out.0);
+    c.arg("-y").args(&enc.before).args(input).args(&enc.args).args(["-t", "2.4"]);
+    if !input.iter().any(|a| a == "-fps_mode") {
+        // (none may be repeated to fill the gaps)
+        c.args(["-fps_mode", "passthrough"]);
+    }
+    c.arg(&out.0);
     ran(c)?;
     let mut c = crate::media::ffprobe();
     c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"]).arg(&out.0);
@@ -160,17 +189,44 @@ pub(super) fn speed(input: &[String], enc: &Encoder) -> Result<f64, String> {
     Ok(n as f64 / (TO - FROM))
 }
 
-/// Which is better: pictures that stay on the card, or that are fetched? By
-/// how many each made a second, if it worked. (When both keep up, the first:
-/// it leaves the processor to the program that is recorded.)
+/// How many pictures a second come through filters alone, without an encoder.
+/// For the log: it shows which step is slow.
 #[cfg(any(windows, test))]
-pub(super) fn better_to_stay(stays: Option<f64>, fetched: Option<f64>, asked: u32) -> bool {
-    stays.is_some_and(|s| s >= asked as f64 * 0.97 || fetched.is_none_or(|f| s >= f * 0.98))
+pub(super) fn speed_alone(input: &[String]) -> Result<f64, String> {
+    let mut c = crate::media::ffmpeg();
+    c.args(input).args(["-t", "2", "-f", "null", "-progress", "pipe:1", "-"]);
+    let said = String::from_utf8_lossy(&ran(c)?).to_string();
+    let n = said.lines().rev().find_map(|l| l.strip_prefix("frame=")?.trim().parse::<f64>().ok()).ok_or("no count")?;
+    Ok(n / 2.0)
+}
+
+/// Is that as good as what was asked for?
+#[cfg(any(windows, test))]
+pub(super) fn keeps_up(rate: f64, asked: u32) -> bool {
+    rate >= asked as f64 * 0.97
+}
+
+/// Tries ways of recording one after the other, until one keeps up or `hurry`
+/// says that somebody is waiting, and gives the quickest (by its number) with
+/// its speed. Even in a hurry it goes on until something works.
+#[cfg(any(windows, test))]
+pub(super) fn quickest(n: usize, asked: u32, hurry: impl Fn() -> bool, mut speed: impl FnMut(usize) -> Option<f64>) -> Option<(usize, f64)> {
+    let mut best: Option<(usize, f64)> = None;
+    for i in 0..n {
+        if let Some((_, b)) = best && (keeps_up(b, asked) || hurry()) {
+            break;
+        }
+        // (a later one has to be clearly better)
+        if let Some(v) = speed(i) && best.is_none_or(|(_, b)| v > b * 1.03) {
+            best = Some((i, v));
+        }
+    }
+    best
 }
 
 /// What to say when far fewer pictures were recorded than asked for.
 pub(super) fn too_slow(got: f64, asked: u32) -> Option<String> {
-    (got < asked as f64 * 0.85).then(|| format!("The screen was recorded at about {:.0} pictures a second instead of {asked}: the computer couldn't keep up. A smaller area or a lower frame rate helps.", got))
+    (got < asked as f64 * 0.92).then(|| format!("The screen was recorded at about {:.0} pictures a second instead of {asked}: the computer couldn't keep up. A smaller area or a lower frame rate helps.", got))
 }
 
 /// Pictures a second in a recorded file.
@@ -202,7 +258,7 @@ mod tests {
             assert!(e.args.join(" ").contains("-video_track_timescale 90000") && e.filter().contains("bt709"));
         }
         assert!(too_slow(16.0, 60).unwrap().contains("16 pictures a second instead of 60"));
-        assert!(too_slow(48.5, 60).is_some());
+        assert!(too_slow(48.5, 60).is_some() && too_slow(52.0, 60).is_some());
         assert!(too_slow(58.0, 60).is_none() && too_slow(29.97, 30).is_none());
     }
 
@@ -225,8 +281,51 @@ mod tests {
         // every third picture is missing
         let v = speed(&input(",select='mod(n,3)'"), &right).unwrap();
         assert!((v - 20.0).abs() < 1.5, "{v}");
-        assert!(better_to_stay(Some(59.0), Some(60.0), 60) && better_to_stay(Some(52.0), Some(48.0), 60) && better_to_stay(Some(20.0), None, 60));
-        assert!(!better_to_stay(None, Some(48.0), 60) && !better_to_stay(Some(40.0), Some(48.0), 60) && !better_to_stay(None, None, 60));
+        assert!((speed_alone(&input("")).unwrap() - 30.0).abs() < 1.5);
+        // whose colours nobody promises has to show some
+        let unsure = Encoder { unsure: true, ..right.clone() };
+        looks_right(&[], source, "", &unsure).unwrap();
+        assert!(looks_right(&[], "color=0x808488:s=640x360:r=30,format=bgra", "", &unsure).unwrap_err().contains("too little colour"));
+    }
+
+    #[test]
+    fn the_quickest_way_is_taken() {
+        let run = |speeds: &[Option<f64>], patience: usize| {
+            let tried = std::cell::Cell::new(0);
+            let r = quickest(speeds.len(), 60, || tried.get() >= patience, |i| {
+                tried.set(tried.get() + 1);
+                speeds[i]
+            });
+            (r.map(|r| r.0), tried.get())
+        };
+        // the first that keeps up ends the search
+        assert_eq!(run(&[Some(59.0), Some(60.0)], 9), (Some(0), 1));
+        assert_eq!(run(&[None, Some(48.0), Some(59.5), Some(60.0)], 9), (Some(2), 3));
+        // none does: the best, and the earlier one when it hardly matters
+        assert_eq!(run(&[Some(50.0), Some(51.0), Some(40.0)], 9), (Some(0), 3));
+        assert_eq!(run(&[Some(48.0), Some(52.0), None], 9), (Some(1), 3));
+        // somebody is waiting: what is known by then, but something that works
+        assert_eq!(run(&[Some(48.0), Some(52.0)], 1), (Some(0), 1));
+        assert_eq!(run(&[None, None, Some(30.0), Some(60.0)], 1), (Some(2), 3));
+        assert_eq!(run(&[None, None], 9), (None, 2));
+    }
+
+    /// Filters that work side by side keep one picture for each moment, however
+    /// irregular they come, and make none up.
+    #[test]
+    fn side_by_side_keeps_every_moment() {
+        let e = Encoder { card: "scale=out_color_matrix=bt709:out_range=tv,format=nv12".into(), stays: true, ..plain(640, 360, 60) };
+        let f = e.filter();
+        let rate = |more: &str| speed(&side_by_side(|r| format!("testsrc2=s=640x360:r={r},settb=1/1000000,{more}"), 60, &["format=bgra", &f]), &e);
+        let v = match rate("setpts='PTS+random(0)*5000'") {
+            // (an older ffmpeg: it isn't used)
+            Err(why) if why.contains("Invalid file index") || why.contains("strip_fps") => return eprintln!("not side by side: {why}"),
+            r => r.unwrap(),
+        };
+        assert!((v - 60.0).abs() < 1.0, "{v}");
+        // a third of the time nothing came
+        let v = rate("select='gt(mod(t,0.3),0.1)'").unwrap();
+        assert!((39.0..45.0).contains(&v), "{v}");
     }
 
     /// ffmpeg knows every option of the ways that need a graphics card (which
@@ -234,18 +333,24 @@ mod tests {
     #[test]
     fn options_for_cards_exist() {
         for maker in [0x8086, 0x1002] {
-            let Some(e) = stays_on_card(maker, 3840, 2160, 60) else { continue };
-            assert!(e.filter().ends_with("range=tv") && e.args.join(" ").contains("-bf 0"));
-            let its = e.filter();
-            let conversion = its.split(',').find(|f| f.starts_with("vpp_")).unwrap();
-            let mut c = crate::media::ffmpeg();
-            c.args(["-f", "lavfi", "-i", "color=s=640x360", "-vf", conversion, "-frames:v", "1", "-f", "null", "-"]);
-            let said = String::from_utf8_lossy(&c.output().unwrap().stderr).to_string();
-            eprintln!("{conversion}: {said}");
-            // (an older ffmpeg may not have the filter: then it isn't used)
-            assert!(!said.contains("Option") && !said.contains("Unable to parse"), "{said}");
+            for e in stays_on_card(maker, 3840, 2160, 60) {
+                assert!(e.filter().ends_with("range=tv") && e.args.join(" ").contains("-bf 0"));
+                let its = e.filter();
+                let conversion = its.split(',').find(|f| f.starts_with("vpp_") || f.starts_with("scale_d3d11")).unwrap();
+                let mut c = crate::media::ffmpeg();
+                c.args(["-f", "lavfi", "-i", "color=s=640x360", "-vf", conversion, "-frames:v", "1", "-f", "null", "-"]);
+                let said = String::from_utf8_lossy(&c.output().unwrap().stderr).to_string();
+                eprintln!("{conversion}: {said}");
+                // (an older ffmpeg may not have the filter: then it isn't used)
+                assert!(!said.contains("Option") && !said.contains("Unable to parse"), "{said}");
+                // the encoder's own
+                let mut c = crate::media::ffmpeg();
+                c.args(["-f", "lavfi", "-i", "color=s=640x360", "-vf", "format=nv12"]).args(&e.args).args(["-frames:v", "1", "-f", "null", "-"]);
+                let said = String::from_utf8_lossy(&c.output().unwrap().stderr).to_string();
+                assert!(!said.contains("Unrecognized option") && !said.contains("Option not found") && !said.contains("Unable to parse"), "{said}");
+            }
         }
-        assert!(stays_on_card(0x10de, 3840, 2160, 60).is_none() && stays_on_card(0x8086, 5120, 2880, 60).is_none());
+        assert!(stays_on_card(0x10de, 3840, 2160, 60).is_empty() && stays_on_card(0x8086, 5120, 2880, 60).is_empty());
     }
 
     /// Both ways of x264 give colours that are right, and files that can be

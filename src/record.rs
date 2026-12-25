@@ -1392,6 +1392,8 @@ pub fn warm_up() {
 /// it can be recorded.
 pub fn prepare(settings: &RecordSettings) {
     let s = settings.clone();
+    #[cfg(windows)]
+    win::no_hurry();
     std::thread::spawn(move || {
         if !s.record_screen || is_wayland() {
             return;

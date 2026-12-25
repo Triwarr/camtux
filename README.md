@@ -105,8 +105,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 **Recording**
 - **Recording presets**: all settings under a name, to choose or start with one click
 - An area is drawn, moved and resized on the screen itself, or on a small picture of it
-- Made for 4K at 60 pictures a second: desktop duplication on Windows, and the graphics card's encoder for large screens.
-  With Intel and AMD graphics on Windows the pictures never leave the card, if that is quicker on your computer
+- Large screens (4K) are encoded by the graphics card where possible. On Windows CamTux tries out several ways on your
+  computer and takes the quickest; with Intel and AMD graphics the pictures then never have to leave the card
 - Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen)
 - Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
 - **Pause and go on**: picture, sound, camera and pointer stop together, and each is one file without a gap afterwards

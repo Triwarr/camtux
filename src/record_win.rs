@@ -156,12 +156,17 @@ struct Quick {
 
 /// How a screen's pictures get to the encoder.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
-    /// They stay on the graphics card.
-    Stays,
-    /// They are fetched into the computer's memory first.
-    Fetched,
+struct Way {
+    /// They stay on the graphics card, in one of the ways there are for it
+    /// ([`screen::stays_on_card`]); otherwise they are fetched into the
+    /// computer's memory first.
+    stays: Option<usize>,
+    /// Taking, converting and encoding happen at the same time.
+    side_by_side: bool,
 }
+
+/// The simplest, for screens that aren't large.
+const SIMPLE: Way = Way { stays: None, side_by_side: false };
 
 /// The part (x, y, w, h) of the desktop on the one screen that has all of it.
 fn quick(outputs: &[Output], (x, y, w, h): (i32, i32, i32, i32)) -> Option<Quick> {
@@ -170,6 +175,13 @@ fn quick(outputs: &[Output], (x, y, w, h): (i32, i32, i32, i32)) -> Option<Quick
 
 /// Brings a picture from the graphics card into the computer's memory.
 const FETCH: &str = "hwdownload,format=bgra,";
+
+/// A recording is about to begin, so there's no time to try out more.
+static HURRY: AtomicBool = AtomicBool::new(false);
+
+/// Held while something is tried out: two at once would slow each other down,
+/// and a recording even more.
+static TRYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Quick {
     /// ffmpeg's options for the graphics card.
@@ -185,8 +197,15 @@ impl Quick {
 
     /// ffmpeg's options up to the encoder, whose filters are `more`.
     fn input(&self, fps: u32, way: Way, more: &str) -> Vec<String> {
-        let fetch = if way == Way::Stays { "" } else { FETCH };
-        [self.device(), ["-filter_complex", &format!("{},{fetch}{more}[v]", self.source(fps)), "-map", "[v]"].iter().map(|s| s.to_string()).collect()].concat()
+        let fetch = if way.stays.is_some() { "" } else { FETCH };
+        let filters = if !way.side_by_side {
+            ["-filter_complex", &format!("{},{fetch}{more}[v]", self.source(fps)), "-map", "[v]"].iter().map(|s| s.to_string()).collect()
+        } else if way.stays.is_some() {
+            screen::side_by_side(|r| self.source(r), fps, &[more])
+        } else {
+            screen::side_by_side(|r| self.source(r), fps, &[fetch.trim_end_matches(','), more])
+        };
+        [self.device(), filters].concat()
     }
 
     /// Does it work here? (Not over a remote desktop, on a computer without
@@ -197,7 +216,7 @@ impl Quick {
         let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
         *t.get_or_insert_default().entry((self.on.card, self.on.screen)).or_insert_with(|| {
             let mut c = crate::media::ffmpeg();
-            c.args(self.input(30, Way::Fetched, "null")).args(["-frames:v", "5", "-f", "null", "-"]);
+            c.args(self.input(30, SIMPLE, "null")).args(["-frames:v", "5", "-f", "null", "-"]);
             let r = crate::media::output_within(c, Duration::from_secs(8));
             // (that it ran says nothing yet: it also has to have succeeded)
             let why = match &r {
@@ -213,43 +232,110 @@ impl Quick {
     /// The encoder for this part when it goes this way.
     fn encoder(&self, way: Way, fps: u32) -> screen::Encoder {
         let (w, h) = (self.part.2 as u32, self.part.3 as u32);
-        let own = (way == Way::Stays).then(|| screen::stays_on_card(self.on.maker, w, h, fps)).flatten();
+        let own = way.stays.and_then(|i| screen::stays_on_card(self.on.maker, w, h, fps).into_iter().nth(i));
         own.unwrap_or_else(|| screen::best(w, h, fps))
     }
 
-    /// The best way for this part. For large ones both are tried out with the
+    /// The best way for this part. For large ones they are tried out with the
     /// whole screen, which takes a few seconds, once.
-    fn way(&self, fps: u32) -> Option<Way> {
+    /// `ahead`: nobody is waiting for it yet.
+    fn way(&self, fps: u32, ahead: bool) -> Option<Way> {
         if !self.works() {
             return None;
         }
         if !screen::much(self.part.2 as u32, self.part.3 as u32, fps) {
-            return Some(Way::Fetched);
+            return Some(SIMPLE);
         }
-        type Tried = std::collections::HashMap<(u32, u32, i32, i32, u32), Way>;
+        // (`true`: all that was worth trying has been tried)
+        type Tried = std::collections::HashMap<(u32, u32, i32, i32, u32), (Way, bool)>;
         static TRIED: std::sync::Mutex<Option<Tried>> = std::sync::Mutex::new(None);
-        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
         let (w, h) = (self.on.at.2 & !1, self.on.at.3 & !1);
-        Some(*t.get_or_insert_default().entry((self.on.card, self.on.screen, w, h, fps)).or_insert_with(|| {
-            let whole = Quick { part: (0, 0, w, h), ..*self };
-            let speed = |way: Way| {
-                let enc = whole.encoder(way, fps);
-                let r = if way == Way::Stays && !enc.stays { Err("not with this graphics card".into()) } else { Ok(()) };
-                let r = r.and_then(|()| if way == Way::Stays { screen::looks_right(&self.device(), &whole.source(fps), FETCH, &enc) } else { Ok(()) });
-                let r = r.and_then(|()| screen::speed(&whole.input(fps, way, &enc.filter()), &enc));
-                let name = if way == Way::Stays { "pictures stay on the graphics card" } else { "pictures are fetched from the graphics card" };
-                crate::log::note(format!("tried {w}×{h} at {fps}, {name}, {}: {}", enc.name, r.as_ref().map_or_else(|e| format!("no ({e})"), |v| format!("{v:.1} a second"))));
-                r.ok()
-            };
-            if screen::better_to_stay(speed(Way::Stays), speed(Way::Fetched), fps) { Way::Stays } else { Way::Fetched }
-        }))
+        let key = (self.on.card, self.on.screen, w, h, fps);
+        let known = || TRIED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key).filter(|(_, all)| *all || !ahead).map(|(way, _)| *way);
+        if let Some(way) = known() {
+            return Some(way);
+        }
+        let _one_at_a_time = TRYING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(way) = known() {
+            return Some(way);
+        }
+        let hurry = || HURRY.load(Ordering::Relaxed);
+        if ahead && hurry() {
+            // a recording has begun in the meantime
+            return None;
+        }
+        let whole = Quick { part: (0, 0, w, h), ..*self };
+        let ways = whole.ways(fps);
+        let best = screen::quickest(ways.len(), fps, hurry, |i| whole.try_out(ways[i], fps));
+        let way = best.map_or(SIMPLE, |(i, _)| ways[i]);
+        TRIED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, (way, !hurry()));
+        // none keeps up: note which step is the slow one
+        if best.is_none_or(|(_, v)| !screen::keeps_up(v, fps)) {
+            whole.explain(fps);
+        }
+        Some(way)
     }
+
+    /// All the ways for this part, the most promising first. (Those that aren't
+    /// side by side are for an ffmpeg that can't do that.)
+    fn ways(&self, fps: u32) -> Vec<Way> {
+        let n = screen::stays_on_card(self.on.maker, self.part.2 as u32, self.part.3 as u32, fps).len();
+        let mut v: Vec<Way> = (0..n).map(Some).chain([None]).map(|stays| Way { stays, side_by_side: true }).collect();
+        if n > 1 {
+            v.push(Way { stays: Some(1), side_by_side: false });
+        }
+        v.push(SIMPLE);
+        v
+    }
+
+    /// Pictures a second in this way, if it works and its colours are right.
+    fn try_out(&self, way: Way, fps: u32) -> Option<f64> {
+        let enc = self.encoder(way, fps);
+        let looks = if way.stays.is_some() { screen::looks_right(&self.device(), &self.source(fps), FETCH, &enc) } else { Ok(()) };
+        let r = looks.and_then(|()| screen::speed(&self.input(fps, way, &enc.filter()), &enc));
+        let what = r.as_ref().map_or_else(|e| format!("no ({e})"), |v| format!("{v:.1} a second"));
+        crate::log::note(format!("tried {}×{} at {fps}, {}, {}: {what}", self.part.2, self.part.3, way.name(), enc.name));
+        r.ok()
+    }
+
+    /// Notes how quick each step is by itself.
+    fn explain(&self, fps: u32) {
+        let mut steps = vec![("the screen alone", self.input(fps, Way { stays: Some(0), side_by_side: true }, "null"))];
+        for (i, e) in screen::stays_on_card(self.on.maker, self.part.2 as u32, self.part.3 as u32, fps).iter().enumerate().filter(|(i, e)| *i == 0 || e.unsure) {
+            steps.push(if i == 0 { ("the screen, and its colours converted", self.input(fps, Way { stays: Some(i), side_by_side: true }, &e.filter())) } else { ("the same by Direct3D", self.input(fps, Way { stays: Some(i), side_by_side: true }, &e.filter())) });
+        }
+        steps.push(("the screen, fetched", self.input(fps, Way { stays: None, side_by_side: true }, "null")));
+        for (name, input) in steps {
+            if HURRY.load(Ordering::Relaxed) {
+                return;
+            }
+            let r = screen::speed_alone(&input);
+            crate::log::note(format!("{name}: {}", r.map_or_else(|e| format!("no ({e})"), |v| format!("{v:.1} a second"))));
+        }
+    }
+}
+
+impl Way {
+    fn name(self) -> &'static str {
+        match (self.stays.is_some(), self.side_by_side) {
+            (true, true) => "on the graphics card, side by side",
+            (true, false) => "on the graphics card",
+            (false, true) => "fetched, side by side",
+            (false, false) => "fetched",
+        }
+    }
+}
+
+/// There is time again. (To be said before anything starts that may be in a
+/// hurry.)
+pub(super) fn no_hurry() {
+    HURRY.store(false, Ordering::Relaxed);
 }
 
 /// Find out before a recording begins how its screen can be recorded.
 pub(super) fn try_quick(settings: &RecordSettings) {
     if let Some(q) = quick(&outputs(), capture_area(virtual_screen(), settings.region.area())) {
-        q.way(settings.fps.clamp(5, 120));
+        q.way(settings.fps.clamp(5, 120), true);
     }
 }
 
@@ -263,18 +349,17 @@ pub(super) fn start_with(settings: &RecordSettings, safe: bool) -> Result<Record
     if settings.record_screen {
         let (x, y, w, h) = capture_area(virtual_screen(), settings.region.area());
         let size = (w as u32, h as u32);
-        let duplicate = quick(&outputs(), (x, y, w, h)).filter(|_| !safe).and_then(|q| Some((q, q.way(fps)?)));
+        HURRY.store(true, Ordering::Relaxed);
+        let duplicate = quick(&outputs(), (x, y, w, h)).filter(|_| !safe).and_then(|q| Some((q, q.way(fps, false)?)));
         let plain = screen::plain(size.0, size.1, fps);
         let enc = match duplicate {
             Some((q, way)) => q.encoder(way, fps),
             None if safe => plain.clone(),
             None => screen::best(size.0, size.1, fps),
         };
-        let name = match duplicate {
-            Some((_, Way::Stays)) => "desktop duplication on the graphics card",
-            Some((_, Way::Fetched)) => "desktop duplication",
-            None => "gdigrab",
-        };
+        let name = duplicate.map_or("gdigrab".into(), |(_, way)| format!("desktop duplication, {}", way.name()));
+        // (whatever is still being tried out would slow the recording down)
+        drop(TRYING.lock().unwrap_or_else(|e| e.into_inner()));
         crate::log::note(format!("screen: {w}×{h} at {fps}, {name}, {}", enc.name));
         let make = move |out: &Path, failed: bool| {
             let mut c = ff();
@@ -437,20 +522,23 @@ mod tests {
         // ffmpeg knows all of these options (it may still have no card for it)
         let q = super::Quick { on: super::Output { card: 0, screen: 0, at: (0, 0, 1024, 768), maker: 0 }, part: (0, 0, 640, 480) };
         let mut c = crate::media::ffmpeg();
-        c.args(q.input(60, super::Way::Fetched, "null")).args(["-frames:v", "3", "-f", "null", "-"]);
+        c.args(q.input(60, super::SIMPLE, "null")).args(["-frames:v", "3", "-f", "null", "-"]);
         let o = c.output().unwrap();
         let said = String::from_utf8_lossy(&o.stderr).to_string();
         eprintln!("DUPLICATION works: {}; {said}", q.works());
         assert_eq!(q.works(), o.status.success(), "{said}");
         // no more is tried out than has to be, and nothing without a card
-        assert_eq!(q.way(60).is_some(), q.works());
+        assert_eq!(q.way(60, false).is_some(), q.works());
         let large = super::Quick { on: super::Output { at: (0, 0, 3840, 2160), maker: 0x8086, ..q.on }, part: (0, 0, 3840, 2160) };
-        assert_eq!(large.way(60).is_some(), q.works());
-        // the pictures are only fetched when they don't stay on the card
-        let i = |w| large.input(60, w, &large.encoder(w, 60).filter()).join(" ");
-        assert!(i(super::Way::Fetched).contains("hwdownload,format=bgra,scale="), "{}", i(super::Way::Fetched));
-        assert!(!i(super::Way::Stays).contains("hwdownload") && i(super::Way::Stays).contains(",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:"), "{}", i(super::Way::Stays));
-        assert!(!said.contains("not found") && !said.contains("Error parsing a filter") && !said.contains("Unrecognized"), "{said}");
+        assert_eq!(large.way(60, false).is_some(), q.works());
+        // every way that Intel has, each side by side, then fetched, then the
+        // simple ones
+        let ways = large.ways(60);
+        assert_eq!(ways.iter().map(|w| (w.stays, w.side_by_side)).collect::<Vec<_>>(), [(Some(0), true), (Some(1), true), (Some(2), true), (None, true), (Some(1), false), (None, false)]);
+        let i = |w: super::Way| large.input(60, w, &large.encoder(w, 60).filter()).join(" ");
+        assert!(i(ways[0]).contains("framerate=120:") && i(ways[0]).contains("[s0]hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:") && !i(ways[0]).contains("hwdownload"), "{}", i(ways[0]));
+        assert!(i(ways[3]).contains("[s0]hwdownload,format=bgra[s1]") && i(ways[3]).contains("[s1]scale="), "{}", i(ways[3]));
+        assert!(i(super::SIMPLE).contains("framerate=60:") && i(super::SIMPLE).contains("hwdownload,format=bgra,scale="), "{}", i(super::SIMPLE));
     }
 
     /// The toggle shortcut reaches a running CamTux, and says when none runs.
