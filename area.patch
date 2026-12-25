@@ -61,7 +61,7 @@ index eeeda9d..40e7e59 100644
  edition = "2024"
 diff --git a/packaging/windows/try-area.ps1 b/packaging/windows/try-area.ps1
 new file mode 100644
-index 0000000..b5c8b1e
+index 0000000..36802fa
 --- /dev/null
 +++ b/packaging/windows/try-area.ps1
 @@ -0,0 +1,46 @@
@@ -78,7 +78,7 @@ index 0000000..b5c8b1e
 +$env:CAMTUX_REC_TEST = '1'
 +$env:CAMTUX_TRY_AREA = $said
 +$p = Start-Process $exe -ArgumentList '--new-window' -PassThru
-+$now = ''
++[string]$now = ''
 +for ($i = 0; $i -lt 60 -and $now -notlike 'shown*' -and $now -ne 'refused'; $i++) {
 +  Start-Sleep -Milliseconds 500
 +  if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\camtux\*.log", "$env:LOCALAPPDATA\camtux\*\*.log" -ErrorAction SilentlyContinue | Select-Object -Last 30; Write-Error "CamTux ended while an area was chosen ($($p.ExitCode))" }
