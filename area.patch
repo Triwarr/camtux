@@ -61,10 +61,10 @@ index eeeda9d..40e7e59 100644
  edition = "2024"
 diff --git a/packaging/windows/try-area.ps1 b/packaging/windows/try-area.ps1
 new file mode 100644
-index 0000000..e7d0ced
+index 0000000..b5c8b1e
 --- /dev/null
 +++ b/packaging/windows/try-area.ps1
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,46 @@
 +# Opens CamTux's window for choosing an area on the screen, as a user would, and
 +# looks at the screen: it has to be there, in front, and CamTux has to survive.
 +param([string]$exe)
@@ -79,7 +79,7 @@ index 0000000..e7d0ced
 +$env:CAMTUX_TRY_AREA = $said
 +$p = Start-Process $exe -ArgumentList '--new-window' -PassThru
 +$now = ''
-+for ($i = 0; $i -lt 60 -and $now -notin 'shown', 'refused'; $i++) {
++for ($i = 0; $i -lt 60 -and $now -notlike 'shown*' -and $now -ne 'refused'; $i++) {
 +  Start-Sleep -Milliseconds 500
 +  if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\camtux\*.log", "$env:LOCALAPPDATA\camtux\*\*.log" -ErrorAction SilentlyContinue | Select-Object -Last 30; Write-Error "CamTux ended while an area was chosen ($($p.ExitCode))" }
 +  $now = Get-Content $said -Raw -ErrorAction SilentlyContinue
@@ -95,10 +95,12 @@ index 0000000..e7d0ced
 +Write-Output "=== SHOT area BEGIN"
 +for ($i = 0; $i -lt $s64.Length; $i += 4000) { Write-Output $s64.Substring($i, [Math]::Min(4000, $s64.Length - $i)) }
 +Write-Output "=== SHOT area END"
-+if ($now -ne 'shown') { Write-Error "the area can't be chosen on the screen: '$now'" }
++if ($now -ne 'shown') { # (Enter and Esc have to work there, too)
++  Write-Error "the area can't be chosen on the screen: '$now'" }
 +# the frame is drawn in red, at 100, 100: so it is in front
 +$red = 0
 +foreach ($x in 150..450) { foreach ($y in 98..102) { $c = $bmp.GetPixel($x, $y); if ($c.R -gt 180 -and $c.G -lt 110 -and $c.B -lt 110) { $red++ } } }
++Write-Output "it says: $now"
 +Write-Output "red pixels on the frame's edge: $red"
 +if ($red -lt 100) { Write-Error "the frame isn't to be seen: something is in front of it" }
 +for ($i = 0; $i -lt 40 -and (Get-Content $said -Raw) -ne 'closed'; $i++) { Start-Sleep -Milliseconds 500 }
@@ -110,20 +112,21 @@ index 0000000..e7d0ced
 +$env:CAMTUX_REC_TEST = ''
 +Write-Output "An area can be chosen on the screen."
 diff --git a/src/app/area.rs b/src/app/area.rs
-index d92ff0e..8f95e40 100644
+index d92ff0e..aeec799 100644
 --- a/src/app/area.rs
 +++ b/src/app/area.rs
-@@ -130,6 +130,9 @@ pub(super) type Pictures = (record::DesktopPicture, Vec<record::DesktopPicture>)
+@@ -130,6 +130,10 @@ pub(super) type Pictures = (record::DesktopPicture, Vec<record::DesktopPicture>)
  pub(super) struct Pick {
      screens: Vec<(egui::TextureHandle, Part)>,
      part: Part,
 +    since: std::time::Instant,
-+    /// How often it has been drawn.
++    /// How often it has been drawn, and whether it has had the keyboard.
 +    drawn: u32,
++    keys: bool,
  }
  
  fn texture(ctx: &egui::Context, name: String, p: record::DesktopPicture) -> (egui::TextureHandle, Part) {
-@@ -163,6 +166,33 @@ impl App {
+@@ -163,6 +167,33 @@ impl App {
          self.area_rx = Some(rx);
      }
  
@@ -142,9 +145,9 @@ index d92ff0e..8f95e40 100644
 +                self.rec_settings.region = record::Region::Area(100, 100, 400, 300);
 +                self.take_pictures(ctx, true);
 +            }
-+            ("asked", Some(p)) if p.drawn > 40 && p.since.elapsed().as_secs() >= 2 => say("shown"),
++            ("asked", Some(p)) if p.drawn > 40 && p.since.elapsed().as_secs() >= 3 => say(if p.keys { "shown" } else { "shown without the keyboard" }),
 +            // (time for a picture of the screen)
-+            ("shown", Some(p)) if p.since.elapsed().as_secs() >= 8 => {
++            ("shown" | "shown without the keyboard", Some(p)) if p.since.elapsed().as_secs() >= 8 => {
 +                self.area_pick = None;
 +                self.restore_window = true;
 +                say("closed");
@@ -157,39 +160,41 @@ index d92ff0e..8f95e40 100644
      pub(super) fn pictures_came(&mut self, ctx: &egui::Context, r: Result<Pictures, String>) {
          match r {
              Ok((small, full)) => {
-@@ -171,7 +201,8 @@ impl App {
+@@ -171,7 +202,8 @@ impl App {
                      && let record::Region::Area(x, y, w, h) = self.rec_settings.region
                  {
                      let screens = full.into_iter().enumerate().map(|(i, p)| texture(ctx, format!("screen {i}"), p)).collect();
 -                    self.area_pick = Some(Pick { screens, part: (x, y, w, h) });
 +                    crate::log::was_refused();
-+                    self.area_pick = Some(Pick { screens, part: (x, y, w, h), since: std::time::Instant::now(), drawn: 0 });
++                    self.area_pick = Some(Pick { screens, part: (x, y, w, h), since: std::time::Instant::now(), drawn: 0, keys: false });
                  }
              }
              Err(e) => self.status = e,
-@@ -229,7 +260,10 @@ impl App {
+@@ -229,7 +261,10 @@ impl App {
          let mut end = None;
          let n = pick.screens.len();
          for i in 0..n {
 -            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_always_on_top().with_taskbar(false);
 +            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_taskbar(false);
-+            // (Windows gives a window that fills the screen and is always on top
-+            // nothing to draw on)
++            // (Windows gives a window that fills the screen and is made to be
++            // always on top nothing to draw on; afterwards it may be)
 +            let b = if cfg!(windows) { b } else { b.with_always_on_top() };
              let (sx, sy, sw, sh) = pick.screens[i].1;
              // (a Mac would make a desktop of its own of a window that fills
              // the screen, and slide there)
-@@ -238,6 +272,9 @@ impl App {
+@@ -238,6 +273,11 @@ impl App {
              let b = b.with_position([sx as f32 / ppp, sy as f32 / ppp]).with_inner_size([sw as f32 / ppp, sh as f32 / ppp]);
              let b = if cfg!(target_os = "macos") { b } else { b.with_monitor(i) };
              ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("area", i)), b, |ui, _| {
 +                if cfg!(windows) && pick.drawn == 1 {
++                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
 +                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
 +                }
++                pick.keys |= ui.input(|i| i.focused);
                  // which screen this is: systems count them each in their own way
                  let ppp = ui.ctx().pixels_per_point();
                  let at = ui.input(|i| i.viewport().outer_rect).map(|r| r.min.to_vec2() * if cfg!(target_os = "macos") { 1.0 } else { ppp });
-@@ -282,6 +319,13 @@ impl App {
+@@ -282,6 +322,13 @@ impl App {
                  });
              });
          }
@@ -215,11 +220,65 @@ index 44382fe..f96a69b 100644
          self.area_windows(ctx);
          self.tutorial_window(ctx);
          self.guide_window(ctx);
+diff --git a/src/app/frame.rs b/src/app/frame.rs
+index aacfd91..b06f314 100644
+--- a/src/app/frame.rs
++++ b/src/app/frame.rs
+@@ -36,7 +36,7 @@ impl eframe::App for App {
+         if self.narration.is_some() {
+             self.audio.clear_pending_clicks();
+         }
+-        if self.playing.is_some() && !self.audio.pending_clicks().is_empty() {
++        if (self.playing.is_some() || self.ahead.is_some()) && !self.audio.pending_clicks().is_empty() {
+             // only what playback is about to reach matters: later windows are
+             // built in order meanwhile and picked up by the restart that
+             // brings in the next one (see export::click_wait)
+@@ -46,12 +46,15 @@ impl eframe::App for App {
+             }
+             if let Some(e) = w.failed {
+                 self.status = format!("Click sounds unavailable: {e}");
+-            } else if w.preparing {
++            } else if w.preparing && self.playing.is_some() {
+                 self.status = "Preparing click sounds…".into();
+             } else if self.status == "Preparing click sounds…" {
+                 self.status.clear();
+             }
+-            if w.restart {
++            if w.restart && self.playing.is_none() {
++                // (it was only being made ready: once more, with these)
++                self.not_ready();
++            } else if w.restart {
+                 if self.status == "Preparing click sounds…" {
+                     self.status = "Click sounds ready".into();
+                 }
 diff --git a/src/app/mod.rs b/src/app/mod.rs
-index 0b0cef7..6e2dce9 100644
+index 0b0cef7..5add135 100644
 --- a/src/app/mod.rs
 +++ b/src/app/mod.rs
-@@ -748,6 +748,7 @@ impl App {
+@@ -211,6 +211,12 @@ pub struct App {
+     /// ready (`gate`) that instant lies far ahead: the playhead stands still.
+     pub playing: Option<(Instant, f64)>,
+     gate: Option<(Arc<Gate>, Instant)>,
++    /// Playing from where the playhead rests is made ready before it is asked for.
++    ahead: Option<playback::Ahead>,
++    /// Since when the picture has been standing still, and when the user last
++    /// did something.
++    still_since: Instant,
++    active: Instant,
+     /// What playing the sound needs to know about its files is being looked
+     /// up; the sound is prepared after that.
+     sound_facts: Option<Receiver<()>>,
+@@ -543,6 +549,9 @@ impl App {
+             playhead: 0.0,
+             playing: None,
+             gate: None,
++            ahead: None,
++            still_since: Instant::now(),
++            active: Instant::now(),
+             sound_facts: None,
+             clock: None,
+             frame_began: Instant::now(),
+@@ -748,6 +757,7 @@ impl App {
          media::never_wait_here();
          if let Some(r) = &cc.wgpu_render_state {
              let i = r.adapter.get_info();
@@ -227,6 +286,194 @@ index 0b0cef7..6e2dce9 100644
              crate::log::graphics(format!("{} ({:?}, {:?}, driver {} {})", i.name, i.device_type, i.backend, i.driver, i.driver_info));
          }
          app.open_files(open);
+diff --git a/src/app/playback.rs b/src/app/playback.rs
+index b2222a0..ae05810 100644
+--- a/src/app/playback.rs
++++ b/src/app/playback.rs
+@@ -2,7 +2,92 @@
+ 
+ use super::*;
+ 
++/// Playback that is ready, or getting ready, before anyone has asked for it.
++pub(super) struct Ahead {
++    project: Arc<Project>,
++    t: f64,
++    width: u32,
++    gate: Arc<Gate>,
++    /// (see `App::sound_facts`)
++    facts: Option<Receiver<()>>,
++}
++
++/// Look up what playing the sound of these files needs to know. (Never on
++/// the window's own thread: it would stand still meanwhile.)
++fn look_up(ask: Vec<PathBuf>) -> Receiver<()> {
++    let (tx, rx) = channel();
++    std::thread::spawn(move || {
++        let jobs: Vec<_> = ask.into_iter().map(|p| std::thread::spawn(move || media::mono(&p))).collect();
++        for j in jobs {
++            let _ = j.join();
++        }
++        let _ = tx.send(());
++    });
++    rx
++}
++
++fn answered(rx: &Receiver<()>) -> bool {
++    rx.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)
++}
++
+ impl App {
++    /// The playhead rests: open the videos and the sound for playing from
++    /// there, so that Space plays at once. On a computer where that takes
++    /// seconds it is done before anyone notices.
++    pub(super) fn get_ready(&mut self, ctx: &egui::Context) {
++        const RESTS: f64 = 0.5;
++        const AWAY: f64 = 120.0;
++        if ctx.input(|i| !i.events.is_empty()) {
++            self.active = Instant::now();
++        }
++        // (nobody is there: let go of the files and the memory)
++        let away = self.active.elapsed().as_secs_f64();
++        if away > AWAY || self.export_job.is_some() || self.recording_busy() || self.narration.is_some() {
++            self.not_ready();
++            return;
++        }
++        if let Some(a) = &mut self.ahead {
++            if a.facts.as_ref().is_some_and(answered) {
++                a.facts = None;
++                self.audio.ahead(&a.project, a.t, &a.gate);
++            }
++            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if a.facts.is_some() { 0.1 } else { AWAY - away + 0.5 }));
++            return;
++        }
++        let end = self.project.duration();
++        if end <= 0.0 {
++            return;
++        }
++        let rests = self.still_since.elapsed().as_secs_f64();
++        if rests < RESTS || self.preview.waiting() || ctx.input(|i| i.pointer.any_down()) {
++            ctx.request_repaint_after(std::time::Duration::from_secs_f64((RESTS - rests).max(0.05)));
++            return;
++        }
++        // (at the end, Space plays from the beginning)
++        let t = if self.playhead >= end - 0.01 { 0.0 } else { self.playhead };
++        // three to wait for: picture, sound, and the user
++        let gate = Gate::new(3);
++        let project = Arc::new(self.project.clone());
++        let ask = export::AudioPreview::unknown(&project, t);
++        let facts = if ask.is_empty() {
++            self.audio.ahead(&project, t, &gate);
++            None
++        } else {
++            Some(look_up(ask))
++        };
++        self.preview.ahead(project.clone(), t, gate.clone(), self.preview_width);
++        self.ahead = Some(Ahead { project, t, width: self.preview_width, gate, facts });
++        ctx.request_repaint_after(std::time::Duration::from_millis(100));
++    }
++
++    /// Something has changed: what was made ready isn't it any more.
++    pub(super) fn not_ready(&mut self) {
++        if self.ahead.take().is_some() {
++            self.audio.stop();
++            self.preview.let_go();
++        }
++    }
++
+     // ------------------------------------------------------------ playback
+ 
+     pub fn toggle_play(&mut self) {
+@@ -28,32 +113,41 @@ impl App {
+ 
+     /// Start playing at the playhead, with or without the timeline's sound.
+     pub fn play_from_here(&mut self, sound: bool) {
+-        let gate = Gate::new(if sound { 2 } else { 1 });
+         self.sound_facts = None;
++        self.follow = true;
++        let now = Instant::now();
++        let far = now + std::time::Duration::from_secs(24 * 3600);
++        if sound && self.ahead.as_ref().is_some_and(|a| a.t == self.playhead && a.width == self.preview_width && *a.project == self.project)
++            && let Some(a) = self.ahead.take()
++        {
++            self.preview.go(a.project.clone(), a.t, a.gate.clone(), a.width);
++            // (while the facts aren't there, the sound is prepared after them)
++            if a.facts.is_none() {
++                self.audio.go();
++            }
++            self.sound_facts = a.facts;
++            a.gate.arrive("asked", std::time::Duration::ZERO);
++            self.play_base = Some((a.project.clone(), a.project));
++            self.playing = Some((far, self.playhead));
++            self.clock = Some(a.gate.clone());
++            self.gate = Some((a.gate, now));
++            return;
++        }
++        self.not_ready();
++        let gate = Gate::new(if sound { 2 } else { 1 });
+         if sound {
+             let ask = export::AudioPreview::unknown(&self.project, self.playhead);
+             if ask.is_empty() {
+                 self.audio.start(&self.project, self.playhead, &gate);
+             } else {
+-                // (never here: the window would stand still meanwhile)
+                 self.audio.stop();
+-                let (tx, rx) = channel();
+-                std::thread::spawn(move || {
+-                    let jobs: Vec<_> = ask.into_iter().map(|p| std::thread::spawn(move || media::mono(&p))).collect();
+-                    for j in jobs {
+-                        let _ = j.join();
+-                    }
+-                    let _ = tx.send(());
+-                });
+-                self.sound_facts = Some(rx);
++                self.sound_facts = Some(look_up(ask));
+             }
+         }
+         let p = Arc::new(self.project.clone());
+         self.preview.play(p.clone(), self.playhead, gate.clone(), self.preview_width);
+         self.play_base = Some((p.clone(), p));
+-        self.follow = true;
+-        let now = Instant::now();
+-        self.playing = Some((now + std::time::Duration::from_secs(24 * 3600), self.playhead));
++        self.playing = Some((far, self.playhead));
+         self.clock = Some(gate.clone());
+         self.gate = Some((gate, now));
+     }
+@@ -138,7 +232,7 @@ impl App {
+     /// minimised or hidden and `ui` doesn't.
+     pub(super) fn advance_playhead(&mut self) {
+         if let Some((gate, asked)) = &self.gate {
+-            if self.sound_facts.as_ref().is_some_and(|rx| rx.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
++            if self.sound_facts.as_ref().is_some_and(answered) {
+                 self.sound_facts = None;
+                 self.audio.start(&self.project, self.playhead, gate);
+             }
+@@ -151,7 +245,7 @@ impl App {
+             }
+             if let Some(start) = gate.start() {
+                 let clips = self.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+-                crate::log::note(format!("playback: ready after {:.2} s (at {:.0} s of {:.0}, {} tracks, {clips} clips, {} fps)", asked.elapsed().as_secs_f64(), self.playhead, self.project.duration(), self.project.tracks.len(), self.project.fps));
++                crate::log::note(format!("playback: ready after {:.2} s (at {:.0} s of {:.0}, {} tracks, {clips} clips, {} fps; {})", asked.elapsed().as_secs_f64(), self.playhead, self.project.duration(), self.project.tracks.len(), self.project.fps, gate.took()));
+                 self.gate = None;
+                 self.held = Some(Instant::now());
+                 if let Some(p) = &mut self.playing {
+@@ -216,6 +310,8 @@ impl App {
+                 None => true,
+             };
+             if stale {
++                self.not_ready();
++                self.still_since = Instant::now();
+                 let sent = Arc::new(self.project.clone());
+                 let p = if editing_zoom {
+                     let mut q = (*sent).clone();
+@@ -231,6 +327,7 @@ impl App {
+                 self.preview.still(p, t, self.preview_width);
+                 self.last_sent = Some((sent, self.playhead, self.preview_width, editing_zoom));
+             }
++            self.get_ready(ctx);
+         } else if let Some((shown, heard)) = &mut self.play_base {
+             // edits during playback: the picture follows at once…
+             if **shown != self.project {
 diff --git a/src/app/recording.rs b/src/app/recording.rs
 index b2958b0..12a1cc4 100644
 --- a/src/app/recording.rs
@@ -257,10 +504,92 @@ index b2958b0..12a1cc4 100644
          let mut slot = None;
          if self.project.slot().is_some() {
 diff --git a/src/app/user_tests.rs b/src/app/user_tests.rs
-index 41ebaf6..d4757a2 100644
+index 41ebaf6..d099ec7 100644
 --- a/src/app/user_tests.rs
 +++ b/src/app/user_tests.rs
-@@ -554,7 +554,8 @@ fn a_recording_arrives_whole() {
+@@ -238,6 +238,81 @@ fn slow_helpers_dont_break_playback() {
+     let _ = std::fs::remove_dir_all(&dir);
+ }
+ 
++/// Issue #4: on that same slow computer Space plays at once, because
++/// everything was made ready while the playhead stood still. The picture on
++/// screen stays as it is meanwhile, and an edit or a jump makes it ready anew.
++#[test]
++fn space_plays_at_once() {
++    let dir = std::env::temp_dir().join(format!("camtux-ahead-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let v = dir.join("takes-long-1200.mp4");
++    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=12,geq=lum='16+floor(T)*17':cb=128:cr=128", "-f", "lavfi", "-i", "sine=d=12", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
++    let mut u = User::new();
++    let mut m = media::probe(&v, 900).unwrap();
++    m.id = u.a.project.new_id();
++    media::forget_facts(&v);
++    let id = m.id;
++    u.a.project.media.push(m);
++    let c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 12.0);
++    u.a.project.tracks[0].clips.push(c);
++    let rest = |u: &mut User, secs: f64| {
++        let t = Instant::now();
++        while t.elapsed().as_secs_f64() < secs {
++            u.wait(1);
++            std::thread::sleep(std::time::Duration::from_millis(10));
++        }
++    };
++    let shade = |u: &User| u.a.preview.latest.lock().unwrap().as_ref().map(|f| (f.serial, (f.rgba[((f.h / 2 * f.w + f.w / 2) * 4) as usize] as f64 * 219.0 / 255.0 / 17.0).round() as i32));
++    for (what, at) in [("from the start", 0.0), ("after a jump", 7.2), ("after an edit", 7.2)] {
++        u.a.seek(at);
++        if what == "after an edit" {
++            rest(&mut u, 5.0);
++            u.a.project.tracks[0].clips[0].volume = 0.5;
++        }
++        rest(&mut u, 6.0);
++        let seen = shade(&u);
++        assert_eq!(seen.map(|s| s.1), Some(at as i32), "the picture {what}");
++        assert!(u.a.ahead.is_some() && u.a.playing.is_none());
++        rest(&mut u, 0.5);
++        assert_eq!(shade(&u), seen, "getting ready changed the picture ({what})");
++        let asked = Instant::now();
++        u.key(Key::Space, NONE);
++        while u.a.gate.is_some() && asked.elapsed().as_secs() < 20 {
++            u.wait(1);
++            assert!(asked.elapsed().as_millis() > 1000 || !u.sees("Getting ready to play"));
++            std::thread::sleep(std::time::Duration::from_millis(3));
++        }
++        eprintln!("AHEAD {what}: Space plays after {:.2} s", asked.elapsed().as_secs_f64());
++        assert!(asked.elapsed().as_secs_f64() < 0.7, "{what}: {:?}", asked.elapsed());
++        rest(&mut u, 1.5);
++        assert!(u.a.playing.is_some() && u.a.gate.is_none(), "it stopped again ({what})");
++        assert!((u.a.playhead - at - 1.5).abs() < 0.7, "{}", u.a.playhead);
++        let s = shade(&u).unwrap();
++        assert!((s.1 as f64 - u.a.playhead.floor()).abs() <= 1.0, "shows {s:?} at {}", u.a.playhead);
++        u.key(Key::Space, NONE);
++        assert!(u.a.playing.is_none());
++    }
++    // Space before anything is ready: it plays as soon as it is
++    u.a.seek(3.0);
++    rest(&mut u, 1.4);
++    u.key(Key::Space, NONE);
++    let asked = Instant::now();
++    while u.a.gate.is_some() && asked.elapsed().as_secs() < 20 {
++        u.wait(1);
++        std::thread::sleep(std::time::Duration::from_millis(3));
++    }
++    eprintln!("AHEAD too early: {:.2} s", asked.elapsed().as_secs_f64());
++    assert!(asked.elapsed().as_secs() < 8 && u.a.playing.is_some());
++    u.a.stop_playback();
++    // nobody there: everything is let go of
++    rest(&mut u, 4.0);
++    assert!(u.a.ahead.is_some());
++    u.a.active = Instant::now().checked_sub(std::time::Duration::from_secs(300)).unwrap();
++    u.a.get_ready(&egui::Context::default());
++    assert!(u.a.ahead.is_none());
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
+ /// An hour of recording in pieces, with sound on three tracks, texts and
+ /// boxes: what one picture of the window costs while the mouse does this
+ /// and that. (Issue #3.)
+@@ -554,7 +629,8 @@ fn a_recording_arrives_whole() {
      assert_eq!(p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "Microphone", "System audio"]);
      let at = |t: usize, c: usize| (p.tracks[t].clips[c].start, p.tracks[t].clips[c].src_in);
      let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
@@ -270,6 +599,50 @@ index 41ebaf6..d4757a2 100644
      assert_eq!(p.linked(p.tracks[0].clips[0].id).len(), 3);
      assert_eq!((u.a.selected, u.a.playhead), (Some(p.tracks[0].clips[0].id), 0.0));
      assert_eq!(p.media[0].name(), "Screen 12-22 14:05");
+diff --git a/src/export/heard.rs b/src/export/heard.rs
+index e111cb8..aa721e1 100644
+--- a/src/export/heard.rs
++++ b/src/export/heard.rs
+@@ -137,20 +137,37 @@ impl AudioPreview {
+     }
+     /// Get the sound from `from` on ready; it plays from the gate's start.
+     pub fn start(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>) {
++        self.prepare(p, from, gate, false);
++    }
++    /// The same before anyone has asked to play: it waits for `go`.
++    pub fn ahead(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>) {
++        self.prepare(p, from, gate, true);
++    }
++    pub fn go(&self) {
++        if let Some(p) = self.player.as_ref().filter(|_| self.sounding) {
++            p.go();
++        }
++    }
++    fn prepare(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>, ahead: bool) {
+         self.stop();
+         let to = p.duration();
+         let (parts, pending) = if to - from < 0.05 { Default::default() } else { audio_parts(p, from, to) };
+         self.pending_clicks = pending;
+         self.sounding = false;
+         if parts.iter().all(|p| p.graph.audible_clips == 0) {
+-            gate.arrive(std::time::Duration::ZERO);
++            gate.arrive("sound", std::time::Duration::ZERO);
+             return;
+         }
+         if self.player.as_ref().is_some_and(|p| !p.works()) {
+             self.player = None;
+         }
+         self.sounding = true;
+-        self.player.get_or_insert_with(crate::player::Player::new).play(parts, gate.clone());
++        let player = self.player.get_or_insert_with(crate::player::Player::new);
++        if ahead {
++            player.ahead(parts, gate.clone());
++        } else {
++            player.play(parts, gate.clone());
++        }
+     }
+     /// The project was edited while it plays (from `began` on the timeline,
+     /// `ago` seconds ago): the sound changes over without a gap. False: it
 diff --git a/src/log.rs b/src/log.rs
 index 6324dec..132ce82 100644
 --- a/src/log.rs
@@ -316,10 +689,157 @@ index 43f02ed..e054ade 100644
      }));
  }
 diff --git a/src/player.rs b/src/player.rs
-index 9a52611..b498e78 100644
+index 9a52611..a994551 100644
 --- a/src/player.rs
 +++ b/src/player.rs
-@@ -749,7 +749,11 @@ mod device {
+@@ -31,17 +31,22 @@ struct Waiting {
+     parties: u32,
+     lead: Duration,
+     start: Option<Instant>,
++    /// Since when it is waited for, and what was ready when (for the log).
++    began: Instant,
++    ready: Vec<(&'static str, f64)>,
+ }
+ 
+ impl Gate {
+     pub fn new(parties: u32) -> Arc<Self> {
+-        Arc::new(Self { m: Mutex::new(Waiting { parties, lead: Duration::ZERO, start: None }) })
++        Arc::new(Self { m: Mutex::new(Waiting { parties, lead: Duration::ZERO, start: None, began: Instant::now(), ready: vec![] }) })
+     }
+ 
+     /// One participant is ready; what it starts takes `lead` to come out (a
+     /// sound card's buffer).
+-    pub fn arrive(&self, lead: Duration) {
++    pub fn arrive(&self, who: &'static str, lead: Duration) {
+         let mut g = lock(&self.m);
++        let after = g.began.elapsed().as_secs_f64();
++        g.ready.push((who, after));
+         g.lead = g.lead.max(lead);
+         g.parties = g.parties.saturating_sub(1);
+         if g.parties == 0 && g.start.is_none() {
+@@ -49,6 +54,11 @@ impl Gate {
+         }
+     }
+ 
++    /// How long each of them took, in words.
++    pub fn took(&self) -> String {
++        lock(&self.m).ready.iter().map(|(who, s)| format!("{who} {s:.2} s")).collect::<Vec<_>>().join(", ")
++    }
++
+     /// Don't wait any longer (someone is stuck).
+     pub fn force(&self) {
+         let mut g = lock(&self.m);
+@@ -322,6 +332,9 @@ struct Job {
+ 
+ enum Wish {
+     Play(Job),
++    /// The same, but nothing is heard before `Go`: it only gets ready.
++    Ahead(Job),
++    Go,
+     /// From so many seconds after the start on, something else.
+     Change(Vec<Part>, f64),
+     Stop,
+@@ -356,6 +369,15 @@ impl Player {
+         let _ = self.tx.send(Wish::Play(Job { parts, gate }));
+     }
+ 
++    /// Decode the beginning of `parts` now; it is played after `go`.
++    pub fn ahead(&self, parts: Vec<Part>, gate: Arc<Gate>) {
++        let _ = self.tx.send(Wish::Ahead(Job { parts, gate }));
++    }
++
++    pub fn go(&self) {
++        let _ = self.tx.send(Wish::Go);
++    }
++
+     /// The sound was edited while it plays: from `secs` after the start on
+     /// it is `parts`. What plays goes on until that is ready.
+     pub fn change(&self, parts: Vec<Part>, secs: f64) {
+@@ -620,6 +642,8 @@ fn ffplay() -> Option<Sink> {
+ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &AtomicBool, hungry: &AtomicBool) {
+     let mut sink: Option<Sink> = None;
+     let mut feed: Option<(Feed, Arc<Gate>, bool)> = None;
++    // decoded in advance, for a sound card with this rate
++    let mut ahead: Option<(Feed, Arc<Gate>, u32)> = None;
+     loop {
+         // while priming, look often; an idle sound card is let go after a bit
+         let wait = match &feed {
+@@ -633,8 +657,14 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
+                 // the playback before it
+                 while let Ok(w) = rx.try_recv() {
+                     match (&mut want, w) {
+-                        (Wish::Play(_), Wish::Change(..)) => {}
+-                        (want, w) => *want = w,
++                        (Wish::Play(_) | Wish::Ahead(_), Wish::Change(..)) => {}
++                        // (both at once: that is playing)
++                        (Wish::Ahead(j), Wish::Go) => {
++                            let j = Job { parts: std::mem::take(&mut j.parts), gate: j.gate.clone() };
++                            want = Wish::Play(j);
++                        }
++                        (Wish::Play(_), Wish::Go) => {}
++                        (_, w) => want = w,
+                     }
+                 }
+                 if let Wish::Change(parts, secs) = want {
+@@ -655,13 +685,38 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
+                     }
+                     continue;
+                 }
++                if let Wish::Go = want {
++                    let Some((f, gate, rate)) = ahead.take() else { continue };
++                    lost.store(false, Ordering::SeqCst);
++                    hungry.store(false, Ordering::SeqCst);
++                    open(&mut sink);
++                    match &mut sink {
++                        Some(s) if s.rate() == rate => {
++                            s.start(Playing { ring: f.ring.clone(), gate: gate.clone() });
++                            feed = Some((f, gate, false));
++                        }
++                        // (another sound card since then, with another rate:
++                        // start again)
++                        Some(_) => {
++                            lost.store(true, Ordering::SeqCst);
++                            gate.arrive("sound", Duration::ZERO);
++                        }
++                        None => gate.arrive("sound", Duration::ZERO),
++                    }
++                    continue;
++                }
+                 if let Some(s) = &mut sink {
+                     s.stop();
+                 }
+-                feed = None;
++                (feed, ahead) = (None, None);
+                 lost.store(false, Ordering::SeqCst);
+                 hungry.store(false, Ordering::SeqCst);
+-                if let Wish::Play(job) = want {
++                if let Wish::Ahead(job) = want {
++                    // (the sound card is let go again after a while)
++                    open(&mut sink);
++                    let rate = sink.as_ref().map_or(48000, |s| s.rate());
++                    ahead = Some((Feed::start(job.parts, rate), job.gate, rate));
++                } else if let Wish::Play(job) = want {
+                     open(&mut sink);
+                     match &mut sink {
+                         Some(s) => {
+@@ -670,14 +725,14 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
+                             feed = Some((f, job.gate, false));
+                         }
+                         // no way to make a sound: the picture plays alone
+-                        None => job.gate.arrive(Duration::ZERO),
++                        None => job.gate.arrive("sound", Duration::ZERO),
+                     }
+                 }
+             }
+             Err(RecvTimeoutError::Timeout) => match (&mut feed, &mut sink) {
+                 (Some((f, gate, ready)), Some(s)) if !*ready => {
+                     if f.primed(s.rate()) {
+-                        gate.arrive(s.lead());
++                        gate.arrive("sound", s.lead());
+                         *ready = true;
+                     }
+                 }
+@@ -749,7 +804,11 @@ mod device {
              let sup = dev.default_output_config().ok()?;
              #[allow(unused_mut)]
              let mut cfg = sup.config();
@@ -332,6 +852,220 @@ index 9a52611..b498e78 100644
              #[cfg(target_os = "macos")]
              if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
                  cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 40).clamp(*min, *max));
+@@ -873,7 +932,7 @@ pub mod tests {
+     fn the_sound_card_leads_the_clock() {
+         for card in [1.0f64, 0.998, 1.002] {
+             let gate = Gate::new(1);
+-            gate.arrive(Duration::ZERO);
++            gate.arrive("one", Duration::ZERO);
+             let from = gate.start().unwrap();
+             let mut r = ring(48000 * 60);
+             let mut o = vec![[0.0; 2]; 480];
+@@ -901,13 +960,13 @@ pub mod tests {
+     #[test]
+     fn the_gate_waits_for_everyone() {
+         let g = Gate::new(2);
+-        g.arrive(Duration::from_millis(50));
++        g.arrive("one", Duration::from_millis(50));
+         assert!(g.start().is_none());
+-        g.arrive(Duration::ZERO);
++        g.arrive("one", Duration::ZERO);
+         let s = g.start().unwrap();
+         assert!(s > Instant::now() + Duration::from_millis(30));
+         g.force();
+-        g.arrive(Duration::ZERO);
++        g.arrive("one", Duration::ZERO);
+         assert_eq!(g.start(), Some(s), "the start is fixed once known");
+         let g = Gate::new(2);
+         g.force();
+diff --git a/src/preview.rs b/src/preview.rs
+index 1e9b4de..f9b0cf3 100644
+--- a/src/preview.rs
++++ b/src/preview.rs
+@@ -26,6 +26,11 @@ pub struct Frame {
+ enum Req {
+     Still { project: Arc<Project>, t: f64, width: u32, asked: u64 },
+     Play { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
++    /// Get ready to play from there, without showing anything; and: play it,
++    /// or let go of it.
++    Ahead { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
++    Go { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
++    LetGo,
+     /// An edit while playing: go on with this version.
+     Update(Arc<Project>),
+     Stop(u64),
+@@ -46,6 +51,8 @@ struct Asked {
+     any: Arc<AtomicU64>,
+     /// Starting and stopping only.
+     switch: Arc<AtomicU64>,
++    /// The start that was made ready in advance.
++    go: Arc<AtomicU64>,
+ }
+ 
+ impl Asked {
+@@ -65,6 +72,14 @@ impl Asked {
+         let me = self.clone();
+         Arc::new(move || me.any.load(Ordering::SeqCst) != asked)
+     }
++    /// Called off by anything newer, except by the start it is meant for.
++    fn give_up_ahead(&self, asked: u64) -> GiveUp {
++        let me = self.clone();
++        Arc::new(move || {
++            let now = me.any.load(Ordering::SeqCst);
++            now != asked && now != me.go.load(Ordering::SeqCst)
++        })
++    }
+     fn next(&self, switch: bool) -> u64 {
+         if switch {
+             self.switch.fetch_add(1, Ordering::SeqCst);
+@@ -144,6 +159,21 @@ impl PreviewWorker {
+         self.late.store(0, Ordering::SeqCst);
+         let _ = self.tx.send(Req::Play { project, t0, gate, width, asked: self.asked.next(true) });
+     }
++    /// Open the videos for playing from `t0`, before anyone has asked to
++    /// play. What is on screen stays; anything else that is asked for comes
++    /// first and ends it.
++    pub fn ahead(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
++        let _ = self.tx.send(Req::Ahead { project, t0, gate, width, asked: self.asked.any.load(Ordering::SeqCst) });
++    }
++    /// Now play what `ahead` made ready.
++    pub fn go(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
++        self.late.store(0, Ordering::SeqCst);
++        self.asked.go.store(self.asked.any.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
++        let _ = self.tx.send(Req::Go { project, t0, gate, width, asked: self.asked.next(true) });
++    }
++    pub fn let_go(&self) {
++        let _ = self.tx.send(Req::LetGo);
++    }
+     pub fn update(&self, project: Arc<Project>) {
+         let _ = self.tx.send(Req::Update(project));
+     }
+@@ -258,6 +288,8 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+     let mut play_no = 0;
+     // the first picture is drawn and reported
+     let mut primed = false;
++    // it is only made ready: nobody has asked to play yet
++    let mut quiet = false;
+     // (kept between playbacks: the machine doesn't get faster by pausing)
+     let mut pace = Pace::new(PLAY_W);
+     let mut limit = PLAY_W;
+@@ -269,7 +301,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+     loop {
+         // gather the most recent request
+         let mut req = None;
+-        if playing.is_none() {
++        if playing.is_none() || (quiet && primed) {
+             match &rest {
+                 Some(_) => match rx.recv_timeout(REST) {
+                     Ok(r) => req = Some(r),
+@@ -291,7 +323,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+             match rx.try_recv() {
+                 // (an edit doesn't replace the request to play)
+                 Ok(Req::Update(p)) => match &mut req {
+-                    Some(Req::Play { project, .. }) => *project = p,
++                    Some(Req::Play { project, .. } | Req::Ahead { project, .. } | Req::Go { project, .. }) => *project = p,
+                     None => {
+                         if let Some(pl) = &mut playing {
+                             pl.0 = p;
+@@ -299,20 +331,35 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+                     }
+                     _ => {}
+                 },
++                Ok(Req::LetGo) if req.as_ref().is_some_and(|r| !matches!(r, Req::Ahead { .. })) => {}
+                 Ok(r) => req = Some(r),
+                 Err(TryRecvError::Empty) => break,
+                 Err(TryRecvError::Disconnected) => return,
+             }
+         }
+-        if req.is_some() {
++        // (getting ready changes nothing about what is on screen)
++        if req.as_ref().is_some_and(|r| !matches!(r, Req::Ahead { .. } | Req::LetGo)) {
+             rest = None;
+             req_no += 1;
+             // under the lock, so an older picture can't slip in after this
+             let _l = out.latest.lock();
+             out.current.store(req_no, Ordering::SeqCst);
+         }
++        // what was made ready is there: play it (otherwise: from the start)
++        if let Some(Req::Go { project, t0, gate, width, asked: no }) = req {
++            if quiet && let Some(pl) = playing.as_mut().filter(|pl| Arc::ptr_eq(&pl.2, &gate)) {
++                pl.0 = project;
++                (play_no, quiet) = (no, false);
++                pace.n = 0;
++                still_r.rest();
++                req = None;
++            } else {
++                req = Some(Req::Play { project, t0, gate, width, asked: no });
++            }
++        }
+         match req {
+             Some(Req::Still { project, t, width, asked: no }) => {
++                quiet = false;
+                 if playing.take().is_some() {
+                     play_r.rest();
+                 }
+@@ -336,17 +383,31 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+                 play_no = no;
+                 still_r.rest();
+                 play_r.rest_for(Some((&project, t0)));
+-                primed = false;
++                (primed, quiet) = (false, false);
+                 limit = width.min(PLAY_W);
+                 pace.n = 0;
+                 playing = Some((project, t0, gate));
+             }
++            Some(Req::Ahead { project, t0, gate, width, asked: no }) => {
++                play_no = no;
++                play_r.rest_for(Some((&project, t0)));
++                (primed, quiet) = (false, true);
++                limit = width.min(PLAY_W);
++                playing = Some((project, t0, gate));
++            }
++            Some(Req::LetGo) => {
++                if std::mem::take(&mut quiet) {
++                    playing = None;
++                    play_r.rest();
++                }
++            }
+             Some(Req::Stop(no)) => {
+                 answered.store(no, Ordering::SeqCst);
+                 playing = None;
++                quiet = false;
+                 play_r.rest();
+             }
+-            Some(Req::Update(_)) | None => {}
++            Some(Req::Update(_) | Req::Go { .. }) | None => {}
+         }
+         if let Some((p, t0, gate)) = &playing {
+             let frame_dur = 1.0 / p.fps.max(1) as f64;
+@@ -355,7 +416,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+                     // the first picture, however long it takes; the decoders
+                     // then read ahead until the start
+                     play_r.deadline = None;
+-                    let (off, g) = (asked.give_up(play_no), gate.clone());
++                    let (off, g) = (if quiet { asked.give_up_ahead(play_no) } else { asked.give_up(play_no) }, gate.clone());
+                     play_r.can_give_up(Some(Arc::new(move || off() || g.start().is_some())));
+                     let pm = safe_render(&mut play_r, p, *t0, pace.width.min(limit));
+                     if play_r.gave_up() && gate.start().is_some() {
+@@ -366,13 +427,16 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
+                     if play_r.gave_up() {
+                         // stopped, or started somewhere else: see to that
+                         playing = None;
++                        quiet = false;
+                         continue;
+                     }
+-                    if let Some(pm) = pm {
++                    if let Some(pm) = pm
++                        && !quiet
++                    {
+                         out.publish(pm, *t0, req_no);
+                     }
+                     primed = true;
+-                    gate.arrive(Duration::ZERO);
++                    gate.arrive("picture", Duration::ZERO);
+                 } else {
+                     std::thread::sleep(Duration::from_millis(2));
+                 }
 diff --git a/src/record.rs b/src/record.rs
 index 645ffef..89c559a 100644
 --- a/src/record.rs

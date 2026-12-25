@@ -32,4 +32,4 @@ jobs:
           cargo build
           if ($LASTEXITCODE) { exit 1 }
           ./packaging/windows/try-area.ps1 ./target/debug/camtux.exe
-          Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter camtux.log -ErrorAction SilentlyContinue | Get-Content
+          Get-ChildItem $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter camtux.log -ErrorAction SilentlyContinue | Get-Content
