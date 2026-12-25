@@ -10,14 +10,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: p
+      - uses: actions/checkout@v4
+        with:
           ref: main
+          path: s
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: s
       - name: ffmpeg
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip" -OutFile ff.zip
           Expand-Archive ff.zip -DestinationPath ff
           Add-Content $env:GITHUB_PATH (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
-      - run: |
-          cargo test record:: -- --nocapture --test-threads=1
+      - shell: bash
+        run: |
+          cd s
+          git apply ../p/area.patch
+          cargo build
+      - shell: bash
+        run: |
+          cd s
+          export RUST_BACKTRACE=1
+          for size in "" 3840x2160 5760x3240; do
+            echo "##### size '$size'"
+            if [ -n "$size" ]; then export PROBE_SIZE=$size; fi
+            timeout 60 ./target/debug/camtux.exe > out.txt 2>&1 || echo "exit $?"
+            grep -vE "^\s+at " out.txt | head -60
+            find "$LOCALAPPDATA" "$APPDATA" -iname "crash.log" -path "*amtux*" 2>/dev/null | while read f; do echo "--- $f"; head -c 3500 "$f"; rm -f "$f"; done
+          done
