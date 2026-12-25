@@ -25,17 +25,11 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip" -OutFile ff.zip
           Expand-Archive ff.zip -DestinationPath ff
           Add-Content $env:GITHUB_PATH (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
-      - shell: bash
+      - shell: pwsh
         run: |
           cd s
           git apply ../p/area.patch
           cargo build
-      - shell: bash
-        run: |
-          cd s
-          export RUST_BACKTRACE=1
-          for v in none no-monitor taskbar not-on-top decorated no-monitor,taskbar no-monitor,taskbar,not-on-top,decorated; do
-            echo "##### $v"
-            PROBE_VAR=$v timeout 60 ./target/debug/camtux.exe > out.txt 2>&1 && echo "exit 0" || echo "exit $?"
-            grep -E "PROBE|LOG|Invalid|panicked" out.txt | sort | uniq -c | sort -rn | head -12
-          done
+          if ($LASTEXITCODE) { exit 1 }
+          ./packaging/windows/try-area.ps1 ./target/debug/camtux.exe
+          Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter camtux.log -ErrorAction SilentlyContinue | Get-Content

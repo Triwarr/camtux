@@ -1,123 +1,616 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index d1832c4..6493d05 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -69,9 +69,12 @@ jobs:
+           $bmp.Save("$PWD/windows-app.png")
+           if ($p.HasExited) { Write-Error "CamTux exited with code $($p.ExitCode)"; exit 1 }
+           Stop-Process -Id $p.Id
++      - name: An area can be chosen on the screen
++        shell: pwsh
++        run: ./packaging/windows/try-area.ps1 ./target/release/camtux.exe
+       - uses: actions/upload-artifact@v4
+         if: always()
+         with:
+           name: windows-app-screenshot
+-          path: windows-app.png
++          path: '*.png'
+           if-no-files-found: ignore
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 1692dda..ebbf523 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -179,6 +179,13 @@ jobs:
+           Start-Sleep -Seconds 12
+           Shot "installed"
+           if ($p.HasExited) { Write-Error "installed CamTux exited ($($p.ExitCode))" }
++          # an area can be chosen on the screen (it once couldn't, on any Windows)
++          Stop-Process -Id $p.Id
++          Start-Sleep -Seconds 2
++          ./packaging/windows/try-area.ps1 $exe
++          Copy-Item try-area.png shots/area.png
++          $p = Start-Process $exe -PassThru
++          Start-Sleep -Seconds 6
+           # started again: the one that is running answers, no second window
+           $q = Start-Process $exe -PassThru
+           if (-not $q.WaitForExit(15000)) { Write-Error "a second CamTux opened" }
+diff --git a/Cargo.lock b/Cargo.lock
+index 13fc02c..a5292a0 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -620,7 +620,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "camtux"
+-version = "0.17.3"
++version = "0.17.4"
+ dependencies = [
+  "ab_glyph",
+  "anyhow",
 diff --git a/Cargo.toml b/Cargo.toml
-index eeeda9d..f18f045 100644
+index eeeda9d..40e7e59 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -6,6 +6,7 @@ description = "Screen recorder and video/audio editor for Linux, Windows and mac
+@@ -1,6 +1,6 @@
+ [package]
+ name = "camtux"
+-version = "0.17.3"
++version = "0.17.4"
+ license = "GPL-3.0-or-later"
+ description = "Screen recorder and video/audio editor for Linux, Windows and macOS"
  edition = "2024"
- 
- [dependencies]
-+log = "0.4"
- ab_glyph = "0.2.33"
- anyhow = "1.0.105"
- dirs = "7.0.0"
-@@ -30,7 +31,6 @@ minisign-verify = "0.3.2"
- libc = "0.2.191"
- 
- [target.'cfg(target_os = "linux")'.dependencies]
--log = "0.4"
- ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "async-io"] }
- pollster = "1.0.3"
- wayland-client = "0.31"
+diff --git a/packaging/windows/try-area.ps1 b/packaging/windows/try-area.ps1
+new file mode 100644
+index 0000000..71b3911
+--- /dev/null
++++ b/packaging/windows/try-area.ps1
+@@ -0,0 +1,44 @@
++# Opens CamTux's window for choosing an area on the screen, as a user would, and
++# looks at the screen: it has to be there, in front, and CamTux has to survive.
++param([string]$exe)
++$ErrorActionPreference = 'Stop'
++Add-Type -AssemblyName System.Windows.Forms, System.Drawing
++$said = "$PWD/try-area.txt"
++Remove-Item $said -ErrorAction SilentlyContinue
++# (another program that is in use: ours has to come before it)
++$other = Start-Process notepad -PassThru
++Start-Sleep -Seconds 3
++$env:CAMTUX_REC_TEST = '1'
++$env:CAMTUX_TRY_AREA = $said
++$p = Start-Process $exe -ArgumentList '--new-window' -PassThru
++$now = ''
++for ($i = 0; $i -lt 60 -and $now -notin 'shown', 'refused'; $i++) {
++  Start-Sleep -Milliseconds 500
++  if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\camtux\*.log", "$env:LOCALAPPDATA\camtux\*\*.log" -ErrorAction SilentlyContinue | Select-Object -Last 30; Write-Error "CamTux ended while an area was chosen ($($p.ExitCode))" }
++  $now = Get-Content $said -Raw -ErrorAction SilentlyContinue
++}
++$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
++$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
++[System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
++$bmp.Save("$PWD/try-area.png")
++$small = New-Object System.Drawing.Bitmap $bmp, 960, ([int]($b.Height * 960 / $b.Width))
++$ms = New-Object System.IO.MemoryStream
++$small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
++$s64 = [Convert]::ToBase64String($ms.ToArray())
++Write-Output "=== SHOT area BEGIN"
++for ($i = 0; $i -lt $s64.Length; $i += 4000) { Write-Output $s64.Substring($i, [Math]::Min(4000, $s64.Length - $i)) }
++Write-Output "=== SHOT area END"
++if ($now -ne 'shown') { Write-Error "the area can't be chosen on the screen: '$now'" }
++# the frame is drawn in CamTux's green, at 100, 100: so it is in front
++$green = 0
++foreach ($x in 150..450) { foreach ($y in 98..102) { $c = $bmp.GetPixel($x, $y); if ($c.G -gt 150 -and $c.R -lt 100 -and $c.B -gt 120 -and $c.B -lt 200) { $green++ } } }
++Write-Output "green pixels on the frame's edge: $green"
++if ($green -lt 100) { Write-Error "the frame isn't to be seen: something is in front of it" }
++for ($i = 0; $i -lt 40 -and (Get-Content $said -Raw) -ne 'closed'; $i++) { Start-Sleep -Milliseconds 500 }
++Start-Sleep -Seconds 2
++if ((Get-Content $said -Raw) -ne 'closed' -or $p.HasExited) { Write-Error "CamTux didn't go on after it" }
++Stop-Process -Id $p.Id
++Stop-Process -Id $other.Id -ErrorAction SilentlyContinue
++$env:CAMTUX_TRY_AREA = ''
++$env:CAMTUX_REC_TEST = ''
++Write-Output "An area can be chosen on the screen."
 diff --git a/src/app/area.rs b/src/app/area.rs
-index d92ff0e..fde4c3c 100644
+index d92ff0e..8f95e40 100644
 --- a/src/app/area.rs
 +++ b/src/app/area.rs
-@@ -163,6 +163,10 @@ impl App {
+@@ -130,6 +130,9 @@ pub(super) type Pictures = (record::DesktopPicture, Vec<record::DesktopPicture>)
+ pub(super) struct Pick {
+     screens: Vec<(egui::TextureHandle, Part)>,
+     part: Part,
++    since: std::time::Instant,
++    /// How often it has been drawn.
++    drawn: u32,
+ }
+ 
+ fn texture(ctx: &egui::Context, name: String, p: record::DesktopPicture) -> (egui::TextureHandle, Part) {
+@@ -163,6 +166,33 @@ impl App {
          self.area_rx = Some(rx);
      }
  
-+    pub(super) fn probe(&mut self, ctx: &egui::Context) {
-+        self.take_pictures(ctx, true);
++    /// A check that is made of every CamTux before it is released: choosing an
++    /// area on the screen works on this system. `CAMTUX_TRY_AREA` is the file
++    /// that says so. (Only together with `CAMTUX_REC_TEST`.)
++    pub(super) fn try_area(&mut self, ctx: &egui::Context) {
++        static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
++        let Some(f) = FILE.get_or_init(|| std::env::var_os("CAMTUX_REC_TEST").and(std::env::var_os("CAMTUX_TRY_AREA")).map(Into::into)) else { return };
++        ctx.request_repaint_after(std::time::Duration::from_millis(50));
++        let step = std::fs::read_to_string(f).unwrap_or_default();
++        let say = |s: &str| std::fs::write(f, s).unwrap_or_default();
++        match (step.as_str(), &self.area_pick) {
++            ("", None) => {
++                say("asked");
++                self.rec_settings.region = record::Region::Area(100, 100, 400, 300);
++                self.take_pictures(ctx, true);
++            }
++            ("asked", Some(p)) if p.drawn > 40 && p.since.elapsed().as_secs() >= 2 => say("shown"),
++            // (time for a picture of the screen)
++            ("shown", Some(p)) if p.since.elapsed().as_secs() >= 8 => {
++                self.area_pick = None;
++                self.restore_window = true;
++                say("closed");
++            }
++            ("asked", None) if self.area_rx.is_none() && self.error.is_some() => say("refused"),
++            _ => {}
++        }
 +    }
 +
      pub(super) fn pictures_came(&mut self, ctx: &egui::Context, r: Result<Pictures, String>) {
          match r {
              Ok((small, full)) => {
-@@ -229,14 +233,19 @@ impl App {
+@@ -171,7 +201,8 @@ impl App {
+                     && let record::Region::Area(x, y, w, h) = self.rec_settings.region
+                 {
+                     let screens = full.into_iter().enumerate().map(|(i, p)| texture(ctx, format!("screen {i}"), p)).collect();
+-                    self.area_pick = Some(Pick { screens, part: (x, y, w, h) });
++                    crate::log::was_refused();
++                    self.area_pick = Some(Pick { screens, part: (x, y, w, h), since: std::time::Instant::now(), drawn: 0 });
+                 }
+             }
+             Err(e) => self.status = e,
+@@ -229,7 +260,10 @@ impl App {
          let mut end = None;
          let n = pick.screens.len();
          for i in 0..n {
 -            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_always_on_top().with_taskbar(false);
-+            let var = std::env::var("PROBE_VAR").unwrap_or_default();
-+            let has = |s: &str| var.split(',').any(|v| v == s);
-+            let mut b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux");
-+            if !has("decorated") { b = b.with_decorations(false); }
-+            if !has("not-on-top") { b = b.with_always_on_top(); }
-+            if !has("taskbar") { b = b.with_taskbar(false); }
++            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_taskbar(false);
++            // (Windows gives a window that fills the screen and is always on top
++            // nothing to draw on)
++            let b = if cfg!(windows) { b } else { b.with_always_on_top() };
              let (sx, sy, sw, sh) = pick.screens[i].1;
              // (a Mac would make a desktop of its own of a window that fills
              // the screen, and slide there)
-             // (elsewhere the place is only for desktops that don't fill it)
-             let ppp = if cfg!(target_os = "macos") { 1.0 } else { ctx.pixels_per_point() };
+@@ -238,6 +272,9 @@ impl App {
              let b = b.with_position([sx as f32 / ppp, sy as f32 / ppp]).with_inner_size([sw as f32 / ppp, sh as f32 / ppp]);
--            let b = if cfg!(target_os = "macos") { b } else { b.with_monitor(i) };
-+            let b = if has("no-monitor") { b } else { b.with_monitor(i) };
+             let b = if cfg!(target_os = "macos") { b } else { b.with_monitor(i) };
              ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("area", i)), b, |ui, _| {
++                if cfg!(windows) && pick.drawn == 1 {
++                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
++                }
                  // which screen this is: systems count them each in their own way
                  let ppp = ui.ctx().pixels_per_point();
+                 let at = ui.input(|i| i.viewport().outer_rect).map(|r| r.min.to_vec2() * if cfg!(target_os = "macos") { 1.0 } else { ppp });
+@@ -282,6 +319,13 @@ impl App {
+                 });
+             });
+         }
++        pick.drawn = pick.drawn.saturating_add(1);
++        // the graphics driver didn't want to: the small picture always works
++        if end.is_none() && pick.since.elapsed().as_secs() < 5 && crate::log::was_refused() {
++            end = Some(false);
++            self.error = Some("The area can't be chosen on the screen itself on this computer: its graphics driver refused. You can draw it on the small picture in the recording window, or type the numbers there.".into());
++            self.rec_dialog = true;
++        }
+         match end {
+             Some(true) => self.rec_settings.region = record::Region::Area(pick.part.0, pick.part.1, pick.part.2, pick.part.3),
+             Some(false) => {}
 diff --git a/src/app/dialogs.rs b/src/app/dialogs.rs
-index 44382fe..bda6834 100644
+index 44382fe..f96a69b 100644
 --- a/src/app/dialogs.rs
 +++ b/src/app/dialogs.rs
-@@ -23,6 +23,35 @@ impl App {
+@@ -23,6 +23,7 @@ impl App {
          self.pack_windows(ctx);
          self.template_window(ctx);
          self.clash_window(ctx);
-+        {
-+            use std::sync::atomic::{AtomicU32, Ordering};
-+            static N: AtomicU32 = AtomicU32::new(0);
-+            static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-+            let at = T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
-+            let round = (at / 8.0) as u32 + 1;
-+            if at > 3.0 && N.load(Ordering::Relaxed) < round {
-+                N.store(round, Ordering::Relaxed);
-+                eprintln!("PROBE {at:.1}: area window, round {round}, ppp {}", ctx.pixels_per_point());
-+                self.rec_settings.region = record::Region::Area(100, 100, 400, 300);
-+                if let Some(s) = std::env::var("PROBE_SIZE").ok().and_then(|s| s.split_once('x').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))) {
-+                    // as if the screen were that large
-+                    let pic = || (s.0, s.1, vec![90u8; s.0 * s.1 * 4], (0, 0, s.0 as u32, s.1 as u32));
-+                    self.pictures_came(ctx, Ok((pic(), vec![pic()])));
-+                } else {
-+                    self.probe(ctx);
-+                }
-+            }
-+            if at > round as f32 * 8.0 - 2.5 && self.area_pick.is_some() {
-+                eprintln!("PROBE {at:.1}: closed");
-+                self.area_pick = None;
-+                self.restore_window = true;
-+            }
-+            if at > 15.0 {
-+                eprintln!("PROBE survived");
-+                std::process::exit(0);
-+            }
-+            ctx.request_repaint();
-+        }
++        self.try_area(ctx);
          self.area_windows(ctx);
          self.tutorial_window(ctx);
          self.guide_window(ctx);
-diff --git a/src/main.rs b/src/main.rs
-index 43f02ed..f54812a 100644
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -126,6 +126,13 @@ fn add_user_bin_to_path() {
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index 0b0cef7..6e2dce9 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -748,6 +748,7 @@ impl App {
+         media::never_wait_here();
+         if let Some(r) = &cc.wgpu_render_state {
+             let i = r.adapter.get_info();
++            r.device.on_uncaptured_error(Arc::new(|e: eframe::wgpu::Error| crate::log::refused(e.to_string())));
+             crate::log::graphics(format!("{} ({:?}, {:?}, driver {} {})", i.name, i.device_type, i.backend, i.driver, i.driver_info));
+         }
+         app.open_files(open);
+diff --git a/src/app/recording.rs b/src/app/recording.rs
+index b2958b0..12a1cc4 100644
+--- a/src/app/recording.rs
++++ b/src/app/recording.rs
+@@ -2,6 +2,10 @@
+ 
+ use super::*;
+ 
++/// How much later than the screen a sound may begin for the recording to begin
++/// with it, in seconds.
++const MOMENT: f64 = 0.7;
++
+ pub enum RecState {
+     Idle,
+     Countdown(Instant),
+@@ -563,7 +567,12 @@ impl App {
+         let mut start = self.project.duration();
+         // time counts from the first picture of the screen: what the others
+         // recorded before it is left out
+-        let zero = takes.iter().filter(|(t, _)| t.source == Source::Screen).map(|(t, _)| t.offset).reduce(f64::min).unwrap_or(0.0);
++        let first = |s: Source| takes.iter().filter(|(t, _)| t.source == s).map(|(t, _)| t.offset).reduce(f64::min);
++        let screen = first(Source::Screen).unwrap_or(0.0);
++        // a sound card takes a moment longer to begin: rather than a hole at the
++        // start of its track, everything begins with it (what the others have
++        // from before is still in their clips)
++        let zero = [Source::Microphone, Source::System].into_iter().filter_map(first).filter(|t| (0.0..=MOMENT).contains(&(t - screen))).fold(screen, f64::max);
+         // a project from a template has a place for it
+         let mut slot = None;
+         if self.project.slot().is_some() {
+diff --git a/src/app/user_tests.rs b/src/app/user_tests.rs
+index 41ebaf6..d4757a2 100644
+--- a/src/app/user_tests.rs
++++ b/src/app/user_tests.rs
+@@ -554,7 +554,8 @@ fn a_recording_arrives_whole() {
+     assert_eq!(p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "Microphone", "System audio"]);
+     let at = |t: usize, c: usize| (p.tracks[t].clips[c].start, p.tracks[t].clips[c].src_in);
+     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+-    assert!(near(at(0, 0), (0.0, 0.0)) && near(at(0, 1), (4.6, 0.0)) && near(at(1, 0), (0.0, 0.4)) && near(at(2, 0), (0.1, 0.0)), "{:?}", [at(0, 0), at(0, 1), at(1, 0), at(2, 0)]);
++    // everything begins together: with the one that was ready last
++    assert!(near(at(0, 0), (0.0, 0.1)) && near(at(0, 1), (4.5, 0.0)) && near(at(1, 0), (0.0, 0.5)) && near(at(2, 0), (0.0, 0.0)), "{:?}", [at(0, 0), at(0, 1), at(1, 0), at(2, 0)]);
+     assert_eq!(p.linked(p.tracks[0].clips[0].id).len(), 3);
+     assert_eq!((u.a.selected, u.a.playhead), (Some(p.tracks[0].clips[0].id), 0.0));
+     assert_eq!(p.media[0].name(), "Screen 12-22 14:05");
+diff --git a/src/log.rs b/src/log.rs
+index 6324dec..132ce82 100644
+--- a/src/log.rs
++++ b/src/log.rs
+@@ -46,6 +46,24 @@ pub fn slow(what: &str, took: Duration, most: f64) {
      }
  }
  
-+struct Say;
-+impl ::log::Log for Say {
-+    fn enabled(&self, _: &::log::Metadata) -> bool { true }
-+    fn log(&self, r: &::log::Record) { if r.level() <= ::log::Level::Warn { eprintln!("LOG {} {}: {}", r.level(), r.target(), r.args()); } }
-+    fn flush(&self) {}
++/// What the graphics card, or its driver, refused to do last.
++static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
++
++/// To be told when that happens. (By itself it would end CamTux.)
++pub fn refused(why: String) {
++    // (the same again and again says nothing new)
++    let mut r = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
++    if r.as_ref() != Some(&why) {
++        note(format!("graphics: {}", why.split_whitespace().collect::<Vec<_>>().join(" ")));
++        *r = Some(why);
++    }
 +}
 +
- fn main() -> eframe::Result {
-     add_user_bin_to_path();
-     if std::env::var_os("CAMTUX_RESTARTED").is_some() {
-@@ -215,6 +222,7 @@ fn main() -> eframe::Result {
++/// Asked once: did it refuse something?
++pub fn was_refused() -> bool {
++    REFUSED.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
++}
++
+ pub fn graphics(card: String) {
+     let _ = GRAPHICS.set(card);
+ }
+diff --git a/src/main.rs b/src/main.rs
+index 43f02ed..e054ade 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -94,6 +94,11 @@ fn keep_crash_notes() {
+             let _ = writeln!(f, "{} CamTux {}: {i}\n{}", system::stamp(), env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
+         }
+         log::note(format!("something broke at {}", i.location().map(|l| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap_or(""), l.line())).unwrap_or_default()));
++        // (what these say is about the graphics card, never about files)
++        if i.location().is_some_and(|l| ["wgpu", "naga", "winit"].iter().any(|n| l.file().contains(n))) {
++            let what = i.payload_as_str().unwrap_or("").split_whitespace().take(60).collect::<Vec<_>>().join(" ");
++            log::note(format!("it said: {what}"));
++        }
+         before(i);
+     }));
+ }
+diff --git a/src/player.rs b/src/player.rs
+index 9a52611..b498e78 100644
+--- a/src/player.rs
++++ b/src/player.rs
+@@ -749,7 +749,11 @@ mod device {
+             let sup = dev.default_output_config().ok()?;
+             #[allow(unused_mut)]
+             let mut cfg = sup.config();
+-            // (a busy Mac needs more than its usual 10 ms)
++            // (a busy computer needs more than the usual 10 ms, or it crackles)
++            #[cfg(windows)]
++            {
++                cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 20);
++            }
+             #[cfg(target_os = "macos")]
+             if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
+                 cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 40).clamp(*min, *max));
+diff --git a/src/record.rs b/src/record.rs
+index 645ffef..89c559a 100644
+--- a/src/record.rs
++++ b/src/record.rs
+@@ -712,6 +712,9 @@ impl Monitor {
+                 {
+                     s.push((Instant::now(), v.trim().to_string()));
+                 }
++                if key == "lost" {
++                    crate::log::note(format!("the computer was too busy: {} ms of sound were lost", v.trim()));
++                }
+                 let (true, Ok(us)) = (key == "out_time_us", v.trim().parse::<u64>()) else { continue };
+                 if us == 0 {
+                     continue;
+@@ -769,6 +772,14 @@ fn audio_cmd(kind: &str, device: &str, out: &Path) -> Command {
+     } else {
+         c.args(["--capture-audio", kind, device]).arg(out);
+     }
++    // (it does little, but on time: a busy computer mustn't keep it waiting)
++    #[cfg(windows)]
++    {
++        use std::os::windows::process::CommandExt;
++        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++        const HIGH_PRIORITY_CLASS: u32 = 0x0000_0080;
++        c.creation_flags(CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS);
++    }
+     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+     c
+ }
+diff --git a/src/record_screen.rs b/src/record_screen.rs
+index efdc4a6..b92d3e1 100644
+--- a/src/record_screen.rs
++++ b/src/record_screen.rs
+@@ -77,9 +77,20 @@ fn rate(w: u32, h: u32, fps: u32) -> u64 {
+ /// (what Full HD at 60 is, and a little)
+ const MUCH: u64 = 1920 * 1080 * 61;
  
-     // on a small screen it fills the screen
-     let small = system::screens().iter().find(|s| s.primary).is_some_and(|s| s.area.2 < 1500 || s.area.3 < 1000);
-+    let _ = ::log::set_boxed_logger(Box::new(Say)).map(|()| ::log::set_max_level(::log::LevelFilter::Warn));
-     let options = eframe::NativeOptions {
-         viewport: eframe::egui::ViewportBuilder::default()
-             .with_title("CamTux")
++/// Does so many pixels a second need more than a processor with so many
++/// threads? (A laptop would manage Full HD at 60, but with little left for the
++/// program that is recorded, and for the sound.)
++fn heavy(rate: u64, threads: u64) -> bool {
++    rate > if threads <= 8 { 1920 * 1080 * 40 } else { MUCH }
++}
++
++fn threads() -> u64 {
++    std::thread::available_parallelism().map_or(4, |c| c.get()) as u64
++}
++
+ /// Without asking a graphics card for anything.
+ pub(super) fn plain(w: u32, h: u32, fps: u32) -> Encoder {
+-    let cores = std::thread::available_parallelism().map_or(4, |c| c.get()) as u64;
++    let cores = threads();
+     // (one core encodes about 50 million pixels a second carefully; the
+     // program that is recorded wants some, too)
+     x264(rate(w, h, fps) > cores * 50_000_000)
+@@ -87,7 +98,7 @@ pub(super) fn plain(w: u32, h: u32, fps: u32) -> Encoder {
+ 
+ /// The best this computer has for a screen of this size.
+ pub(super) fn best(w: u32, h: u32, fps: u32) -> Encoder {
+-    if rate(w, h, fps) > MUCH
++    if heavy(rate(w, h, fps), threads())
+         && let Some((before, card, args, name)) = crate::export::card_for_screen((w & !1, h & !1, fps))
+     {
+         return Encoder { before, card, #[cfg(any(windows, test))] stays: false, #[cfg(any(windows, test))] unsure: false, args: [args, strings(&ALWAYS)].concat(), name };
+@@ -98,7 +109,7 @@ pub(super) fn best(w: u32, h: u32, fps: u32) -> Encoder {
+ /// Does a screen of this size need more than the processor?
+ #[cfg(any(windows, test))]
+ pub(super) fn much(w: u32, h: u32, fps: u32) -> bool {
+-    rate(w, h, fps) > MUCH
++    heavy(rate(w, h, fps), threads())
+ }
+ 
+ /// Pictures of a screen that hangs on a card made by `maker` are converted
+@@ -249,7 +260,9 @@ mod tests {
+     fn large_screens_get_a_quick_encoder() {
+         // up to Full HD at 60 no card is asked
+         assert_eq!(best(1920, 1080, 60).name, "x264");
+-        assert!(!much(1920, 1080, 60) && much(2560, 1440, 60));
++        assert!(!much(1920, 1080, 30) && much(2560, 1440, 60));
++        let hd = rate(1920, 1080, 60);
++        assert!(!heavy(hd, 20) && heavy(hd, 8) && !heavy(hd / 2, 8) && heavy(hd * 4, 20));
+         let cores = std::thread::available_parallelism().unwrap().get() as u64;
+         let p = plain(3840, 2160, 60).args.join(" ");
+         assert_eq!(p.contains("ultrafast"), cores < 10, "{p}");
+diff --git a/src/sound_card.rs b/src/sound_card.rs
+index 8db5d03..2c3bf21 100644
+--- a/src/sound_card.rs
++++ b/src/sound_card.rs
+@@ -61,6 +61,8 @@ struct Ear {
+     _stream: cpal::Stream,
+     #[cfg(target_os = "macos")]
+     _tap: Option<crate::mac::Tap>,
++    #[cfg(windows)]
++    _quiet: Option<cpal::Stream>,
+     name: Option<String>,
+     rate: u32,
+     channels: u16,
+@@ -87,7 +89,19 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
+     let name = dev_name(dev);
+     // loopback records an output in its own (mix) format
+     let supported = if kind == "system" { dev.default_output_config()? } else { dev.default_input_config()? };
+-    let cfg = supported.config();
++    #[cfg_attr(not(windows), allow(unused_mut))]
++    let mut cfg = supported.config();
++    // (by itself Windows keeps only some 20 ms: a computer that is busy for
++    // a moment would lose sound)
++    #[cfg(windows)]
++    {
++        cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 5);
++    }
++    // An output that plays nothing delivers nothing. With silence playing on
++    // it, it always does, and nobody has to guess what was quiet and what was
++    // late.
++    #[cfg(windows)]
++    let quiet = if kind == "system" { hush(dev) } else { None };
+     let broken = Arc::new(std::sync::Mutex::new(None));
+     let b = broken.clone();
+     let stream = match supported.sample_format() {
+@@ -104,9 +118,31 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
+         _stream: stream,
+         #[cfg(target_os = "macos")]
+         _tap: tap,
++        #[cfg(windows)]
++        _quiet: quiet,
+         name, rate: cfg.sample_rate, channels: cfg.channels, broken })
+ }
+ 
++/// Plays silence on an output.
++#[cfg(windows)]
++fn hush(dev: &cpal::Device) -> Option<cpal::Stream> {
++    let c = dev.default_output_config().ok()?;
++    let s = dev.build_output_stream_raw(c.config(), c.sample_format(), |_, _| {}, |_| {}, None).ok()?;
++    s.play().ok()?;
++    Some(s)
++}
++
++/// How many samples are missing before a buffer that was heard `late` seconds
++/// after the one before it ended. `lost`: the system says that it lost some.
++/// (Without that a few milliseconds are only its clock, which isn't exact:
++/// silence there would be heard as clicks. More than two seconds isn't a
++/// hiccup but something else, which the caller finds by the clock.)
++#[cfg(any(windows, test))]
++fn missing(late: f64, lost: bool, rate: u32, channels: u16) -> usize {
++    let least = if lost { 0.002 } else { 0.05 };
++    if (least..2.0).contains(&late) { (late * rate as f64).round() as usize * channels.max(1) as usize } else { 0 }
++}
++
+ fn build<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, tx: Sender<Vec<i16>>, broken: Arc<std::sync::Mutex<Option<String>>>) -> Result<cpal::Stream>
+ where
+     T: cpal::SizedSample + Send + 'static,
+@@ -115,6 +151,12 @@ where
+     // On a Mac that is very busy some sound can be left out; its clock tells.
+     #[cfg(target_os = "macos")]
+     let (mut next, mut timed, frame) = (None::<cpal::StreamInstant>, crate::sound_in::EARLIER.load(Ordering::SeqCst) > 0, 1.0 / (cfg.channels.max(1) as f64 * cfg.sample_rate.max(1) as f64));
++    // Windows says when each buffer was heard: what it lost is known exactly,
++    // and what only comes late isn't taken for a silence.
++    #[cfg(windows)]
++    let (mut next, rate, channels) = (None::<cpal::StreamInstant>, cfg.sample_rate, cfg.channels);
++    #[cfg(windows)]
++    let (said, lost) = { let l = Arc::new(AtomicBool::new(false)); (l.clone(), l) };
+     let stream = dev.build_input_stream::<T, _, _>(
+         *cfg,
+         move |data: &[T], _info| {
+@@ -131,11 +173,28 @@ where
+                 }
+                 next = at.checked_add(Duration::from_secs_f64(data.len() as f64 * frame));
+             }
++            #[cfg(windows)]
++            {
++                let at = _info.timestamp().capture;
++                let late = next.map_or(0.0, |n| at.saturating_duration_since(n).as_secs_f64());
++                let n = missing(late, lost.swap(false, Ordering::Relaxed), rate, channels);
++                if n > 0 {
++                    LOST.fetch_add((late * 1e3) as u64, Ordering::Relaxed);
++                    let _ = tx.send(vec![0; n]);
++                } else if late >= 2.0 {
++                    let _ = tx.send(vec![]);
++                }
++                next = at.checked_add(Duration::from_secs_f64(data.len() as f64 / (rate.max(1) as f64 * channels.max(1) as f64)));
++            }
+             let _ = tx.send(data.iter().map(|&s| s.to_sample::<i16>()).collect());
+         },
+         move |e| {
+             // (some are only remarks: the sound goes on)
+             use cpal::ErrorKind as K;
++            #[cfg(windows)]
++            if matches!(e.kind(), K::Xrun) {
++                said.store(true, Ordering::Relaxed);
++            }
+             if !matches!(e.kind(), K::RealtimeDenied | K::Xrun | K::DeviceChanged)
+                 && let Ok(mut b) = broken.lock()
+             {
+@@ -147,6 +206,10 @@ where
+     Ok(stream)
+ }
+ 
++/// Milliseconds of sound that the system lost.
++#[cfg(windows)]
++static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
+ /// Record until told to stop. The default device is followed when another
+ /// one is chosen; a certain one that goes away ends the recorder, and CamTux
+ /// tries again.
+@@ -161,7 +224,9 @@ pub fn capture(kind: &str, device: &str, out: &Path) -> Result<()> {
+     wav.array = !system;
+     let stop = until_quit();
+     // (an output that plays nothing may deliver nothing)
+-    let fill = system.then_some(Duration::from_millis(150));
++    // (On Windows silence is played on it, so what is missing is only late: a
++    // busy computer mustn't get silence in the middle of its sound.)
++    let fill = system.then_some(Duration::from_millis(if cfg!(windows) { 1500 } else { 150 }));
+     let over = Arc::new(AtomicBool::new(false));
+     let writer = {
+         let over = over.clone();
+@@ -215,5 +280,25 @@ pub fn capture(kind: &str, device: &str, out: &Path) -> Result<()> {
+     over.store(true, Ordering::SeqCst);
+     let written = writer.join().map_err(|_| anyhow::anyhow!("the sound couldn't be written"))?;
+     written?;
++    #[cfg(windows)]
++    {
++        let ms = LOST.load(Ordering::Relaxed);
++        if ms > 0 {
++            eprintln!("lost={ms}");
++        }
++    }
+     why.map_or(Ok(()), Err)
+ }
++
++#[cfg(test)]
++mod tests {
++    /// Only sound that is really gone becomes silence.
++    #[test]
++    fn lost_sound_is_known_exactly() {
++        use super::missing;
++        assert_eq!(missing(0.01, true, 48000, 2), 960);
++        assert_eq!(missing(0.25, false, 44100, 1), 11025);
++        // a clock that isn't exact, sound that comes in time, a long pause
++        assert_eq!((missing(0.01, false, 48000, 2), missing(0.0, true, 48000, 2), missing(5.0, true, 48000, 2)), (0, 0, 0));
++    }
++}
+diff --git a/src/sound_in.rs b/src/sound_in.rs
+index e796544..efb3170 100644
+--- a/src/sound_in.rs
++++ b/src/sound_in.rs
+@@ -663,6 +663,37 @@ mod tests {
+         assert!(text.lines().any(|l| l.starts_with("out_time_us=")), "{text}");
+         let m = crate::media::probe(&p, 1).unwrap();
+         assert!((m.duration - secs).abs() < 0.05, "{} vs {secs}", m.duration);
++        // a busy computer: the sound comes late, but all of it. With the
++        // patience that Windows gets there is no silence in the middle
++        {
++            let p = p.with_extension("late.wav");
++            let mut wav = WavWriter::create(&p, 48000, 2).unwrap();
++            let (tx, rx) = std::sync::mpsc::channel();
++            let stop = std::sync::Arc::new(AtomicBool::new(false));
++            let s2 = stop.clone();
++            std::thread::spawn(move || {
++                let began = Instant::now();
++                let mut sent = 0;
++                for pause in [0, 450, 30, 620, 10] {
++                    std::thread::sleep(Duration::from_millis(pause));
++                    // everything that was heard until now, 10 ms at a time
++                    while sent as f64 * 0.01 <= began.elapsed().as_secs_f64() {
++                        tx.send(vec![1000i16; 960]).unwrap();
++                        sent += 1;
++                    }
++                }
++                s2.store(true, Ordering::SeqCst);
++            });
++            record_loop(&rx, &stop, &mut wav, Some(Duration::from_millis(1500)), &mut Vec::new()).unwrap();
++            for b in rx.try_iter() {
++                wav.write(&b).unwrap();
++            }
++            wav.update_header().unwrap();
++            let b = std::fs::read(&p).unwrap();
++            let silent = b[44..].as_chunks::<2>().0.iter().filter(|x| i16::from_le_bytes(**x) == 0).count();
++            assert!(b.len() > 48000 * 4 && silent < 48000 * 2 / 50, "{silent} samples of silence in {}", b.len());
++            let _ = std::fs::remove_file(&p);
++        }
+         // a microphone isn't filled: only what arrived
+         let p2 = p.with_extension("mic.wav");
+         let mut wav = WavWriter::create(&p2, 48000, 2).unwrap();
