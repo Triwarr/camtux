@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  area:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,14 +22,81 @@ jobs:
       - name: ffmpeg
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip" -OutFile ff.zip
+          # a release of ffmpeg, not today's development version (that is only for
+          # when the release has moved on)
+          foreach ($n in 'n8.1-latest-win64-gpl-8.1', 'master-latest-win64-gpl') {
+            try { Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-$n.zip" -OutFile ff.zip; Write-Host "ffmpeg $n"; break } catch { Write-Host "no $n" }
+          }
           Expand-Archive ff.zip -DestinationPath ff
-          Add-Content $env:GITHUB_PATH (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          $bin = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          Add-Content $env:GITHUB_PATH $bin
       - shell: pwsh
         run: |
+          git -C s apply ../p/area.patch
           cd s
-          git apply ../p/area.patch
           cargo build
           if ($LASTEXITCODE) { exit 1 }
           ./packaging/windows/try-area.ps1 ./target/debug/camtux.exe
-          Get-ChildItem $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter camtux.log -ErrorAction SilentlyContinue | Get-Content
+  sound:
+    strategy:
+      fail-fast: false
+      matrix:
+        patch: [old, area]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: p
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: s
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: s
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          # a release of ffmpeg, not today's development version (that is only for
+          # when the release has moved on)
+          foreach ($n in 'n8.1-latest-win64-gpl-8.1', 'master-latest-win64-gpl') {
+            try { Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-$n.zip" -OutFile ff.zip; Write-Host "ffmpeg $n"; break } catch { Write-Host "no $n" }
+          }
+          Expand-Archive ff.zip -DestinationPath ff
+          $bin = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          Add-Content $env:GITHUB_PATH $bin
+      - name: A virtual sound card
+        uses: LABSN/sound-ci-helpers@v1
+      - name: Let programs hear it, at full volume
+        shell: pwsh
+        run: |
+          foreach ($root in 'HKCU:', 'HKLM:') {
+            foreach ($k in 'microphone', 'microphone\NonPackaged') {
+              $p = "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$k"
+              New-Item -Path $p -Force | Out-Null
+              Set-ItemProperty -Path $p -Name Value -Value Allow
+            }
+          }
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices;
+          [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface IVol { int a(); int b(); int c(); int d(); int SetMasterVolumeLevelScalar(float f, Guid g); int e(); int GetMasterVolumeLevelScalar(out float f); int f(); int g(); int h(); int i(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, Guid g); int GetMute(out bool m); }
+          [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface IDev { int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+          [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface IEnum { int f(); int GetDefaultAudioEndpoint(int flow, int role, out IDev d); }
+          [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Enumr { }
+          public static class Vol { public static string Up(int flow) { var e = (IEnum)new Enumr(); IDev d; int r = e.GetDefaultAudioEndpoint(flow, 0, out d); if (r != 0) return "none " + r; var id = typeof(IVol).GUID; object o; d.Activate(ref id, 23, IntPtr.Zero, out o); var v = (IVol)o; float f; bool m; v.GetMasterVolumeLevelScalar(out f); v.GetMute(out m); v.SetMasterVolumeLevelScalar(1f, Guid.Empty); v.SetMute(false, Guid.Empty); return "was " + f + (m ? " muted" : ""); } }
+          '@
+          "output: " + [Vol]::Up(0)
+          "input: " + [Vol]::Up(1)
+          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table
+      - shell: bash
+        run: |
+          cd s
+          git apply ../p/${{ matrix.patch }}.patch
+          export CAMTUX_SOUND_TEST=1
+          cargo test busy_computer --no-run
+          for i in 1 2; do cargo test recorded_sound_is_whole -- --nocapture --test-threads=1 2>&1 | grep -E "BUSY|panicked|breaks|test result" || true; done
+          if [ ${{ matrix.patch }} = area ]; then cargo test -- --nocapture --test-threads=1 sound_card recorded_sound_is_on the_sound_card space_plays capture_loop 2>&1 | grep -E "SOUND|AHEAD|panicked|test " ; fi

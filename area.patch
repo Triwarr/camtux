@@ -34,6 +34,38 @@ index 1692dda..ebbf523 100644
            # started again: the one that is running answers, no second window
            $q = Start-Process $exe -PassThru
            if (-not $q.WaitForExit(15000)) { Write-Error "a second CamTux opened" }
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b1c773b..89b297b 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,27 @@
+ # Changelog
+ 
++## 0.17.4 — 2026-12-26
++
++**Choosing an area on the screen works on Windows, sound without distortion on a busy laptop, and Space plays at
++once.** ([#9](https://github.com/Triwarr/camtux/issues/9), [#10](https://github.com/Triwarr/camtux/issues/10),
++[#4](https://github.com/Triwarr/camtux/issues/4), [#8](https://github.com/Triwarr/camtux/issues/8))
++
++- **"Choose on the screen…" ended CamTux on Windows.** Windows refused that window the way it was made. It opens now,
++  and should a graphics driver ever refuse something, CamTux says so and goes on instead of ending. Every release is
++  now checked for this on Windows before it goes out
++- **Recorded sound on a busy computer:** CamTux now asks Windows for a much larger sound buffer, its sound recorder goes
++  before other programs, and it knows from the sound card's own clock exactly how much is missing, if anything ever is.
++  Before, a sound that was only late could be taken for a missing one, and silence was put in the middle of it. If
++  sound was lost, the log says how much
++- **Sound and picture of a recording begin together on the timeline.** A sound device needs a moment longer to start than
++  the screen; that moment is now left out at the beginning (it is still in the clip: drag its left edge to get it back)
++- **Space plays at once.** While the playhead stands still, CamTux opens the videos and the sound for playing from there,
++  so nothing has to be waited for after pressing Space. The log now says what took how long
++- Above full HD at 40 pictures a second, computers with up to 8 threads leave the encoding to the graphics card. On such
++  laptops the processor was busy with it and had too little time for everything else
++- Playback on Windows has a larger sound buffer too, so it doesn't crackle when the computer is busy
++- When CamTux ends unexpectedly because of the graphics, the log says why
++
+ ## 0.17.3 — 2026-12-25
+ 
+ **Quicker recording of large screens on Windows, again.** ([#8](https://github.com/Triwarr/camtux/issues/8))
 diff --git a/Cargo.lock b/Cargo.lock
 index 13fc02c..a5292a0 100644
 --- a/Cargo.lock
@@ -59,17 +91,45 @@ index eeeda9d..40e7e59 100644
  license = "GPL-3.0-or-later"
  description = "Screen recorder and video/audio editor for Linux, Windows and macOS"
  edition = "2024"
+diff --git a/docs/guide/8-help/slow.md b/docs/guide/8-help/slow.md
+index 7f55528..80157e5 100644
+--- a/docs/guide/8-help/slow.md
++++ b/docs/guide/8-help/slow.md
+@@ -4,7 +4,9 @@
+ 
+ ## It says "Getting ready to play…"
+ 
+-CamTux is opening your videos. On a busy computer that can take some seconds. Picture and sound begin together when they are ready.
++CamTux is opening your videos. Picture and sound begin together when they are ready.
++
++While you do nothing, CamTux opens them in advance, so that **Space** plays at once. You only see this when you press it right after a jump or an edit, on a computer that needs long for it. If it stays for seconds every time, [send us the log](#report-it): it says what took how long.
+ 
+ ## Playing isn't smooth
+ 
+@@ -24,6 +26,10 @@ CamTux tells you after a recording when it got far fewer pictures than you asked
+ - Set Windows' power mode to *Best performance* (Settings › System › Power). Saving power slows down the graphics chip, and with it the recording.
+ - Close programs that keep the computer busy.
+ 
++## My recorded sound is distorted, or has holes
++
++The computer was too busy to fetch the sound in time. The log of CamTux says "ms of sound were lost" then. What helps is the same as for a recording that isn't smooth: 30 fps, an area instead of the whole screen, the charger, and *Best performance*.
++
+ ## Report it
+ 
+ 1. Do it again, so that it is in the log: play the part that goes wrong.
 diff --git a/packaging/windows/try-area.ps1 b/packaging/windows/try-area.ps1
 new file mode 100644
-index 0000000..36802fa
+index 0000000..c2278f3
 --- /dev/null
 +++ b/packaging/windows/try-area.ps1
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,55 @@
 +# Opens CamTux's window for choosing an area on the screen, as a user would, and
 +# looks at the screen: it has to be there, in front, and CamTux has to survive.
 +param([string]$exe)
 +$ErrorActionPreference = 'Stop'
 +Add-Type -AssemblyName System.Windows.Forms, System.Drawing
++Add-Type -Name Front -Namespace Try -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point p);' -ReferencedAssemblies System.Drawing.Primitives, System.Drawing.Common
++function Owner($h) { $id = 0; [void][Try.Front]::GetWindowThreadProcessId($h, [ref]$id); $id }
 +$said = "$PWD/try-area.txt"
 +Remove-Item $said -ErrorAction SilentlyContinue
 +# (another program that is in use: ours has to come before it)
@@ -103,16 +163,23 @@ index 0000000..36802fa
 +Write-Output "it says: $now"
 +Write-Output "red pixels on the frame's edge: $red"
 +if ($red -lt 100) { Write-Error "the frame isn't to be seen: something is in front of it" }
-+for ($i = 0; $i -lt 40 -and (Get-Content $said -Raw) -ne 'closed'; $i++) { Start-Sleep -Milliseconds 500 }
++# it is what the keyboard and the mouse reach, also where the taskbar was
++$keys = Owner ([Try.Front]::GetForegroundWindow())
++$bar = Owner ([Try.Front]::WindowFromPoint([System.Drawing.Point]::new($b.Width / 2, $b.Height - 10)))
++Write-Output "CamTux is $($p.Id); the keyboard goes to $keys, a click on the taskbar's place to $bar"
++if ($keys -ne $p.Id) { Write-Error "the keyboard goes to another program" }
++if ($bar -ne $p.Id) { Write-Error "the taskbar is in front of it" }
++[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
++for ($i = 0; $i -lt 40 -and (Get-Content $said -Raw) -notlike 'closed*'; $i++) { Start-Sleep -Milliseconds 500 }
 +Start-Sleep -Seconds 2
-+if ((Get-Content $said -Raw) -ne 'closed' -or $p.HasExited) { Write-Error "CamTux didn't go on after it" }
++if ((Get-Content $said -Raw) -ne 'closed' -or $p.HasExited) { Write-Error "Esc didn't close it, or CamTux didn't go on: $(Get-Content $said -Raw)" }
 +Stop-Process -Id $p.Id
 +Stop-Process -Id $other.Id -ErrorAction SilentlyContinue
 +$env:CAMTUX_TRY_AREA = ''
 +$env:CAMTUX_REC_TEST = ''
 +Write-Output "An area can be chosen on the screen."
 diff --git a/src/app/area.rs b/src/app/area.rs
-index d92ff0e..aeec799 100644
+index d92ff0e..12c3ee6 100644
 --- a/src/app/area.rs
 +++ b/src/app/area.rs
 @@ -130,6 +130,10 @@ pub(super) type Pictures = (record::DesktopPicture, Vec<record::DesktopPicture>)
@@ -126,7 +193,7 @@ index d92ff0e..aeec799 100644
  }
  
  fn texture(ctx: &egui::Context, name: String, p: record::DesktopPicture) -> (egui::TextureHandle, Part) {
-@@ -163,6 +167,33 @@ impl App {
+@@ -163,6 +167,38 @@ impl App {
          self.area_rx = Some(rx);
      }
  
@@ -147,10 +214,15 @@ index d92ff0e..aeec799 100644
 +            }
 +            ("asked", Some(p)) if p.drawn > 40 && p.since.elapsed().as_secs() >= 3 => say(if p.keys { "shown" } else { "shown without the keyboard" }),
 +            // (time for a picture of the screen)
-+            ("shown" | "shown without the keyboard", Some(p)) if p.since.elapsed().as_secs() >= 8 => {
-+                self.area_pick = None;
++            // (Esc was pressed there)
++            ("shown", None) => {
 +                self.restore_window = true;
 +                say("closed");
++            }
++            ("shown" | "shown without the keyboard", Some(p)) if p.since.elapsed().as_secs() >= 15 => {
++                self.area_pick = None;
++                self.restore_window = true;
++                say("closed by itself");
 +            }
 +            ("asked", None) if self.area_rx.is_none() && self.error.is_some() => say("refused"),
 +            _ => {}
@@ -160,7 +232,7 @@ index d92ff0e..aeec799 100644
      pub(super) fn pictures_came(&mut self, ctx: &egui::Context, r: Result<Pictures, String>) {
          match r {
              Ok((small, full)) => {
-@@ -171,7 +202,8 @@ impl App {
+@@ -171,7 +207,8 @@ impl App {
                      && let record::Region::Area(x, y, w, h) = self.rec_settings.region
                  {
                      let screens = full.into_iter().enumerate().map(|(i, p)| texture(ctx, format!("screen {i}"), p)).collect();
@@ -170,7 +242,7 @@ index d92ff0e..aeec799 100644
                  }
              }
              Err(e) => self.status = e,
-@@ -229,7 +261,10 @@ impl App {
+@@ -229,7 +266,10 @@ impl App {
          let mut end = None;
          let n = pick.screens.len();
          for i in 0..n {
@@ -182,11 +254,12 @@ index d92ff0e..aeec799 100644
              let (sx, sy, sw, sh) = pick.screens[i].1;
              // (a Mac would make a desktop of its own of a window that fills
              // the screen, and slide there)
-@@ -238,6 +273,11 @@ impl App {
+@@ -238,6 +278,12 @@ impl App {
              let b = b.with_position([sx as f32 / ppp, sy as f32 / ppp]).with_inner_size([sw as f32 / ppp, sh as f32 / ppp]);
              let b = if cfg!(target_os = "macos") { b } else { b.with_monitor(i) };
              ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("area", i)), b, |ui, _| {
-+                if cfg!(windows) && pick.drawn == 1 {
++                // (until it has them: Windows gives the keyboard to whom it likes)
++                if cfg!(windows) && pick.drawn > 0 && pick.since.elapsed().as_millis() < 1500 && (pick.drawn == 1 || !ui.input(|i| i.focused)) {
 +                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
 +                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
 +                }
@@ -194,7 +267,7 @@ index d92ff0e..aeec799 100644
                  // which screen this is: systems count them each in their own way
                  let ppp = ui.ctx().pixels_per_point();
                  let at = ui.input(|i| i.viewport().outer_rect).map(|r| r.min.to_vec2() * if cfg!(target_os = "macos") { 1.0 } else { ppp });
-@@ -282,6 +322,13 @@ impl App {
+@@ -282,6 +328,13 @@ impl App {
                  });
              });
          }
@@ -1067,7 +1140,7 @@ index 1e9b4de..f9b0cf3 100644
                      std::thread::sleep(Duration::from_millis(2));
                  }
 diff --git a/src/record.rs b/src/record.rs
-index 645ffef..89c559a 100644
+index 645ffef..367d99d 100644
 --- a/src/record.rs
 +++ b/src/record.rs
 @@ -712,6 +712,9 @@ impl Monitor {
@@ -1095,6 +1168,109 @@ index 645ffef..89c559a 100644
      c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
      c
  }
+@@ -1871,6 +1882,70 @@ mod sound_tests {
+         }
+         let _ = std::fs::remove_dir_all(&dir);
+     }
++
++    /// Issue #10: the processor has far more to do than it can, as when a
++    /// large screen is encoded on a laptop. The sound has no holes.
++    #[test]
++    fn recorded_sound_is_whole_on_a_busy_computer() {
++        if std::env::var_os("CAMTUX_SOUND_TEST").is_none() {
++            return;
++        }
++        let _one = crate::player::LOUD.lock().unwrap_or_else(|e| e.into_inner());
++        let dir = std::env::temp_dir().join(format!("camtux-busy-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let tone = dir.join("tone.wav");
++        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*440*t)':s=48000:d=40"]).arg(&tone).status().unwrap().success());
++        let mut p = crate::model::Project::default();
++        p.media.push(crate::media::probe(&tone, 1).unwrap());
++        let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 40.0);
++        p.tracks[0].clips.push(c);
++        // how often the wave breaks off, and seconds of silence in it
++        let look = |f: &Path| {
++            let o = crate::media::ffmpeg().arg("-i").arg(f).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
++            let s: Vec<f64> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect();
++            let loud = |x: &f64| x.abs() > 0.05;
++            let (Some(a), Some(b)) = (s.iter().position(loud), s.iter().rposition(loud)) else { return (999, 0.0, 0.0) };
++            let s = &s[(a + 4800).min(b)..b.saturating_sub(4800).max(a + 4800).min(b)];
++            let k = 2.0 * (std::f64::consts::TAU * 440.0 / 48000.0).cos();
++            let (mut breaks, mut last) = (0, -10_000i64);
++            for (i, w) in s.windows(3).enumerate() {
++                if (w[2] + w[0] - k * w[1]).abs() > 0.02 {
++                    if i as i64 - last > 480 {
++                        breaks += 1;
++                    }
++                    last = i as i64;
++                }
++            }
++            let quiet = s.chunks(96).filter(|c| c.iter().all(|x| x.abs() < 0.005)).count() as f64 * 0.002;
++            (breaks, quiet, s.len() as f64 / 48000.0)
++        };
++        let mut all = vec![];
++        for busy in [false, true] {
++            let mut load: Vec<Child> = (0..if busy { 3 } else { 0 }).map(|_| crate::media::ffmpeg().args(["-loglevel", "quiet", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60", "-t", "600", "-c:v", "libx264", "-preset", "medium", "-f", "null", "-"]).stdin(Stdio::null()).spawn().unwrap()).collect();
++            std::thread::sleep(Duration::from_secs(if busy { 3 } else { 0 }));
++            let out = dir.join(format!("mic-{busy}.wav"));
++            let gate = crate::player::Gate::new(1);
++            let mut a = crate::export::AudioPreview::with_player(crate::player::Player::new());
++            a.start(&p, 0.0, &gate);
++            std::thread::sleep(Duration::from_millis(3000));
++            let mut child = crate::system::spawn_tied(audio_cmd("mic", "default", &out)).unwrap();
++            let m = super::Monitor::of(&mut child);
++            std::thread::sleep(Duration::from_secs(20));
++            super::stop_narration(child);
++            a.stop();
++            for l in &mut load {
++                let _ = l.kill();
++                let _ = l.wait();
++            }
++            let (breaks, quiet, secs) = look(&out);
++            eprintln!("BUSY {busy}: {secs:.1} s of sound, it breaks off {breaks} times, {:.0} ms silent ({})", quiet * 1000.0, m.said());
++            all.push((busy, breaks, quiet, secs));
++        }
++        let _ = std::fs::remove_dir_all(&dir);
++        for (busy, breaks, quiet, secs) in all {
++            assert!(secs > 15.0 && breaks <= if busy { 2 } else { 0 } && quiet < 0.05, "busy: {busy}: {breaks} breaks, {quiet} s silent, {secs} s");
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/record_pause.rs b/src/record_pause.rs
+index c51fe51..8d308dd 100644
+--- a/src/record_pause.rs
++++ b/src/record_pause.rs
+@@ -540,8 +540,17 @@ mod tests {
+         };
+         let plans = vec![plan(Source::Screen, "testsrc2=s=320x240:r=30"), plan(Source::Microphone, "sine=r=48000")];
+         let mut r = begin(&s, new_dir(&s).unwrap(), vec![], plans, vec![], Pace::new()).unwrap();
+-        for _ in 0..2 {
++        // (on a busy computer the stand-ins can take seconds to start; what they
++        // miss then isn't what this looks at)
++        let runs = |r: &mut Recording| {
++            let t = Instant::now();
++            while t.elapsed().as_secs() < 20 && r.procs.iter().any(|p| !p.over && p.first().is_none()) {
++                std::thread::sleep(Duration::from_millis(10));
++            }
+             std::thread::sleep(Duration::from_millis(1200));
++        };
++        for _ in 0..2 {
++            runs(&mut r);
+             r.pause();
+             r.pause();
+             std::thread::sleep(Duration::from_millis(700));
+@@ -549,7 +558,7 @@ mod tests {
+             r.resume();
+             assert!(!r.watch().over);
+         }
+-        std::thread::sleep(Duration::from_millis(1200));
++        runs(&mut r);
+         r.pause();
+         let long = r.length().as_secs_f64();
+         std::thread::sleep(Duration::from_millis(900));
 diff --git a/src/record_screen.rs b/src/record_screen.rs
 index efdc4a6..b92d3e1 100644
 --- a/src/record_screen.rs
