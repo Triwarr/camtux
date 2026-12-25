@@ -1,5 +1,17 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index eeeda9d..da454ed 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,6 +6,7 @@ description = "Screen recorder and video/audio editor for Linux, Windows and mac
+ edition = "2024"
+ 
+ [dependencies]
++log_crate = { package = "log", version = "0.4" }
+ ab_glyph = "0.2.33"
+ anyhow = "1.0.105"
+ dirs = "7.0.0"
 diff --git a/src/app/area.rs b/src/app/area.rs
-index d92ff0e..8def0cc 100644
+index d92ff0e..fde4c3c 100644
 --- a/src/app/area.rs
 +++ b/src/app/area.rs
 @@ -163,6 +163,10 @@ impl App {
@@ -13,8 +25,30 @@ index d92ff0e..8def0cc 100644
      pub(super) fn pictures_came(&mut self, ctx: &egui::Context, r: Result<Pictures, String>) {
          match r {
              Ok((small, full)) => {
+@@ -229,14 +233,19 @@ impl App {
+         let mut end = None;
+         let n = pick.screens.len();
+         for i in 0..n {
+-            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_always_on_top().with_taskbar(false);
++            let var = std::env::var("PROBE_VAR").unwrap_or_default();
++            let has = |s: &str| var.split(',').any(|v| v == s);
++            let mut b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux");
++            if !has("decorated") { b = b.with_decorations(false); }
++            if !has("not-on-top") { b = b.with_always_on_top(); }
++            if !has("taskbar") { b = b.with_taskbar(false); }
+             let (sx, sy, sw, sh) = pick.screens[i].1;
+             // (a Mac would make a desktop of its own of a window that fills
+             // the screen, and slide there)
+             // (elsewhere the place is only for desktops that don't fill it)
+             let ppp = if cfg!(target_os = "macos") { 1.0 } else { ctx.pixels_per_point() };
+             let b = b.with_position([sx as f32 / ppp, sy as f32 / ppp]).with_inner_size([sw as f32 / ppp, sh as f32 / ppp]);
+-            let b = if cfg!(target_os = "macos") { b } else { b.with_monitor(i) };
++            let b = if has("no-monitor") { b } else { b.with_monitor(i) };
+             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("area", i)), b, |ui, _| {
+                 // which screen this is: systems count them each in their own way
+                 let ppp = ui.ctx().pixels_per_point();
 diff --git a/src/app/dialogs.rs b/src/app/dialogs.rs
-index 44382fe..4204edd 100644
+index 44382fe..bda6834 100644
 --- a/src/app/dialogs.rs
 +++ b/src/app/dialogs.rs
 @@ -23,6 +23,35 @@ impl App {
@@ -44,7 +78,7 @@ index 44382fe..4204edd 100644
 +                self.area_pick = None;
 +                self.restore_window = true;
 +            }
-+            if at > 26.0 {
++            if at > 15.0 {
 +                eprintln!("PROBE survived");
 +                std::process::exit(0);
 +            }
@@ -53,3 +87,29 @@ index 44382fe..4204edd 100644
          self.area_windows(ctx);
          self.tutorial_window(ctx);
          self.guide_window(ctx);
+diff --git a/src/main.rs b/src/main.rs
+index 43f02ed..6951187 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -126,6 +126,13 @@ fn add_user_bin_to_path() {
+     }
+ }
+ 
++struct Say;
++impl log_crate::Log for Say {
++    fn enabled(&self, _: &log_crate::Metadata) -> bool { true }
++    fn log(&self, r: &log_crate::Record) { if r.level() <= log_crate::Level::Warn { eprintln!("LOG {} {}: {}", r.level(), r.target(), r.args()); } }
++    fn flush(&self) {}
++}
++
+ fn main() -> eframe::Result {
+     add_user_bin_to_path();
+     if std::env::var_os("CAMTUX_RESTARTED").is_some() {
+@@ -215,6 +222,7 @@ fn main() -> eframe::Result {
+ 
+     // on a small screen it fills the screen
+     let small = system::screens().iter().find(|s| s.primary).is_some_and(|s| s.area.2 < 1500 || s.area.3 < 1000);
++    let _ = log_crate::set_boxed_logger(Box::new(Say)).map(|()| log_crate::set_max_level(log_crate::LevelFilter::Warn));
+     let options = eframe::NativeOptions {
+         viewport: eframe::egui::ViewportBuilder::default()
+             .with_title("CamTux")

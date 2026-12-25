@@ -34,10 +34,8 @@ jobs:
         run: |
           cd s
           export RUST_BACKTRACE=1
-          for size in "" 3840x2160 5760x3240; do
-            echo "##### size '$size'"
-            if [ -n "$size" ]; then export PROBE_SIZE=$size; fi
-            timeout 60 ./target/debug/camtux.exe > out.txt 2>&1 || echo "exit $?"
-            grep -vE "^\s+at " out.txt | head -60
-            find "$LOCALAPPDATA" "$APPDATA" -iname "crash.log" -path "*amtux*" 2>/dev/null | while read f; do echo "--- $f"; head -c 3500 "$f"; rm -f "$f"; done
+          for v in none no-monitor taskbar not-on-top decorated no-monitor,taskbar no-monitor,taskbar,not-on-top,decorated; do
+            echo "##### $v"
+            PROBE_VAR=$v timeout 60 ./target/debug/camtux.exe > out.txt 2>&1 && echo "exit 0" || echo "exit $?"
+            grep -E "PROBE|LOG|Invalid|panicked" out.txt | sort | uniq -c | sort -rn | head -12
           done
