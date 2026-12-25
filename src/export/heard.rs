@@ -137,20 +137,37 @@ impl AudioPreview {
     }
     /// Get the sound from `from` on ready; it plays from the gate's start.
     pub fn start(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>) {
+        self.prepare(p, from, gate, false);
+    }
+    /// The same before anyone has asked to play: it waits for `go`.
+    pub fn ahead(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>) {
+        self.prepare(p, from, gate, true);
+    }
+    pub fn go(&self) {
+        if let Some(p) = self.player.as_ref().filter(|_| self.sounding) {
+            p.go();
+        }
+    }
+    fn prepare(&mut self, p: &Project, from: f64, gate: &std::sync::Arc<crate::player::Gate>, ahead: bool) {
         self.stop();
         let to = p.duration();
         let (parts, pending) = if to - from < 0.05 { Default::default() } else { audio_parts(p, from, to) };
         self.pending_clicks = pending;
         self.sounding = false;
         if parts.iter().all(|p| p.graph.audible_clips == 0) {
-            gate.arrive(std::time::Duration::ZERO);
+            gate.arrive("sound", std::time::Duration::ZERO);
             return;
         }
         if self.player.as_ref().is_some_and(|p| !p.works()) {
             self.player = None;
         }
         self.sounding = true;
-        self.player.get_or_insert_with(crate::player::Player::new).play(parts, gate.clone());
+        let player = self.player.get_or_insert_with(crate::player::Player::new);
+        if ahead {
+            player.ahead(parts, gate.clone());
+        } else {
+            player.play(parts, gate.clone());
+        }
     }
     /// The project was edited while it plays (from `began` on the timeline,
     /// `ago` seconds ago): the sound changes over without a gap. False: it

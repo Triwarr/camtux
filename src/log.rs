@@ -46,6 +46,24 @@ pub fn slow(what: &str, took: Duration, most: f64) {
     }
 }
 
+/// What the graphics card, or its driver, refused to do last.
+static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// To be told when that happens. (By itself it would end CamTux.)
+pub fn refused(why: String) {
+    // (the same again and again says nothing new)
+    let mut r = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    if r.as_ref() != Some(&why) {
+        note(format!("graphics: {}", why.split_whitespace().collect::<Vec<_>>().join(" ")));
+        *r = Some(why);
+    }
+}
+
+/// Asked once: did it refuse something?
+pub fn was_refused() -> bool {
+    REFUSED.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
+}
+
 pub fn graphics(card: String) {
     let _ = GRAPHICS.set(card);
 }

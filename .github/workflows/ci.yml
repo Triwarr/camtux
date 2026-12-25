@@ -69,9 +69,12 @@ jobs:
           $bmp.Save("$PWD/windows-app.png")
           if ($p.HasExited) { Write-Error "CamTux exited with code $($p.ExitCode)"; exit 1 }
           Stop-Process -Id $p.Id
+      - name: An area can be chosen on the screen
+        shell: pwsh
+        run: ./packaging/windows/try-area.ps1 ./target/release/camtux.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-app-screenshot
-          path: windows-app.png
+          path: '*.png'
           if-no-files-found: ignore

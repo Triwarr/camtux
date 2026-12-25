@@ -540,8 +540,17 @@ mod tests {
         };
         let plans = vec![plan(Source::Screen, "testsrc2=s=320x240:r=30"), plan(Source::Microphone, "sine=r=48000")];
         let mut r = begin(&s, new_dir(&s).unwrap(), vec![], plans, vec![], Pace::new()).unwrap();
-        for _ in 0..2 {
+        // (on a busy computer the stand-ins can take seconds to start; what they
+        // miss then isn't what this looks at)
+        let runs = |r: &mut Recording| {
+            let t = Instant::now();
+            while t.elapsed().as_secs() < 20 && r.procs.iter().any(|p| !p.over && p.first().is_none()) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             std::thread::sleep(Duration::from_millis(1200));
+        };
+        for _ in 0..2 {
+            runs(&mut r);
             r.pause();
             r.pause();
             std::thread::sleep(Duration::from_millis(700));
@@ -549,7 +558,7 @@ mod tests {
             r.resume();
             assert!(!r.watch().over);
         }
-        std::thread::sleep(Duration::from_millis(1200));
+        runs(&mut r);
         r.pause();
         let long = r.length().as_secs_f64();
         std::thread::sleep(Duration::from_millis(900));

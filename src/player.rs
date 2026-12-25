@@ -31,22 +31,32 @@ struct Waiting {
     parties: u32,
     lead: Duration,
     start: Option<Instant>,
+    /// Since when it is waited for, and what was ready when (for the log).
+    began: Instant,
+    ready: Vec<(&'static str, f64)>,
 }
 
 impl Gate {
     pub fn new(parties: u32) -> Arc<Self> {
-        Arc::new(Self { m: Mutex::new(Waiting { parties, lead: Duration::ZERO, start: None }) })
+        Arc::new(Self { m: Mutex::new(Waiting { parties, lead: Duration::ZERO, start: None, began: Instant::now(), ready: vec![] }) })
     }
 
     /// One participant is ready; what it starts takes `lead` to come out (a
     /// sound card's buffer).
-    pub fn arrive(&self, lead: Duration) {
+    pub fn arrive(&self, who: &'static str, lead: Duration) {
         let mut g = lock(&self.m);
+        let after = g.began.elapsed().as_secs_f64();
+        g.ready.push((who, after));
         g.lead = g.lead.max(lead);
         g.parties = g.parties.saturating_sub(1);
         if g.parties == 0 && g.start.is_none() {
             g.start = Some(Instant::now() + g.lead);
         }
+    }
+
+    /// How long each of them took, in words.
+    pub fn took(&self) -> String {
+        lock(&self.m).ready.iter().map(|(who, s)| format!("{who} {s:.2} s")).collect::<Vec<_>>().join(", ")
     }
 
     /// Don't wait any longer (someone is stuck).
@@ -322,6 +332,9 @@ struct Job {
 
 enum Wish {
     Play(Job),
+    /// The same, but nothing is heard before `Go`: it only gets ready.
+    Ahead(Job),
+    Go,
     /// From so many seconds after the start on, something else.
     Change(Vec<Part>, f64),
     Stop,
@@ -354,6 +367,15 @@ impl Player {
     /// Get ready to play `parts`; they are heard from the gate's start on.
     pub fn play(&self, parts: Vec<Part>, gate: Arc<Gate>) {
         let _ = self.tx.send(Wish::Play(Job { parts, gate }));
+    }
+
+    /// Decode the beginning of `parts` now; it is played after `go`.
+    pub fn ahead(&self, parts: Vec<Part>, gate: Arc<Gate>) {
+        let _ = self.tx.send(Wish::Ahead(Job { parts, gate }));
+    }
+
+    pub fn go(&self) {
+        let _ = self.tx.send(Wish::Go);
     }
 
     /// The sound was edited while it plays: from `secs` after the start on
@@ -620,6 +642,8 @@ fn ffplay() -> Option<Sink> {
 fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &AtomicBool, hungry: &AtomicBool) {
     let mut sink: Option<Sink> = None;
     let mut feed: Option<(Feed, Arc<Gate>, bool)> = None;
+    // decoded in advance, for a sound card with this rate
+    let mut ahead: Option<(Feed, Arc<Gate>, u32)> = None;
     loop {
         // while priming, look often; an idle sound card is let go after a bit
         let wait = match &feed {
@@ -633,8 +657,14 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
                 // the playback before it
                 while let Ok(w) = rx.try_recv() {
                     match (&mut want, w) {
-                        (Wish::Play(_), Wish::Change(..)) => {}
-                        (want, w) => *want = w,
+                        (Wish::Play(_) | Wish::Ahead(_), Wish::Change(..)) => {}
+                        // (both at once: that is playing)
+                        (Wish::Ahead(j), Wish::Go) => {
+                            let j = Job { parts: std::mem::take(&mut j.parts), gate: j.gate.clone() };
+                            want = Wish::Play(j);
+                        }
+                        (Wish::Play(_), Wish::Go) => {}
+                        (_, w) => want = w,
                     }
                 }
                 if let Wish::Change(parts, secs) = want {
@@ -655,13 +685,38 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
                     }
                     continue;
                 }
+                if let Wish::Go = want {
+                    let Some((f, gate, rate)) = ahead.take() else { continue };
+                    lost.store(false, Ordering::SeqCst);
+                    hungry.store(false, Ordering::SeqCst);
+                    open(&mut sink);
+                    match &mut sink {
+                        Some(s) if s.rate() == rate => {
+                            s.start(Playing { ring: f.ring.clone(), gate: gate.clone() });
+                            feed = Some((f, gate, false));
+                        }
+                        // (another sound card since then, with another rate:
+                        // start again)
+                        Some(_) => {
+                            lost.store(true, Ordering::SeqCst);
+                            gate.arrive("sound", Duration::ZERO);
+                        }
+                        None => gate.arrive("sound", Duration::ZERO),
+                    }
+                    continue;
+                }
                 if let Some(s) = &mut sink {
                     s.stop();
                 }
-                feed = None;
+                (feed, ahead) = (None, None);
                 lost.store(false, Ordering::SeqCst);
                 hungry.store(false, Ordering::SeqCst);
-                if let Wish::Play(job) = want {
+                if let Wish::Ahead(job) = want {
+                    // (the sound card is let go again after a while)
+                    open(&mut sink);
+                    let rate = sink.as_ref().map_or(48000, |s| s.rate());
+                    ahead = Some((Feed::start(job.parts, rate), job.gate, rate));
+                } else if let Wish::Play(job) = want {
                     open(&mut sink);
                     match &mut sink {
                         Some(s) => {
@@ -670,14 +725,14 @@ fn run(rx: Receiver<Wish>, mut open: impl FnMut(&mut Option<Sink>), lost: &Atomi
                             feed = Some((f, job.gate, false));
                         }
                         // no way to make a sound: the picture plays alone
-                        None => job.gate.arrive(Duration::ZERO),
+                        None => job.gate.arrive("sound", Duration::ZERO),
                     }
                 }
             }
             Err(RecvTimeoutError::Timeout) => match (&mut feed, &mut sink) {
                 (Some((f, gate, ready)), Some(s)) if !*ready => {
                     if f.primed(s.rate()) {
-                        gate.arrive(s.lead());
+                        gate.arrive("sound", s.lead());
                         *ready = true;
                     }
                 }
@@ -749,7 +804,11 @@ mod device {
             let sup = dev.default_output_config().ok()?;
             #[allow(unused_mut)]
             let mut cfg = sup.config();
-            // (a busy Mac needs more than its usual 10 ms)
+            // (a busy computer needs more than the usual 10 ms, or it crackles)
+            #[cfg(windows)]
+            {
+                cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 20);
+            }
             #[cfg(target_os = "macos")]
             if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
                 cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 40).clamp(*min, *max));
@@ -873,7 +932,7 @@ pub mod tests {
     fn the_sound_card_leads_the_clock() {
         for card in [1.0f64, 0.998, 1.002] {
             let gate = Gate::new(1);
-            gate.arrive(Duration::ZERO);
+            gate.arrive("one", Duration::ZERO);
             let from = gate.start().unwrap();
             let mut r = ring(48000 * 60);
             let mut o = vec![[0.0; 2]; 480];
@@ -901,13 +960,13 @@ pub mod tests {
     #[test]
     fn the_gate_waits_for_everyone() {
         let g = Gate::new(2);
-        g.arrive(Duration::from_millis(50));
+        g.arrive("one", Duration::from_millis(50));
         assert!(g.start().is_none());
-        g.arrive(Duration::ZERO);
+        g.arrive("one", Duration::ZERO);
         let s = g.start().unwrap();
         assert!(s > Instant::now() + Duration::from_millis(30));
         g.force();
-        g.arrive(Duration::ZERO);
+        g.arrive("one", Duration::ZERO);
         assert_eq!(g.start(), Some(s), "the start is fixed once known");
         let g = Gate::new(2);
         g.force();

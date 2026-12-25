@@ -94,6 +94,11 @@ fn keep_crash_notes() {
             let _ = writeln!(f, "{} CamTux {}: {i}\n{}", system::stamp(), env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
         }
         log::note(format!("something broke at {}", i.location().map(|l| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap_or(""), l.line())).unwrap_or_default()));
+        // (what these say is about the graphics card, never about files)
+        if i.location().is_some_and(|l| ["wgpu", "naga", "winit"].iter().any(|n| l.file().contains(n))) {
+            let what = i.payload_as_str().unwrap_or("").split_whitespace().take(60).collect::<Vec<_>>().join(" ");
+            log::note(format!("it said: {what}"));
+        }
         before(i);
     }));
 }

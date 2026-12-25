@@ -179,6 +179,13 @@ jobs:
           Start-Sleep -Seconds 12
           Shot "installed"
           if ($p.HasExited) { Write-Error "installed CamTux exited ($($p.ExitCode))" }
+          # an area can be chosen on the screen (it once couldn't, on any Windows)
+          Stop-Process -Id $p.Id
+          Start-Sleep -Seconds 2
+          ./packaging/windows/try-area.ps1 $exe
+          Copy-Item try-area.png shots/area.png
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 6
           # started again: the one that is running answers, no second window
           $q = Start-Process $exe -PassThru
           if (-not $q.WaitForExit(15000)) { Write-Error "a second CamTux opened" }

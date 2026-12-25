@@ -2,7 +2,92 @@
 
 use super::*;
 
+/// Playback that is ready, or getting ready, before anyone has asked for it.
+pub(super) struct Ahead {
+    project: Arc<Project>,
+    t: f64,
+    width: u32,
+    gate: Arc<Gate>,
+    /// (see `App::sound_facts`)
+    facts: Option<Receiver<()>>,
+}
+
+/// Look up what playing the sound of these files needs to know. (Never on
+/// the window's own thread: it would stand still meanwhile.)
+fn look_up(ask: Vec<PathBuf>) -> Receiver<()> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let jobs: Vec<_> = ask.into_iter().map(|p| std::thread::spawn(move || media::mono(&p))).collect();
+        for j in jobs {
+            let _ = j.join();
+        }
+        let _ = tx.send(());
+    });
+    rx
+}
+
+fn answered(rx: &Receiver<()>) -> bool {
+    rx.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)
+}
+
 impl App {
+    /// The playhead rests: open the videos and the sound for playing from
+    /// there, so that Space plays at once. On a computer where that takes
+    /// seconds it is done before anyone notices.
+    pub(super) fn get_ready(&mut self, ctx: &egui::Context) {
+        const RESTS: f64 = 0.5;
+        const AWAY: f64 = 120.0;
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.active = Instant::now();
+        }
+        // (nobody is there: let go of the files and the memory)
+        let away = self.active.elapsed().as_secs_f64();
+        if away > AWAY || self.export_job.is_some() || self.recording_busy() || self.narration.is_some() {
+            self.not_ready();
+            return;
+        }
+        if let Some(a) = &mut self.ahead {
+            if a.facts.as_ref().is_some_and(answered) {
+                a.facts = None;
+                self.audio.ahead(&a.project, a.t, &a.gate);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if a.facts.is_some() { 0.1 } else { AWAY - away + 0.5 }));
+            return;
+        }
+        let end = self.project.duration();
+        if end <= 0.0 {
+            return;
+        }
+        let rests = self.still_since.elapsed().as_secs_f64();
+        if rests < RESTS || self.preview.waiting() || ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((RESTS - rests).max(0.05)));
+            return;
+        }
+        // (at the end, Space plays from the beginning)
+        let t = if self.playhead >= end - 0.01 { 0.0 } else { self.playhead };
+        // three to wait for: picture, sound, and the user
+        let gate = Gate::new(3);
+        let project = Arc::new(self.project.clone());
+        let ask = export::AudioPreview::unknown(&project, t);
+        let facts = if ask.is_empty() {
+            self.audio.ahead(&project, t, &gate);
+            None
+        } else {
+            Some(look_up(ask))
+        };
+        self.preview.ahead(project.clone(), t, gate.clone(), self.preview_width);
+        self.ahead = Some(Ahead { project, t, width: self.preview_width, gate, facts });
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// Something has changed: what was made ready isn't it any more.
+    pub(super) fn not_ready(&mut self) {
+        if self.ahead.take().is_some() {
+            self.audio.stop();
+            self.preview.let_go();
+        }
+    }
+
     // ------------------------------------------------------------ playback
 
     pub fn toggle_play(&mut self) {
@@ -28,32 +113,41 @@ impl App {
 
     /// Start playing at the playhead, with or without the timeline's sound.
     pub fn play_from_here(&mut self, sound: bool) {
-        let gate = Gate::new(if sound { 2 } else { 1 });
         self.sound_facts = None;
+        self.follow = true;
+        let now = Instant::now();
+        let far = now + std::time::Duration::from_secs(24 * 3600);
+        if sound && self.ahead.as_ref().is_some_and(|a| a.t == self.playhead && a.width == self.preview_width && *a.project == self.project)
+            && let Some(a) = self.ahead.take()
+        {
+            self.preview.go(a.project.clone(), a.t, a.gate.clone(), a.width);
+            // (while the facts aren't there, the sound is prepared after them)
+            if a.facts.is_none() {
+                self.audio.go();
+            }
+            self.sound_facts = a.facts;
+            a.gate.arrive("asked", std::time::Duration::ZERO);
+            self.play_base = Some((a.project.clone(), a.project));
+            self.playing = Some((far, self.playhead));
+            self.clock = Some(a.gate.clone());
+            self.gate = Some((a.gate, now));
+            return;
+        }
+        self.not_ready();
+        let gate = Gate::new(if sound { 2 } else { 1 });
         if sound {
             let ask = export::AudioPreview::unknown(&self.project, self.playhead);
             if ask.is_empty() {
                 self.audio.start(&self.project, self.playhead, &gate);
             } else {
-                // (never here: the window would stand still meanwhile)
                 self.audio.stop();
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let jobs: Vec<_> = ask.into_iter().map(|p| std::thread::spawn(move || media::mono(&p))).collect();
-                    for j in jobs {
-                        let _ = j.join();
-                    }
-                    let _ = tx.send(());
-                });
-                self.sound_facts = Some(rx);
+                self.sound_facts = Some(look_up(ask));
             }
         }
         let p = Arc::new(self.project.clone());
         self.preview.play(p.clone(), self.playhead, gate.clone(), self.preview_width);
         self.play_base = Some((p.clone(), p));
-        self.follow = true;
-        let now = Instant::now();
-        self.playing = Some((now + std::time::Duration::from_secs(24 * 3600), self.playhead));
+        self.playing = Some((far, self.playhead));
         self.clock = Some(gate.clone());
         self.gate = Some((gate, now));
     }
@@ -138,7 +232,7 @@ impl App {
     /// minimised or hidden and `ui` doesn't.
     pub(super) fn advance_playhead(&mut self) {
         if let Some((gate, asked)) = &self.gate {
-            if self.sound_facts.as_ref().is_some_and(|rx| rx.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
+            if self.sound_facts.as_ref().is_some_and(answered) {
                 self.sound_facts = None;
                 self.audio.start(&self.project, self.playhead, gate);
             }
@@ -151,7 +245,7 @@ impl App {
             }
             if let Some(start) = gate.start() {
                 let clips = self.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
-                crate::log::note(format!("playback: ready after {:.2} s (at {:.0} s of {:.0}, {} tracks, {clips} clips, {} fps)", asked.elapsed().as_secs_f64(), self.playhead, self.project.duration(), self.project.tracks.len(), self.project.fps));
+                crate::log::note(format!("playback: ready after {:.2} s (at {:.0} s of {:.0}, {} tracks, {clips} clips, {} fps; {})", asked.elapsed().as_secs_f64(), self.playhead, self.project.duration(), self.project.tracks.len(), self.project.fps, gate.took()));
                 self.gate = None;
                 self.held = Some(Instant::now());
                 if let Some(p) = &mut self.playing {
@@ -216,6 +310,8 @@ impl App {
                 None => true,
             };
             if stale {
+                self.not_ready();
+                self.still_since = Instant::now();
                 let sent = Arc::new(self.project.clone());
                 let p = if editing_zoom {
                     let mut q = (*sent).clone();
@@ -231,6 +327,7 @@ impl App {
                 self.preview.still(p, t, self.preview_width);
                 self.last_sent = Some((sent, self.playhead, self.preview_width, editing_zoom));
             }
+            self.get_ready(ctx);
         } else if let Some((shown, heard)) = &mut self.play_base {
             // edits during playback: the picture follows at once…
             if **shown != self.project {

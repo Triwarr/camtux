@@ -712,6 +712,9 @@ impl Monitor {
                 {
                     s.push((Instant::now(), v.trim().to_string()));
                 }
+                if key == "lost" {
+                    crate::log::note(format!("the computer was too busy: {} ms of sound were lost", v.trim()));
+                }
                 let (true, Ok(us)) = (key == "out_time_us", v.trim().parse::<u64>()) else { continue };
                 if us == 0 {
                     continue;
@@ -768,6 +771,14 @@ fn audio_cmd(kind: &str, device: &str, out: &Path) -> Command {
         c.args(["--exact", "record::take_tests::the_sound_recorder", "--nocapture"]).env("CAMTUX_SOUND", format!("{kind}\n{device}\n{}", out.display()));
     } else {
         c.args(["--capture-audio", kind, device]).arg(out);
+    }
+    // (it does little, but on time: a busy computer mustn't keep it waiting)
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const HIGH_PRIORITY_CLASS: u32 = 0x0000_0080;
+        c.creation_flags(CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS);
     }
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     c
@@ -1870,6 +1881,71 @@ mod sound_tests {
             assert!((at - should).abs() < if cfg!(windows) { 0.1 } else { 0.06 }, "{at} instead of {should}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #10: the processor has far more to do than it can, as when a
+    /// large screen is encoded on a laptop. The sound has no holes.
+    #[test]
+    fn recorded_sound_is_whole_on_a_busy_computer() {
+        if std::env::var_os("CAMTUX_SOUND_TEST").is_none() {
+            return;
+        }
+        let _one = crate::player::LOUD.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("camtux-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = dir.join("tone.wav");
+        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*440*t)':s=48000:d=40"]).arg(&tone).status().unwrap().success());
+        let mut p = crate::model::Project::default();
+        p.media.push(crate::media::probe(&tone, 1).unwrap());
+        let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 40.0);
+        p.tracks[0].clips.push(c);
+        // how often the wave breaks off, and seconds of silence in it
+        let look = |f: &Path| {
+            let o = crate::media::ffmpeg().arg("-i").arg(f).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
+            let s: Vec<f64> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect();
+            let loud = |x: &f64| x.abs() > 0.05;
+            let (Some(a), Some(b)) = (s.iter().position(loud), s.iter().rposition(loud)) else { return (999, 0.0, 0.0) };
+            let s = &s[(a + 4800).min(b)..b.saturating_sub(4800).max(a + 4800).min(b)];
+            let k = 2.0 * (std::f64::consts::TAU * 440.0 / 48000.0).cos();
+            let (mut breaks, mut last) = (0, -10_000i64);
+            for (i, w) in s.windows(3).enumerate() {
+                if (w[2] + w[0] - k * w[1]).abs() > 0.02 {
+                    if i as i64 - last > 480 {
+                        breaks += 1;
+                    }
+                    last = i as i64;
+                }
+            }
+            let quiet = s.chunks(96).filter(|c| c.iter().all(|x| x.abs() < 0.005)).count() as f64 * 0.002;
+            (breaks, quiet, s.len() as f64 / 48000.0)
+        };
+        let mut all = vec![];
+        for busy in [false, true] {
+            let mut load: Vec<Child> = (0..if busy { 3 } else { 0 }).map(|_| crate::media::ffmpeg().args(["-loglevel", "quiet", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60", "-t", "600", "-c:v", "libx264", "-preset", "medium", "-f", "null", "-"]).stdin(Stdio::null()).spawn().unwrap()).collect();
+            std::thread::sleep(Duration::from_secs(if busy { 3 } else { 0 }));
+            let out = dir.join(format!("mic-{busy}.wav"));
+            let gate = crate::player::Gate::new(1);
+            let mut a = crate::export::AudioPreview::with_player(crate::player::Player::new());
+            a.start(&p, 0.0, &gate);
+            std::thread::sleep(Duration::from_millis(3000));
+            let mut child = crate::system::spawn_tied(audio_cmd("mic", "default", &out)).unwrap();
+            let m = super::Monitor::of(&mut child);
+            std::thread::sleep(Duration::from_secs(20));
+            super::stop_narration(child);
+            a.stop();
+            for l in &mut load {
+                let _ = l.kill();
+                let _ = l.wait();
+            }
+            let (breaks, quiet, secs) = look(&out);
+            eprintln!("BUSY {busy}: {secs:.1} s of sound, it breaks off {breaks} times, {:.0} ms silent ({})", quiet * 1000.0, m.said());
+            all.push((busy, breaks, quiet, secs));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // (the virtual cable on the test machine skips once in a while by itself)
+        for (busy, breaks, quiet, secs) in all {
+            assert!(secs > 15.0 && breaks <= 2 && quiet < 0.05, "busy: {busy}: {breaks} breaks, {quiet} s silent, {secs} s");
+        }
     }
 }
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.17.4 — 2026-12-26
+
+**Choosing an area on the screen works on Windows, sound without distortion on a busy laptop, and Space plays at
+once.** ([#9](https://github.com/Triwarr/camtux/issues/9), [#10](https://github.com/Triwarr/camtux/issues/10),
+[#4](https://github.com/Triwarr/camtux/issues/4), [#8](https://github.com/Triwarr/camtux/issues/8))
+
+- **"Choose on the screen…" ended CamTux on Windows.** Windows refused that window the way it was made. It opens now,
+  and should a graphics driver ever refuse something, CamTux says so and goes on instead of ending. Every release is
+  now checked for this on Windows before it goes out
+- **Recorded sound on a busy computer:** CamTux now asks Windows for a much larger sound buffer, its sound recorder goes
+  before other programs, and it knows from the sound card's own clock exactly how much is missing, if anything ever is.
+  Before, a sound that was only late could be taken for a missing one, and silence was put in the middle of it. (Made for a laptop that we do not have here: tell us whether it helps.) If
+  sound was lost, the log says how much
+- **Sound and picture of a recording begin together on the timeline.** A sound device needs a moment longer to start than
+  the screen; that moment is now left out at the beginning (it is still in the clip: drag its left edge to get it back)
+- **Space plays at once.** While the playhead stands still, CamTux opens the videos and the sound for playing from there,
+  so nothing has to be waited for after pressing Space. The log now says what took how long
+- Above full HD at 40 pictures a second, computers with up to 8 threads leave the encoding to the graphics card. On such
+  laptops the processor was busy with it and had too little time for everything else
+- Playback on Windows has a larger sound buffer too, so it doesn't crackle when the computer is busy
+- When CamTux ends unexpectedly because of the graphics, the log says why
+
 ## 0.17.3 — 2026-12-25
 
 **Quicker recording of large screens on Windows, again.** ([#8](https://github.com/Triwarr/camtux/issues/8))

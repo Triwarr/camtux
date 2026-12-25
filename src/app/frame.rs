@@ -36,7 +36,7 @@ impl eframe::App for App {
         if self.narration.is_some() {
             self.audio.clear_pending_clicks();
         }
-        if self.playing.is_some() && !self.audio.pending_clicks().is_empty() {
+        if (self.playing.is_some() || self.ahead.is_some()) && !self.audio.pending_clicks().is_empty() {
             // only what playback is about to reach matters: later windows are
             // built in order meanwhile and picked up by the restart that
             // brings in the next one (see export::click_wait)
@@ -46,12 +46,15 @@ impl eframe::App for App {
             }
             if let Some(e) = w.failed {
                 self.status = format!("Click sounds unavailable: {e}");
-            } else if w.preparing {
+            } else if w.preparing && self.playing.is_some() {
                 self.status = "Preparing click sounds…".into();
             } else if self.status == "Preparing click sounds…" {
                 self.status.clear();
             }
-            if w.restart {
+            if w.restart && self.playing.is_none() {
+                // (it was only being made ready: once more, with these)
+                self.not_ready();
+            } else if w.restart {
                 if self.status == "Preparing click sounds…" {
                     self.status = "Click sounds ready".into();
                 }

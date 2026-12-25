@@ -211,6 +211,12 @@ pub struct App {
     /// ready (`gate`) that instant lies far ahead: the playhead stands still.
     pub playing: Option<(Instant, f64)>,
     gate: Option<(Arc<Gate>, Instant)>,
+    /// Playing from where the playhead rests is made ready before it is asked for.
+    ahead: Option<playback::Ahead>,
+    /// Since when the picture has been standing still, and when the user last
+    /// did something.
+    still_since: Instant,
+    active: Instant,
     /// What playing the sound needs to know about its files is being looked
     /// up; the sound is prepared after that.
     sound_facts: Option<Receiver<()>>,
@@ -543,6 +549,9 @@ impl App {
             playhead: 0.0,
             playing: None,
             gate: None,
+            ahead: None,
+            still_since: Instant::now(),
+            active: Instant::now(),
             sound_facts: None,
             clock: None,
             frame_began: Instant::now(),
@@ -748,6 +757,7 @@ impl App {
         media::never_wait_here();
         if let Some(r) = &cc.wgpu_render_state {
             let i = r.adapter.get_info();
+            r.device.on_uncaptured_error(Arc::new(|e: eframe::wgpu::Error| crate::log::refused(e.to_string())));
             crate::log::graphics(format!("{} ({:?}, {:?}, driver {} {})", i.name, i.device_type, i.backend, i.driver, i.driver_info));
         }
         app.open_files(open);

@@ -26,6 +26,11 @@ pub struct Frame {
 enum Req {
     Still { project: Arc<Project>, t: f64, width: u32, asked: u64 },
     Play { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
+    /// Get ready to play from there, without showing anything; and: play it,
+    /// or let go of it.
+    Ahead { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
+    Go { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
+    LetGo,
     /// An edit while playing: go on with this version.
     Update(Arc<Project>),
     Stop(u64),
@@ -46,6 +51,8 @@ struct Asked {
     any: Arc<AtomicU64>,
     /// Starting and stopping only.
     switch: Arc<AtomicU64>,
+    /// The start that was made ready in advance.
+    go: Arc<AtomicU64>,
 }
 
 impl Asked {
@@ -64,6 +71,14 @@ impl Asked {
     fn give_up(&self, asked: u64) -> GiveUp {
         let me = self.clone();
         Arc::new(move || me.any.load(Ordering::SeqCst) != asked)
+    }
+    /// Called off by anything newer, except by the start it is meant for.
+    fn give_up_ahead(&self, asked: u64) -> GiveUp {
+        let me = self.clone();
+        Arc::new(move || {
+            let now = me.any.load(Ordering::SeqCst);
+            now != asked && now != me.go.load(Ordering::SeqCst)
+        })
     }
     fn next(&self, switch: bool) -> u64 {
         if switch {
@@ -143,6 +158,21 @@ impl PreviewWorker {
     pub fn play(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
         self.late.store(0, Ordering::SeqCst);
         let _ = self.tx.send(Req::Play { project, t0, gate, width, asked: self.asked.next(true) });
+    }
+    /// Open the videos for playing from `t0`, before anyone has asked to
+    /// play. What is on screen stays; anything else that is asked for comes
+    /// first and ends it.
+    pub fn ahead(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
+        let _ = self.tx.send(Req::Ahead { project, t0, gate, width, asked: self.asked.any.load(Ordering::SeqCst) });
+    }
+    /// Now play what `ahead` made ready.
+    pub fn go(&self, project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32) {
+        self.late.store(0, Ordering::SeqCst);
+        self.asked.go.store(self.asked.any.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+        let _ = self.tx.send(Req::Go { project, t0, gate, width, asked: self.asked.next(true) });
+    }
+    pub fn let_go(&self) {
+        let _ = self.tx.send(Req::LetGo);
     }
     pub fn update(&self, project: Arc<Project>) {
         let _ = self.tx.send(Req::Update(project));
@@ -258,6 +288,8 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
     let mut play_no = 0;
     // the first picture is drawn and reported
     let mut primed = false;
+    // it is only made ready: nobody has asked to play yet
+    let mut quiet = false;
     // (kept between playbacks: the machine doesn't get faster by pausing)
     let mut pace = Pace::new(PLAY_W);
     let mut limit = PLAY_W;
@@ -269,7 +301,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
     loop {
         // gather the most recent request
         let mut req = None;
-        if playing.is_none() {
+        if playing.is_none() || (quiet && primed) {
             match &rest {
                 Some(_) => match rx.recv_timeout(REST) {
                     Ok(r) => req = Some(r),
@@ -291,7 +323,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
             match rx.try_recv() {
                 // (an edit doesn't replace the request to play)
                 Ok(Req::Update(p)) => match &mut req {
-                    Some(Req::Play { project, .. }) => *project = p,
+                    Some(Req::Play { project, .. } | Req::Ahead { project, .. } | Req::Go { project, .. }) => *project = p,
                     None => {
                         if let Some(pl) = &mut playing {
                             pl.0 = p;
@@ -299,20 +331,35 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                     }
                     _ => {}
                 },
+                Ok(Req::LetGo) if req.as_ref().is_some_and(|r| !matches!(r, Req::Ahead { .. })) => {}
                 Ok(r) => req = Some(r),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        if req.is_some() {
+        // (getting ready changes nothing about what is on screen)
+        if req.as_ref().is_some_and(|r| !matches!(r, Req::Ahead { .. } | Req::LetGo)) {
             rest = None;
             req_no += 1;
             // under the lock, so an older picture can't slip in after this
             let _l = out.latest.lock();
             out.current.store(req_no, Ordering::SeqCst);
         }
+        // what was made ready is there: play it (otherwise: from the start)
+        if let Some(Req::Go { project, t0, gate, width, asked: no }) = req {
+            if quiet && let Some(pl) = playing.as_mut().filter(|pl| Arc::ptr_eq(&pl.2, &gate)) {
+                pl.0 = project;
+                (play_no, quiet) = (no, false);
+                pace.n = 0;
+                still_r.rest();
+                req = None;
+            } else {
+                req = Some(Req::Play { project, t0, gate, width, asked: no });
+            }
+        }
         match req {
             Some(Req::Still { project, t, width, asked: no }) => {
+                quiet = false;
                 if playing.take().is_some() {
                     play_r.rest();
                 }
@@ -336,17 +383,31 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                 play_no = no;
                 still_r.rest();
                 play_r.rest_for(Some((&project, t0)));
-                primed = false;
+                (primed, quiet) = (false, false);
                 limit = width.min(PLAY_W);
                 pace.n = 0;
                 playing = Some((project, t0, gate));
             }
+            Some(Req::Ahead { project, t0, gate, width, asked: no }) => {
+                play_no = no;
+                play_r.rest_for(Some((&project, t0)));
+                (primed, quiet) = (false, true);
+                limit = width.min(PLAY_W);
+                playing = Some((project, t0, gate));
+            }
+            Some(Req::LetGo) => {
+                if std::mem::take(&mut quiet) {
+                    playing = None;
+                    play_r.rest();
+                }
+            }
             Some(Req::Stop(no)) => {
                 answered.store(no, Ordering::SeqCst);
                 playing = None;
+                quiet = false;
                 play_r.rest();
             }
-            Some(Req::Update(_)) | None => {}
+            Some(Req::Update(_) | Req::Go { .. }) | None => {}
         }
         if let Some((p, t0, gate)) = &playing {
             let frame_dur = 1.0 / p.fps.max(1) as f64;
@@ -355,7 +416,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                     // the first picture, however long it takes; the decoders
                     // then read ahead until the start
                     play_r.deadline = None;
-                    let (off, g) = (asked.give_up(play_no), gate.clone());
+                    let (off, g) = (if quiet { asked.give_up_ahead(play_no) } else { asked.give_up(play_no) }, gate.clone());
                     play_r.can_give_up(Some(Arc::new(move || off() || g.start().is_some())));
                     let pm = safe_render(&mut play_r, p, *t0, pace.width.min(limit));
                     if play_r.gave_up() && gate.start().is_some() {
@@ -366,13 +427,16 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                     if play_r.gave_up() {
                         // stopped, or started somewhere else: see to that
                         playing = None;
+                        quiet = false;
                         continue;
                     }
-                    if let Some(pm) = pm {
+                    if let Some(pm) = pm
+                        && !quiet
+                    {
                         out.publish(pm, *t0, req_no);
                     }
                     primed = true;
-                    gate.arrive(Duration::ZERO);
+                    gate.arrive("picture", Duration::ZERO);
                 } else {
                     std::thread::sleep(Duration::from_millis(2));
                 }

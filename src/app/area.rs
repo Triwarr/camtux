@@ -130,6 +130,10 @@ pub(super) type Pictures = (record::DesktopPicture, Vec<record::DesktopPicture>)
 pub(super) struct Pick {
     screens: Vec<(egui::TextureHandle, Part)>,
     part: Part,
+    since: std::time::Instant,
+    /// How often it has been drawn, and whether it has had the keyboard.
+    drawn: u32,
+    keys: bool,
 }
 
 fn texture(ctx: &egui::Context, name: String, p: record::DesktopPicture) -> (egui::TextureHandle, Part) {
@@ -163,6 +167,38 @@ impl App {
         self.area_rx = Some(rx);
     }
 
+    /// A check that is made of every CamTux before it is released: choosing an
+    /// area on the screen works on this system. `CAMTUX_TRY_AREA` is the file
+    /// that says so. (Only together with `CAMTUX_REC_TEST`.)
+    pub(super) fn try_area(&mut self, ctx: &egui::Context) {
+        static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        let Some(f) = FILE.get_or_init(|| std::env::var_os("CAMTUX_REC_TEST").and(std::env::var_os("CAMTUX_TRY_AREA")).map(Into::into)) else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let step = std::fs::read_to_string(f).unwrap_or_default();
+        let say = |s: &str| std::fs::write(f, s).unwrap_or_default();
+        match (step.as_str(), &self.area_pick) {
+            ("", None) => {
+                say("asked");
+                self.rec_settings.region = record::Region::Area(100, 100, 400, 300);
+                self.take_pictures(ctx, true);
+            }
+            ("asked", Some(p)) if p.drawn > 40 && p.since.elapsed().as_secs() >= 3 => say(if p.keys { "shown" } else { "shown without the keyboard" }),
+            // (time for a picture of the screen)
+            // (Esc was pressed there)
+            ("shown", None) => {
+                self.restore_window = true;
+                say("closed");
+            }
+            ("shown" | "shown without the keyboard", Some(p)) if p.since.elapsed().as_secs() >= 15 => {
+                self.area_pick = None;
+                self.restore_window = true;
+                say("closed by itself");
+            }
+            ("asked", None) if self.area_rx.is_none() && self.error.is_some() => say("refused"),
+            _ => {}
+        }
+    }
+
     pub(super) fn pictures_came(&mut self, ctx: &egui::Context, r: Result<Pictures, String>) {
         match r {
             Ok((small, full)) => {
@@ -171,7 +207,8 @@ impl App {
                     && let record::Region::Area(x, y, w, h) = self.rec_settings.region
                 {
                     let screens = full.into_iter().enumerate().map(|(i, p)| texture(ctx, format!("screen {i}"), p)).collect();
-                    self.area_pick = Some(Pick { screens, part: (x, y, w, h) });
+                    crate::log::was_refused();
+                    self.area_pick = Some(Pick { screens, part: (x, y, w, h), since: std::time::Instant::now(), drawn: 0, keys: false });
                 }
             }
             Err(e) => self.status = e,
@@ -229,7 +266,10 @@ impl App {
         let mut end = None;
         let n = pick.screens.len();
         for i in 0..n {
-            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_always_on_top().with_taskbar(false);
+            let b = egui::ViewportBuilder::default().with_title("CamTux: choose the area to record").with_app_id("camtux").with_decorations(false).with_taskbar(false);
+            // (Windows gives a window that fills the screen and is made to be
+            // always on top nothing to draw on; afterwards it may be)
+            let b = if cfg!(windows) { b } else { b.with_always_on_top() };
             let (sx, sy, sw, sh) = pick.screens[i].1;
             // (a Mac would make a desktop of its own of a window that fills
             // the screen, and slide there)
@@ -238,6 +278,12 @@ impl App {
             let b = b.with_position([sx as f32 / ppp, sy as f32 / ppp]).with_inner_size([sw as f32 / ppp, sh as f32 / ppp]);
             let b = if cfg!(target_os = "macos") { b } else { b.with_monitor(i) };
             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("area", i)), b, |ui, _| {
+                // (until it has them: Windows gives the keyboard to whom it likes)
+                if cfg!(windows) && pick.drawn > 0 && pick.since.elapsed().as_millis() < 1500 && (pick.drawn == 1 || !ui.input(|i| i.focused)) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                pick.keys |= ui.input(|i| i.focused);
                 // which screen this is: systems count them each in their own way
                 let ppp = ui.ctx().pixels_per_point();
                 let at = ui.input(|i| i.viewport().outer_rect).map(|r| r.min.to_vec2() * if cfg!(target_os = "macos") { 1.0 } else { ppp });
@@ -281,6 +327,13 @@ impl App {
                     }
                 });
             });
+        }
+        pick.drawn = pick.drawn.saturating_add(1);
+        // the graphics driver didn't want to: the small picture always works
+        if end.is_none() && pick.since.elapsed().as_secs() < 5 && crate::log::was_refused() {
+            end = Some(false);
+            self.error = Some("The area can't be chosen on the screen itself on this computer: its graphics driver refused. You can draw it on the small picture in the recording window, or type the numbers there.".into());
+            self.rec_dialog = true;
         }
         match end {
             Some(true) => self.rec_settings.region = record::Region::Area(pick.part.0, pick.part.1, pick.part.2, pick.part.3),

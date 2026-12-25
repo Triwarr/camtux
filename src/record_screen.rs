@@ -77,9 +77,20 @@ fn rate(w: u32, h: u32, fps: u32) -> u64 {
 /// (what Full HD at 60 is, and a little)
 const MUCH: u64 = 1920 * 1080 * 61;
 
+/// Does so many pixels a second need more than a processor with so many
+/// threads? (A laptop would manage Full HD at 60, but with little left for the
+/// program that is recorded, and for the sound.)
+fn heavy(rate: u64, threads: u64) -> bool {
+    rate > if threads <= 8 { 1920 * 1080 * 40 } else { MUCH }
+}
+
+fn threads() -> u64 {
+    std::thread::available_parallelism().map_or(4, |c| c.get()) as u64
+}
+
 /// Without asking a graphics card for anything.
 pub(super) fn plain(w: u32, h: u32, fps: u32) -> Encoder {
-    let cores = std::thread::available_parallelism().map_or(4, |c| c.get()) as u64;
+    let cores = threads();
     // (one core encodes about 50 million pixels a second carefully; the
     // program that is recorded wants some, too)
     x264(rate(w, h, fps) > cores * 50_000_000)
@@ -87,7 +98,7 @@ pub(super) fn plain(w: u32, h: u32, fps: u32) -> Encoder {
 
 /// The best this computer has for a screen of this size.
 pub(super) fn best(w: u32, h: u32, fps: u32) -> Encoder {
-    if rate(w, h, fps) > MUCH
+    if heavy(rate(w, h, fps), threads())
         && let Some((before, card, args, name)) = crate::export::card_for_screen((w & !1, h & !1, fps))
     {
         return Encoder { before, card, #[cfg(any(windows, test))] stays: false, #[cfg(any(windows, test))] unsure: false, args: [args, strings(&ALWAYS)].concat(), name };
@@ -98,7 +109,7 @@ pub(super) fn best(w: u32, h: u32, fps: u32) -> Encoder {
 /// Does a screen of this size need more than the processor?
 #[cfg(any(windows, test))]
 pub(super) fn much(w: u32, h: u32, fps: u32) -> bool {
-    rate(w, h, fps) > MUCH
+    heavy(rate(w, h, fps), threads())
 }
 
 /// Pictures of a screen that hangs on a card made by `maker` are converted
@@ -249,7 +260,9 @@ mod tests {
     fn large_screens_get_a_quick_encoder() {
         // up to Full HD at 60 no card is asked
         assert_eq!(best(1920, 1080, 60).name, "x264");
-        assert!(!much(1920, 1080, 60) && much(2560, 1440, 60));
+        assert!(!much(1920, 1080, 30) && much(2560, 1440, 60));
+        let hd = rate(1920, 1080, 60);
+        assert!(!heavy(hd, 20) && heavy(hd, 8) && !heavy(hd / 2, 8) && heavy(hd * 4, 20));
         let cores = std::thread::available_parallelism().unwrap().get() as u64;
         let p = plain(3840, 2160, 60).args.join(" ");
         assert_eq!(p.contains("ultrafast"), cores < 10, "{p}");

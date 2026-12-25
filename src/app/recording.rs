@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// How much later than the screen a sound may begin for the recording to begin
+/// with it, in seconds.
+const MOMENT: f64 = 0.7;
+
 pub enum RecState {
     Idle,
     Countdown(Instant),
@@ -563,7 +567,12 @@ impl App {
         let mut start = self.project.duration();
         // time counts from the first picture of the screen: what the others
         // recorded before it is left out
-        let zero = takes.iter().filter(|(t, _)| t.source == Source::Screen).map(|(t, _)| t.offset).reduce(f64::min).unwrap_or(0.0);
+        let first = |s: Source| takes.iter().filter(|(t, _)| t.source == s).map(|(t, _)| t.offset).reduce(f64::min);
+        let screen = first(Source::Screen).unwrap_or(0.0);
+        // a sound card takes a moment longer to begin: rather than a hole at the
+        // start of its track, everything begins with it (what the others have
+        // from before is still in their clips)
+        let zero = [Source::Microphone, Source::System].into_iter().filter_map(first).filter(|t| (0.0..=MOMENT).contains(&(t - screen))).fold(screen, f64::max);
         // a project from a template has a place for it
         let mut slot = None;
         if self.project.slot().is_some() {

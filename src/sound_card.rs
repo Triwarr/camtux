@@ -61,6 +61,8 @@ struct Ear {
     _stream: cpal::Stream,
     #[cfg(target_os = "macos")]
     _tap: Option<crate::mac::Tap>,
+    #[cfg(windows)]
+    _quiet: Option<cpal::Stream>,
     name: Option<String>,
     rate: u32,
     channels: u16,
@@ -87,7 +89,19 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
     let name = dev_name(dev);
     // loopback records an output in its own (mix) format
     let supported = if kind == "system" { dev.default_output_config()? } else { dev.default_input_config()? };
-    let cfg = supported.config();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cfg = supported.config();
+    // (by itself Windows keeps only some 20 ms: a computer that is busy for
+    // a moment would lose sound)
+    #[cfg(windows)]
+    {
+        cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 5);
+    }
+    // An output that plays nothing delivers nothing. With silence playing on
+    // it, it always does, and nobody has to guess what was quiet and what was
+    // late.
+    #[cfg(windows)]
+    let quiet = if kind == "system" { hush(dev) } else { None };
     let broken = Arc::new(std::sync::Mutex::new(None));
     let b = broken.clone();
     let stream = match supported.sample_format() {
@@ -104,7 +118,29 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
         _stream: stream,
         #[cfg(target_os = "macos")]
         _tap: tap,
+        #[cfg(windows)]
+        _quiet: quiet,
         name, rate: cfg.sample_rate, channels: cfg.channels, broken })
+}
+
+/// Plays silence on an output.
+#[cfg(windows)]
+fn hush(dev: &cpal::Device) -> Option<cpal::Stream> {
+    let c = dev.default_output_config().ok()?;
+    let s = dev.build_output_stream_raw(c.config(), c.sample_format(), |_, _| {}, |_| {}, None).ok()?;
+    s.play().ok()?;
+    Some(s)
+}
+
+/// How many samples are missing before a buffer that was heard `late` seconds
+/// after the one before it ended. `lost`: the system says that it lost some.
+/// (Without that a few milliseconds are only its clock, which isn't exact:
+/// silence there would be heard as clicks. More than two seconds isn't a
+/// hiccup but something else, which the caller finds by the clock.)
+#[cfg(any(windows, test))]
+fn missing(late: f64, lost: bool, rate: u32, channels: u16) -> usize {
+    let least = if lost { 0.002 } else { 0.05 };
+    if (least..2.0).contains(&late) { (late * rate as f64).round() as usize * channels.max(1) as usize } else { 0 }
 }
 
 fn build<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, tx: Sender<Vec<i16>>, broken: Arc<std::sync::Mutex<Option<String>>>) -> Result<cpal::Stream>
@@ -115,6 +151,12 @@ where
     // On a Mac that is very busy some sound can be left out; its clock tells.
     #[cfg(target_os = "macos")]
     let (mut next, mut timed, frame) = (None::<cpal::StreamInstant>, crate::sound_in::EARLIER.load(Ordering::SeqCst) > 0, 1.0 / (cfg.channels.max(1) as f64 * cfg.sample_rate.max(1) as f64));
+    // Windows says when each buffer was heard: what it lost is known exactly,
+    // and what only comes late isn't taken for a silence.
+    #[cfg(windows)]
+    let (mut next, rate, channels) = (None::<cpal::StreamInstant>, cfg.sample_rate, cfg.channels);
+    #[cfg(windows)]
+    let (said, lost) = { let l = Arc::new(AtomicBool::new(false)); (l.clone(), l) };
     let stream = dev.build_input_stream::<T, _, _>(
         *cfg,
         move |data: &[T], _info| {
@@ -131,11 +173,28 @@ where
                 }
                 next = at.checked_add(Duration::from_secs_f64(data.len() as f64 * frame));
             }
+            #[cfg(windows)]
+            {
+                let at = _info.timestamp().capture;
+                let late = next.map_or(0.0, |n| at.saturating_duration_since(n).as_secs_f64());
+                let n = missing(late, lost.swap(false, Ordering::Relaxed), rate, channels);
+                if n > 0 {
+                    LOST.fetch_add((late * 1e3) as u64, Ordering::Relaxed);
+                    let _ = tx.send(vec![0; n]);
+                } else if late >= 2.0 {
+                    let _ = tx.send(vec![]);
+                }
+                next = at.checked_add(Duration::from_secs_f64(data.len() as f64 / (rate.max(1) as f64 * channels.max(1) as f64)));
+            }
             let _ = tx.send(data.iter().map(|&s| s.to_sample::<i16>()).collect());
         },
         move |e| {
             // (some are only remarks: the sound goes on)
             use cpal::ErrorKind as K;
+            #[cfg(windows)]
+            if matches!(e.kind(), K::Xrun) {
+                said.store(true, Ordering::Relaxed);
+            }
             if !matches!(e.kind(), K::RealtimeDenied | K::Xrun | K::DeviceChanged)
                 && let Ok(mut b) = broken.lock()
             {
@@ -146,6 +205,10 @@ where
     )?;
     Ok(stream)
 }
+
+/// Milliseconds of sound that the system lost.
+#[cfg(windows)]
+static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Record until told to stop. The default device is followed when another
 /// one is chosen; a certain one that goes away ends the recorder, and CamTux
@@ -161,7 +224,9 @@ pub fn capture(kind: &str, device: &str, out: &Path) -> Result<()> {
     wav.array = !system;
     let stop = until_quit();
     // (an output that plays nothing may deliver nothing)
-    let fill = system.then_some(Duration::from_millis(150));
+    // (On Windows silence is played on it, so what is missing is only late: a
+    // busy computer mustn't get silence in the middle of its sound.)
+    let fill = system.then_some(Duration::from_millis(if cfg!(windows) { 1500 } else { 150 }));
     let over = Arc::new(AtomicBool::new(false));
     let writer = {
         let over = over.clone();
@@ -215,5 +280,25 @@ pub fn capture(kind: &str, device: &str, out: &Path) -> Result<()> {
     over.store(true, Ordering::SeqCst);
     let written = writer.join().map_err(|_| anyhow::anyhow!("the sound couldn't be written"))?;
     written?;
+    #[cfg(windows)]
+    {
+        let ms = LOST.load(Ordering::Relaxed);
+        if ms > 0 {
+            eprintln!("lost={ms}");
+        }
+    }
     why.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Only sound that is really gone becomes silence.
+    #[test]
+    fn lost_sound_is_known_exactly() {
+        use super::missing;
+        assert_eq!(missing(0.01, true, 48000, 2), 960);
+        assert_eq!(missing(0.25, false, 44100, 1), 11025);
+        // a clock that isn't exact, sound that comes in time, a long pause
+        assert_eq!((missing(0.01, false, 48000, 2), missing(0.0, true, 48000, 2), missing(5.0, true, 48000, 2)), (0, 0, 0));
+    }
 }

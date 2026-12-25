@@ -663,6 +663,37 @@ mod tests {
         assert!(text.lines().any(|l| l.starts_with("out_time_us=")), "{text}");
         let m = crate::media::probe(&p, 1).unwrap();
         assert!((m.duration - secs).abs() < 0.05, "{} vs {secs}", m.duration);
+        // a busy computer: the sound comes late, but all of it. With the
+        // patience that Windows gets there is no silence in the middle
+        {
+            let p = p.with_extension("late.wav");
+            let mut wav = WavWriter::create(&p, 48000, 2).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let s2 = stop.clone();
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                let mut sent = 0;
+                for pause in [0, 450, 30, 620, 10] {
+                    std::thread::sleep(Duration::from_millis(pause));
+                    // everything that was heard until now, 10 ms at a time
+                    while sent as f64 * 0.01 <= began.elapsed().as_secs_f64() {
+                        tx.send(vec![1000i16; 960]).unwrap();
+                        sent += 1;
+                    }
+                }
+                s2.store(true, Ordering::SeqCst);
+            });
+            record_loop(&rx, &stop, &mut wav, Some(Duration::from_millis(1500)), &mut Vec::new()).unwrap();
+            for b in rx.try_iter() {
+                wav.write(&b).unwrap();
+            }
+            wav.update_header().unwrap();
+            let b = std::fs::read(&p).unwrap();
+            let silent = b[44..].as_chunks::<2>().0.iter().filter(|x| i16::from_le_bytes(**x) == 0).count();
+            assert!(b.len() > 48000 * 4 && silent < 48000 * 2 / 50, "{silent} samples of silence in {}", b.len());
+            let _ = std::fs::remove_file(&p);
+        }
         // a microphone isn't filled: only what arrived
         let p2 = p.with_extension("mic.wav");
         let mut wav = WavWriter::create(&p2, 48000, 2).unwrap();

@@ -238,6 +238,81 @@ fn slow_helpers_dont_break_playback() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Issue #4: on that same slow computer Space plays at once, because
+/// everything was made ready while the playhead stood still. The picture on
+/// screen stays as it is meanwhile, and an edit or a jump makes it ready anew.
+#[test]
+fn space_plays_at_once() {
+    let dir = std::env::temp_dir().join(format!("camtux-ahead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = dir.join("takes-long-1200.mp4");
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=12,geq=lum='16+floor(T)*17':cb=128:cr=128", "-f", "lavfi", "-i", "sine=d=12", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    let mut u = User::new();
+    let mut m = media::probe(&v, 900).unwrap();
+    m.id = u.a.project.new_id();
+    media::forget_facts(&v);
+    let id = m.id;
+    u.a.project.media.push(m);
+    let c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 12.0);
+    u.a.project.tracks[0].clips.push(c);
+    let rest = |u: &mut User, secs: f64| {
+        let t = Instant::now();
+        while t.elapsed().as_secs_f64() < secs {
+            u.wait(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let shade = |u: &User| u.a.preview.latest.lock().unwrap().as_ref().map(|f| (f.serial, (f.rgba[((f.h / 2 * f.w + f.w / 2) * 4) as usize] as f64 * 219.0 / 255.0 / 17.0).round() as i32));
+    for (what, at) in [("from the start", 0.0), ("after a jump", 7.2), ("after an edit", 7.2)] {
+        u.a.seek(at);
+        if what == "after an edit" {
+            rest(&mut u, 5.0);
+            u.a.project.tracks[0].clips[0].volume = 0.5;
+        }
+        rest(&mut u, 6.0);
+        let seen = shade(&u);
+        assert_eq!(seen.map(|s| s.1), Some(at as i32), "the picture {what}");
+        assert!(u.a.ahead.is_some() && u.a.playing.is_none());
+        rest(&mut u, 0.5);
+        assert_eq!(shade(&u), seen, "getting ready changed the picture ({what})");
+        let asked = Instant::now();
+        u.key(Key::Space, NONE);
+        while u.a.gate.is_some() && asked.elapsed().as_secs() < 20 {
+            u.wait(1);
+            assert!(asked.elapsed().as_millis() > 1000 || !u.sees("Getting ready to play"));
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        eprintln!("AHEAD {what}: Space plays after {:.2} s", asked.elapsed().as_secs_f64());
+        assert!(asked.elapsed().as_secs_f64() < 0.7, "{what}: {:?}", asked.elapsed());
+        rest(&mut u, 1.5);
+        assert!(u.a.playing.is_some() && u.a.gate.is_none(), "it stopped again ({what})");
+        assert!((u.a.playhead - at - 1.5).abs() < 0.7, "{}", u.a.playhead);
+        let s = shade(&u).unwrap();
+        assert!((s.1 as f64 - u.a.playhead.floor()).abs() <= 1.0, "shows {s:?} at {}", u.a.playhead);
+        u.key(Key::Space, NONE);
+        assert!(u.a.playing.is_none());
+    }
+    // Space before anything is ready: it plays as soon as it is
+    u.a.seek(3.0);
+    rest(&mut u, 1.4);
+    u.key(Key::Space, NONE);
+    let asked = Instant::now();
+    while u.a.gate.is_some() && asked.elapsed().as_secs() < 20 {
+        u.wait(1);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    eprintln!("AHEAD too early: {:.2} s", asked.elapsed().as_secs_f64());
+    assert!(asked.elapsed().as_secs() < 8 && u.a.playing.is_some());
+    u.a.stop_playback();
+    // nobody there: everything is let go of
+    rest(&mut u, 4.0);
+    assert!(u.a.ahead.is_some());
+    u.a.active = Instant::now().checked_sub(std::time::Duration::from_secs(300)).unwrap();
+    u.a.get_ready(&egui::Context::default());
+    assert!(u.a.ahead.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An hour of recording in pieces, with sound on three tracks, texts and
 /// boxes: what one picture of the window costs while the mouse does this
 /// and that. (Issue #3.)
@@ -554,7 +629,8 @@ fn a_recording_arrives_whole() {
     assert_eq!(p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "Microphone", "System audio"]);
     let at = |t: usize, c: usize| (p.tracks[t].clips[c].start, p.tracks[t].clips[c].src_in);
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
-    assert!(near(at(0, 0), (0.0, 0.0)) && near(at(0, 1), (4.6, 0.0)) && near(at(1, 0), (0.0, 0.4)) && near(at(2, 0), (0.1, 0.0)), "{:?}", [at(0, 0), at(0, 1), at(1, 0), at(2, 0)]);
+    // everything begins together: with the one that was ready last
+    assert!(near(at(0, 0), (0.0, 0.1)) && near(at(0, 1), (4.5, 0.0)) && near(at(1, 0), (0.0, 0.5)) && near(at(2, 0), (0.0, 0.0)), "{:?}", [at(0, 0), at(0, 1), at(1, 0), at(2, 0)]);
     assert_eq!(p.linked(p.tracks[0].clips[0].id).len(), 3);
     assert_eq!((u.a.selected, u.a.playhead), (Some(p.tracks[0].clips[0].id), 0.0));
     assert_eq!(p.media[0].name(), "Screen 12-22 14:05");
