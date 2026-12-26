@@ -89,14 +89,9 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
     let name = dev_name(dev);
     // loopback records an output in its own (mix) format
     let supported = if kind == "system" { dev.default_output_config()? } else { dev.default_input_config()? };
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut cfg = supported.config();
-    // (by itself Windows keeps only some 20 ms: a computer that is busy for
-    // a moment would lose sound)
-    #[cfg(windows)]
-    {
-        cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 5);
-    }
+    // (Windows' own buffer: a larger one, tried on a very busy computer, had
+    // more holes, not fewer)
+    let cfg = supported.config();
     // An output that plays nothing delivers nothing. With silence playing on
     // it, it always does, and nobody has to guess what was quiet and what was
     // late.

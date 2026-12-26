@@ -6,7 +6,7 @@
 
 CamTux is opening your videos. Picture and sound begin together when they are ready.
 
-While you do nothing, CamTux opens them in advance, so that **Space** plays at once. You only see this when you press it right after a jump or an edit, on a computer that needs long for it. If it stays for seconds every time, [send us the log](#report-it): it says what took how long.
+While you do nothing, CamTux opens them in advance, so that **Space** plays at once. You only see this when you press it right after a jump or an edit, on a computer that needs long for it. If it stays for seconds every time, send us the log (see *Report it* below): it says what took how long.
 
 ## Playing isn't smooth
 
