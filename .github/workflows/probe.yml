@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [old, x, p, c, m]
+        v: [n1, n2]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +64,6 @@ jobs:
         run: |
           cd s
           export CAMTUX_SOUND_TEST=1 CAMTUX_V=${{ matrix.v }}
-          if [ $CAMTUX_V = old ]; then git fetch -q --depth 1 origin 2e15b98d || git fetch -q --unshallow; git checkout -q 2e15b98; git apply ../p/old.patch; else git apply ../p/vars.patch; fi
+          if [ $CAMTUX_V = old ]; then git fetch -q --depth 1 origin 2e15b98d || git fetch -q --unshallow; git checkout -q 2e15b98; git apply ../p/old.patch; else true; fi
           cargo test busy_computer --no-run 2>&1 | tail -1
           for i in 1 2 3 4 5; do cargo test recorded_sound_is_whole -- --nocapture --test-threads=1 2>&1 | grep -E "BUSY|GAP" || true; done
