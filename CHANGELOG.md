@@ -19,7 +19,6 @@ screen" button, and CamTux fell over. He has apologised.
   Both begin at the same moment now (the bit that was left out is still in the clip: drag its left edge to get it back)
 - **Laptops can breathe.** With up to 8 threads, anything above full HD at 40 pictures a second is encoded by the
   graphics card, so the processor has time for the rest
-- **Less crackling** when playing on a busy Windows computer, thanks to a larger sound buffer
 - When the graphics do end CamTux, the log now says why
 
 ## 0.17.3 — 2026-12-25

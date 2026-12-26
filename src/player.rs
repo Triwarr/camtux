@@ -804,11 +804,6 @@ mod device {
             let sup = dev.default_output_config().ok()?;
             #[allow(unused_mut)]
             let mut cfg = sup.config();
-            // (a busy computer needs more than the usual 10 ms, or it crackles)
-            #[cfg(windows)]
-            {
-                cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 20);
-            }
             #[cfg(target_os = "macos")]
             if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
                 cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 40).clamp(*min, *max));
