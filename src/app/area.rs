@@ -189,7 +189,7 @@ impl App {
                 self.restore_window = true;
                 say("closed");
             }
-            ("shown" | "shown without the keyboard", Some(p)) if p.since.elapsed().as_secs() >= 15 => {
+            ("shown" | "shown without the keyboard", Some(p)) if p.since.elapsed().as_secs() >= 60 => {
                 self.area_pick = None;
                 self.restore_window = true;
                 say("closed by itself");
