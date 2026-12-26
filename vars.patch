@@ -1,0 +1,36 @@
+diff --git a/src/player.rs b/src/player.rs
+index a994551..d8cb856 100644
+--- a/src/player.rs
++++ b/src/player.rs
+@@ -807,7 +807,7 @@ mod device {
+             // (a busy computer needs more than the usual 10 ms, or it crackles)
+             #[cfg(windows)]
+             {
+-                cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 20);
++                if !std::env::var("CAMTUX_V").unwrap_or_default().contains('p') { cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 20); }
+             }
+             #[cfg(target_os = "macos")]
+             if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() {
+diff --git a/src/sound_card.rs b/src/sound_card.rs
+index 2c3bf21..fb0571c 100644
+--- a/src/sound_card.rs
++++ b/src/sound_card.rs
+@@ -95,7 +95,7 @@ fn listen(kind: &str, dev: &cpal::Device, tx: Sender<Vec<i16>>) -> Result<Ear> {
+     // a moment would lose sound)
+     #[cfg(windows)]
+     {
+-        cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 5);
++        if !std::env::var("CAMTUX_V").unwrap_or_default().contains('c') { cfg.buffer_size = cpal::BufferSize::Fixed(cfg.sample_rate / 5); }
+     }
+     // An output that plays nothing delivers nothing. With silence playing on
+     // it, it always does, and nobody has to guess what was quiet and what was
+@@ -178,7 +178,8 @@ where
+                 let at = _info.timestamp().capture;
+                 let late = next.map_or(0.0, |n| at.saturating_duration_since(n).as_secs_f64());
+                 let n = missing(late, lost.swap(false, Ordering::Relaxed), rate, channels);
+-                if n > 0 {
++                if n > 0 { eprintln!("GAP late {late:.4} n {n}"); }
++                if n > 0 && !std::env::var("CAMTUX_V").unwrap_or_default().contains('m') {
+                     LOST.fetch_add((late * 1e3) as u64, Ordering::Relaxed);
+                     let _ = tx.send(vec![0; n]);
+                 } else if late >= 2.0 {

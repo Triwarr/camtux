@@ -5,43 +5,11 @@ on:
 permissions:
   contents: read
 jobs:
-  area:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: p
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          path: s
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: s
-      - name: ffmpeg
-        shell: pwsh
-        run: |
-          # a release of ffmpeg, not today's development version (that is only for
-          # when the release has moved on)
-          foreach ($n in 'n8.1-latest-win64-gpl-8.1', 'master-latest-win64-gpl') {
-            try { Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-$n.zip" -OutFile ff.zip; Write-Host "ffmpeg $n"; break } catch { Write-Host "no $n" }
-          }
-          Expand-Archive ff.zip -DestinationPath ff
-          $bin = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
-          Add-Content $env:GITHUB_PATH $bin
-      - shell: pwsh
-        run: |
-          git -C s apply ../p/area.patch
-          cd s
-          cargo build
-          if ($LASTEXITCODE) { exit 1 }
-          ./packaging/windows/try-area.ps1 ./target/debug/camtux.exe
   sound:
     strategy:
       fail-fast: false
       matrix:
-        patch: [old, area]
+        v: [old, x, p, c, m]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -95,8 +63,7 @@ jobs:
       - shell: bash
         run: |
           cd s
-          git apply ../p/${{ matrix.patch }}.patch
-          export CAMTUX_SOUND_TEST=1
-          cargo test busy_computer --no-run
-          for i in 1 2; do cargo test recorded_sound_is_whole -- --nocapture --test-threads=1 2>&1 | grep -E "BUSY|panicked|breaks|test result" || true; done
-          if [ ${{ matrix.patch }} = area ]; then cargo test -- --nocapture --test-threads=1 sound_card recorded_sound_is_on the_sound_card space_plays capture_loop 2>&1 | grep -E "SOUND|AHEAD|panicked|test " ; fi
+          export CAMTUX_SOUND_TEST=1 CAMTUX_V=${{ matrix.v }}
+          if [ $CAMTUX_V = old ]; then git fetch -q --depth 1 origin 2e15b98d || git fetch -q --unshallow; git checkout -q 2e15b98; git apply ../p/old.patch; else git apply ../p/vars.patch; fi
+          cargo test busy_computer --no-run 2>&1 | tail -1
+          for i in 1 2 3 4 5; do cargo test recorded_sound_is_whole -- --nocapture --test-threads=1 2>&1 | grep -E "BUSY|GAP" || true; done
