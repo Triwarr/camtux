@@ -13,8 +13,8 @@ screen" button, and CamTux fell over. He has apologised.
 - **Space means now.** Press Space and it plays. CamTux opens your videos and sound while you are still thinking, so
   "Getting ready to play…" has much less to do. The log now says what took how long
 - **Fewer holes in the sound.** On a very busy computer the sound recorder now goes first, and it knows from the sound
-  card's own clock what is missing instead of guessing. On our overloaded Windows test machine 4 of 5 recordings had
-  holes before; now it was 1 of 5, for 10 ms. If sound was lost, the log says how much
+  card's own clock what is missing instead of guessing. On overloaded Windows test machines 4 of 5 recordings had holes
+  before, and 5 of 10 now: better, not perfect. If sound was lost, the log says how much, so send it to us
 - **Everybody starts together.** Sound used to turn up a moment after the picture on the timeline, like that one friend.
   Both begin at the same moment now (the bit that was left out is still in the clip: drag its left edge to get it back)
 - **Laptops can breathe.** With up to 8 threads, anything above full HD at 40 pictures a second is encoded by the
