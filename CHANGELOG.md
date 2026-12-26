@@ -2,25 +2,25 @@
 
 ## 0.17.4 — 2026-12-26
 
-**Choosing an area on the screen works on Windows, sound without distortion on a busy laptop, and Space plays at
-once.** ([#9](https://github.com/Triwarr/camtux/issues/9), [#10](https://github.com/Triwarr/camtux/issues/10),
+**The Boxing Day patch: fixes a crash on Windows. Please update.** Our penguin ate too much, sat on the "Choose on the
+screen" button, and CamTux fell over. He has apologised.
+([#9](https://github.com/Triwarr/camtux/issues/9), [#10](https://github.com/Triwarr/camtux/issues/10),
 [#4](https://github.com/Triwarr/camtux/issues/4), [#8](https://github.com/Triwarr/camtux/issues/8))
 
-- **"Choose on the screen…" ended CamTux on Windows.** Windows refused that window the way it was made. It opens now,
-  and should a graphics driver ever refuse something, CamTux says so and goes on instead of ending. Every release is
-  now checked for this on Windows before it goes out
-- **Recorded sound on a busy computer:** the sound recorder now goes before other programs, and knows from the sound
-  card's own clock exactly how much is missing, if anything ever is. Before, a sound that was only late could be taken
-  for a missing one, and silence was put in the middle of it. With an overloaded processor on a Windows test machine,
-  4 of 5 recordings had holes before, and 1 of 5 (10 ms) now. If sound was lost, the log says how much
-- **Sound and picture of a recording begin together on the timeline.** A sound device needs a moment longer to start than
-  the screen; that moment is now left out at the beginning (it is still in the clip: drag its left edge to get it back)
-- **Space plays at once.** While the playhead stands still, CamTux opens the videos and the sound for playing from there,
-  so nothing has to be waited for after pressing Space. The log now says what took how long
-- Above full HD at 40 pictures a second, computers with up to 8 threads leave the encoding to the graphics card. On such
-  laptops the processor was busy with it and had too little time for everything else
-- Playback on Windows has a larger sound buffer too, so it doesn't crackle when the computer is busy
-- When CamTux ends unexpectedly because of the graphics, the log says why
+- **Draw your frame, keep your app.** "Choose on the screen…" ended CamTux on Windows. It opens now, in front of
+  everything, and Esc and Enter work. Should a graphics driver ever refuse something, CamTux says so and goes on. From
+  now on no version leaves the igloo before this has been tried on a real Windows
+- **Space means now.** Press Space and it plays. CamTux opens your videos and sound while you are still thinking, so
+  "Getting ready to play…" has much less to do. The log now says what took how long
+- **Fewer holes in the sound.** On a very busy computer the sound recorder now goes first, and it knows from the sound
+  card's own clock what is missing instead of guessing. On our overloaded Windows test machine 4 of 5 recordings had
+  holes before; now it was 1 of 5, for 10 ms. If sound was lost, the log says how much
+- **Everybody starts together.** Sound used to turn up a moment after the picture on the timeline, like that one friend.
+  Both begin at the same moment now (the bit that was left out is still in the clip: drag its left edge to get it back)
+- **Laptops can breathe.** With up to 8 threads, anything above full HD at 40 pictures a second is encoded by the
+  graphics card, so the processor has time for the rest
+- **Less crackling** when playing on a busy Windows computer, thanks to a larger sound buffer
+- When the graphics do end CamTux, the log now says why
 
 ## 0.17.3 — 2026-12-25
 
