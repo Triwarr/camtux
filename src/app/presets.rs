@@ -140,9 +140,12 @@ impl Keep for RecordSettings {
 impl Keep for ExportDialog {
     const FILE: &'static str = "export-presets.json";
     fn bare(&self) -> Self {
-        ExportDialog { only_range: false, by_markers: false, others: vec![], ..self.clone() }
+        ExportDialog { only_range: false, by_markers: false, others: vec![], from: None, ..self.clone() }
     }
     fn tidy(&mut self) {
+        if let Some(p) = self.preset.take() {
+            *self = self.made_for(p);
+        }
         self.kind = self.kind.min(EXPORT_KINDS.len() - 1);
         self.crf = self.crf.clamp(14, 32);
         self.kbps = self.kbps.clamp(32, 320);
@@ -178,8 +181,9 @@ pub(super) struct Row {
 }
 
 /// To choose one, and to make, change, rename and delete them. `others` are
-/// what CamTux brings itself: name, and whether it is that one now.
-pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, naming: &mut Option<Naming>, set: &T, others: &[(&str, bool)], example: &str) -> Row {
+/// what CamTux brings itself: name, and whether it is that one now (or was,
+/// before something was changed).
+pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, naming: &mut Option<Naming>, set: &T, (others, other_changed): (&[(&str, bool)], bool), example: &str) -> Row {
     let mut row = Row::default();
     let told = |r: Result<(), String>, what: String| Some(r.map(|()| what));
     let now = kept.now(set).map(|(n, c)| (n.to_string(), c));
@@ -190,6 +194,7 @@ pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, n
         let shown = match (&now, other) {
             (Some((n, true)), _) => format!("{n} (changed)"),
             (Some((n, false)), _) => n.clone(),
+            (None, Some(i)) if other_changed => format!("{} (changed)", others[i].0),
             (None, Some(i)) => others[i].0.into(),
             (None, None) if some => "Choose…".into(),
             (None, None) => "None saved yet".into(),
@@ -281,7 +286,7 @@ impl App {
 
     /// The first row of the recording window.
     pub(super) fn presets_ui(&mut self, ui: &mut egui::Ui) {
-        let r = row(ui, "rec-preset", &mut self.rec_presets, &mut self.rec_naming, &self.rec_settings, &[], "Full HD 60 fps");
+        let r = row(ui, "rec-preset", &mut self.rec_presets, &mut self.rec_naming, &self.rec_settings, (&[], false), "Full HD 60 fps");
         self.presets_said(r.said);
         if let Some(n) = r.wear {
             self.use_preset(&n);

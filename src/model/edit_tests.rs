@@ -267,6 +267,11 @@ fn random_edits_keep_a_project_whole() {
         for (id, time, scale) in [(9001, 3.0, 2.0), (9002, 8.0, 1.0), (9003, 14.0, 1.5)] {
             p.zooms.push(ZoomKey { id, time, ramp: 0.6, scale, cx: 500.0, cy: 400.0, auto: false });
         }
+        // (and a photo that a title is about)
+        p.media.push(MediaItem { id: 9010, path: "/r/photo.jpg".into(), kind: MediaKind::Image, duration: 5.0, width: 1920, height: 1080, has_audio: false, cursor_log: None, cursor_layer: false });
+        let photo = p.make_clip(ClipContent::Media { media_id: 9010 }, 26.0, 5.0);
+        p.tracks[0].clips.push(photo);
+        texts(&mut p, &[(3, 27.0, 2.0)]);
         p.markers.push(Marker { id: 9004, time: 11.0, name: "m".into() });
         for _ in 0..40 {
             let all: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
@@ -631,6 +636,20 @@ fn cards_and_zooms_after_a_deleted_section() {
     p.zooms = vec![zoom(900, 12.0, 2.0)];
     assert_eq!(p.ripple_delete_several(&[card]), Closed::All);
     assert_eq!((at(&p, &[v, cap]), p.zooms[0].time), (vec![Some((0, 0.0)), Some((2, 4.0))], 7.0));
+    // a slide show: what is said about a photo goes with it, a logo decides
+    // nothing
+    let mut p = setup();
+    p.media.push(MediaItem { id: 3, path: "/r/logo.png".into(), kind: MediaKind::Image, duration: 5.0, width: 300, height: 300, has_audio: false, cursor_log: None, cursor_layer: false });
+    let [a, b, c] = [0.0, 5.0, 10.0].map(|t| put(&mut p, 2, t, 5.0, 0.0));
+    let mut logo = p.make_clip(ClipContent::Media { media_id: 3 }, 0.0, 15.0);
+    logo.xform.scale = 0.5;
+    p.tracks[1].clips.push(logo.clone());
+    let [ta, tb, tc] = texts(&mut p, &[(2, 1.0, 2.0), (2, 6.0, 2.0), (2, 11.0, 2.0)])[..] else { panic!() };
+    let before = p.clone();
+    assert_eq!(p.ripple_delete_several(&[a]), Closed::All);
+    assert_eq!(at(&p, &[b, c, tb, tc]), [Some((0, 0.0)), Some((0, 5.0)), Some((2, 1.0)), Some((2, 6.0))]);
+    let q = before.fit_between(c, 0, 0.0).unwrap().1;
+    assert_eq!(at(&q, &[c, a, b, tc, ta, tb]), [Some((0, 0.0)), Some((0, 5.0)), Some((0, 10.0)), Some((2, 1.0)), Some((2, 6.0)), Some((2, 11.0))]);
     // a card stays in its place between the clips
     let base = || {
         let mut p = setup();

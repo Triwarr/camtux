@@ -48,7 +48,9 @@ impl Preset {
         }
     }
     /// What is exported for it: the project as it has to be, how, and how
-    /// large it gets (1: as the project).
+    /// large it gets (1: as the project). (The export window has settings for
+    /// all of it now: this is what they have to come to.)
+    #[cfg(test)]
     pub fn plan(self, p: &Project, f: Framing) -> (Project, ExportKind, f32) {
         // (a tall video is measured by its width)
         let short = p.width.min(p.height).max(1) as f32;

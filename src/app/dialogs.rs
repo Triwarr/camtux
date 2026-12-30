@@ -193,7 +193,7 @@ impl App {
                 // (the same size for every kind: the buttons stay put)
                 ui.set_min_size(egui::vec2(430.0, 270.0));
                 ui.set_max_width(430.0);
-                let most = (room.height() - 90.0).max(200.0);
+                let most = (room.height() - 130.0).max(200.0);
                 egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| {
                 self.help_mark(ui, "7-export-save/export");
                 let (pw, ph) = (self.project.width as f32, self.project.height as f32);
@@ -203,13 +203,8 @@ impl App {
                     self.export_presets_ui(ui);
                     ui.separator();
                 }
+                self.made_for_ui(ui);
                 let d = self.export_dialog.as_mut().unwrap();
-                let ready = d.preset;
-                if let Some(p) = ready {
-                    self.preset_ui(ui, p);
-                }
-                let d = self.export_dialog.as_mut().unwrap();
-                if ready.is_none() {
                 ui.label(RichText::new("Video").weak().small());
                 ui.horizontal(|ui| {
                     for (i, name) in EXPORT_KINDS.iter().enumerate().take(3) {
@@ -251,10 +246,15 @@ impl App {
                         ui.label(RichText::new("16-bit PCM, 48 kHz stereo").weak());
                     }
                 }
-                if d.kind == 0 {
+                let (video, mp4) = (d.kind <= 2, d.kind == 0);
+                if video {
+                    self.upright_ui(ui);
+                }
+                if mp4 {
                     self.fit_ui(ui);
                 }
                 let d = self.export_dialog.as_mut().unwrap();
+                let (pw, ph) = if d.upright { (1080.0, 1920.0) } else { (pw, ph) };
                 if d.kind <= 2 && !(d.kind == 0 && d.fit_mb > 0) {
                     ui.horizontal(|ui| {
                         ui.label("Size");
@@ -288,7 +288,7 @@ impl App {
                             });
                             r.response.on_hover_text("The same height whatever size your project has. Handy in a preset.");
                         }
-                        let scale = &d.size(&self.project);
+                        let scale = &d.size(&Project { width: pw as u32, height: ph as u32, ..Default::default() });
                         // (as run_export works it out: only videos need even sizes)
                         let w = (pw * *scale).round().max(16.0);
                         let (w, h) = (w, (w as f64 * ph as f64 / pw as f64).round().max(2.0) as f32);
@@ -306,11 +306,7 @@ impl App {
                         });
                     });
                 }
-                }
-                let h264 = match self.export_dialog.as_ref().unwrap() {
-                    d if d.preset.is_none() => d.kind == 0 && d.fit_mb == 0,
-                    d => d.preset.is_some_and(|p| p.limit().is_none()),
-                };
+                let h264 = self.export_dialog.as_ref().is_some_and(|d| d.kind == 0 && d.fit_mb == 0);
                 if h264 {
                     self.engine_ui(ui);
                 }
@@ -325,6 +321,7 @@ impl App {
                     ui.label(RichText::new(format!("⚠ These files can't be found, so they will be missing from the export:\n{}", gone.join("\n"))).color(REC_RED));
                     ui.label(RichText::new("Right-click them in Media › Locate… to point CamTux to them.").weak().small());
                 }
+                });
                 ui.add_space(6.0);
                 let d = self.export_dialog.as_ref();
                 let many = d.is_some_and(|d| d.by_markers || !d.others.is_empty());
@@ -337,7 +334,6 @@ impl App {
                 if ui.add(theme::primary(text)).clicked() {
                     go = true;
                 }
-                });
             });
             if go {
                 self.start_export();

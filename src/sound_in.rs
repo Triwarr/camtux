@@ -126,7 +126,13 @@ pub struct WavWriter {
     /// (every channel hears the same) or surround sound.
     pub from: u16,
     pub array: bool,
+    /// Nothing is kept (see [`NOWHERE`]).
+    mute: bool,
 }
+
+/// In place of a file: listened to, so that the microphone is awake, and
+/// thrown away.
+pub const NOWHERE: &str = "-";
 
 impl WavWriter {
     /// More than two channels as two.
@@ -153,15 +159,25 @@ impl WavWriter {
     }
 
     pub fn create(path: &Path, rate: u32, channels: u16) -> Result<Self> {
-        if let Some(d) = path.parent() {
+        let mute = path == Path::new(NOWHERE);
+        let path = if mute { Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" }) } else { path };
+        if let Some(d) = path.parent().filter(|_| !mute) {
             std::fs::create_dir_all(d)?;
         }
-        let mut w = WavWriter { file: std::io::BufWriter::new(std::fs::File::create(path)?), samples: 0, rate, channels: channels.max(1), from: channels.max(1), array: false };
+        let file = std::fs::OpenOptions::new().write(true).create(!mute).truncate(!mute).open(path)?;
+        let mut w = WavWriter { file: std::io::BufWriter::new(file), samples: 0, rate, channels: channels.max(1), from: channels.max(1), array: false, mute };
+        if mute {
+            return Ok(w);
+        }
         w.file.write_all(&wav_header(rate, w.channels, 0))?;
         Ok(w)
     }
 
     pub fn write(&mut self, s: &[i16]) -> Result<()> {
+        if self.mute {
+            self.samples += s.len() as u64;
+            return Ok(());
+        }
         let mut bytes = Vec::with_capacity(s.len() * 2);
         for v in s {
             bytes.extend_from_slice(&v.to_le_bytes());
@@ -172,6 +188,10 @@ impl WavWriter {
     }
 
     fn write_silence(&mut self, n: u64) -> Result<()> {
+        if self.mute {
+            self.samples += n;
+            return Ok(());
+        }
         let zeros = vec![0u8; (n as usize).min(1 << 22) * 2];
         let mut left = n;
         while left > 0 {
@@ -185,6 +205,9 @@ impl WavWriter {
 
     pub fn update_header(&mut self) -> Result<()> {
         use std::io::Seek;
+        if self.mute {
+            return Ok(());
+        }
         self.file.flush()?;
         let data = (self.samples * 2).min(u32::MAX as u64 - 36) as u32;
         let f = self.file.get_mut();

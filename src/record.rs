@@ -1471,6 +1471,46 @@ pub fn pictures_of_screens() -> Result<Vec<DesktopPicture>, String> {
 /// Start everything. When the quick ways of recording a large screen don't
 /// work after all, once more the plain way.
 pub fn start(settings: &RecordSettings) -> Result<Recording> {
+    let r = start_twice(settings);
+    rest();
+    r
+}
+
+/// Listens to the microphone during the countdown: some take seconds to wake
+/// up, and whoever talks right at "0" would lose the first words. What it
+/// hears is kept nowhere.
+static AWAKE: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+
+pub fn wake(settings: &RecordSettings) {
+    // (without a countdown there is no time for it; and ffmpeg, where there
+    // is no `parec`, wants a file)
+    #[cfg(target_os = "linux")]
+    let can = crate::sound_in::have_parec();
+    #[cfg(not(target_os = "linux"))]
+    let can = true;
+    let Some(mic) = settings.mic.as_ref().filter(|_| settings.countdown > 0 && can && !cfg!(test)) else { return };
+    let mut c = audio_cmd("mic", mic, Path::new(crate::sound_in::NOWHERE));
+    c.stderr(Stdio::null());
+    if let Ok(c) = crate::system::spawn_tied(c) {
+        let old = AWAKE.lock().unwrap_or_else(|e| e.into_inner()).replace(c);
+        old.into_iter().for_each(enough);
+    }
+}
+
+fn enough(mut c: Child) {
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+/// It needn't be kept awake any more: the recording listens itself, or there
+/// won't be one.
+pub fn rest() {
+    if let Some(c) = AWAKE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        enough(c);
+    }
+}
+
+fn start_twice(settings: &RecordSettings) -> Result<Recording> {
     start_with(settings, false).or_else(|e| {
         let (w, h) = settings.region.area().map_or((9999, 9999), |a| (a.2, a.3));
         if !settings.record_screen || (cfg!(not(windows)) && screen::plain(w, h, settings.fps).name == screen::best(w, h, settings.fps).name) {

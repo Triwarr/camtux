@@ -507,6 +507,9 @@ impl App {
             }
         });
         self.project.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+        if self.project.zooms.last().is_some_and(|z| z.scale > 1.01) {
+            ui.label(RichText::new("The last zoom stays until the end of the video. Put the playhead where it should be over, and click \"Zoom back out\".").small().color(ACCENT));
+        }
         let mut del = None;
         let mut seek = None;
         for z in &mut self.project.zooms {

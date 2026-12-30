@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.19.0 — 2026-12-31
+
+**CamTux the way you want it.** Settings, your own keys and your own export presets.
+([#11](https://github.com/Triwarr/camtux/issues/11), [#17](https://github.com/Triwarr/camtux/issues/17))
+
+**New**
+- **Settings**, under *File › Settings…*
+- **Working files on another disk:** the smaller copies that make large videos play smoothly can take many gigabytes. Now
+  you choose their folder, see how much there is, and delete them with one click
+- **Your own keyboard shortcuts:** click a key, press the new one. The menus, the hints and the F1 window follow. If
+  something else has that key, CamTux says so before it takes it away
+- **Your own export presets:** save, change, rename and delete them. They are in one list with YouTube, Discord and
+  Vertical, and work for every project
+- **The ready-made ones show what they set,** and you can change it: take YouTube 1080p, make the file smaller, and save
+  that under your own name. *Upright (9:16)* goes together with every other setting now
+- **No larger than … MB** for an MP4, whatever limit you need, and a size like **720p** that is the same for every
+  project
+- Choose how often CamTux autosaves, from 5 seconds to 5 minutes
+
+**Better**
+- **The microphone wakes up during the countdown,** so you can talk right at "0". What it hears before that is kept
+  nowhere
+- Titles and captions stay with a **photo**, too, when you move, delete or change the order of the pictures of a slide
+  show. Before, they only followed videos
+- The Zoom panel says when the last zoom stays until the end of the video
+
 ## 0.18.0 — 2026-12-30
 
 **Many clips at once, and a lot that first-time users tripped over.** Two people who had never seen CamTux made a video

@@ -93,7 +93,7 @@ projects. CamTux never sends anything by itself.
   </tr>
   <tr>
     <td><img src="docs/guide/images/area.png" alt="Choosing the area to record on the screen itself"><br><b>Area</b>: draw it on the screen, move it, pull its edges, or choose a size</td>
-    <td><img src="docs/shots/export.png" alt="Export dialog" width="70%"><br><b>Export</b>: ready-made for YouTube, Discord and phones, or your own settings; graphics card; several at once</td>
+    <td><img src="docs/shots/export.png" alt="Export dialog" width="70%"><br><b>Export</b>: ready-made for YouTube, Discord and phones, or your own presets; graphics card; several at once</td>
   </tr>
 </table>
 
@@ -132,6 +132,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Clip speed 10–1600 % (picture, and sound with its pitch kept), freeze frame (`F`)
 - Edit while it plays: picture and sound follow at once
 - J/K/L shuttle, frame stepping, undo/redo, autosave with crash recovery, recent projects
+- **Your own keyboard shortcuts**: click a key in the settings and press the new one
+- **Settings** for where files go: put the working files, which can be large, on another disk
 - **Templates**: your intro, outro, logo and music, with a place for the next recording
 - Nothing is lost by accident: a warning before saving over a project that was changed elsewhere, and when it is open twice
 - Splits, cuts and trims keep every animation on its original curve
@@ -174,6 +176,8 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 
 **Export**
 - **Ready-made**: YouTube 1080p and 4K, Discord under 10 or 25 MB, Vertical 9:16 with a choice of what is in the picture
+- **Your own presets**: change a ready-made one or begin from nothing, and keep it under a name
+- Under any size limit you type in, worked out for the best picture that fits
 - Video: MP4 (H.264/AAC), WebM (VP9/Opus), animated GIF, at 100/75/50/25 % size
 - **On the graphics card** where it can: NVENC, VAAPI, Quick Sync, AMF, VideoToolbox, tried out first, with the processor as the fallback. Pictures are drawn by several processor cores at a time
 - **A queue**: several projects, sizes, or a file for each part between the markers, while you go on editing
@@ -229,7 +233,7 @@ camtux --pause-record
 
 ## Keyboard shortcuts
 
-(On a Mac: Command instead of Ctrl.)
+(On a Mac: Command instead of Ctrl. You can choose other keys in *File › Settings…*)
 
 | Key | Action |
 | --- | --- |
@@ -241,6 +245,8 @@ camtux --pause-record
 | Ctrl+X | Cut the clip; a selected range is cut out and the gap closed |
 | Ctrl+C / Ctrl+V / Ctrl+D | Copy / paste at playhead / duplicate |
 | M, [ , ] | Add marker, previous / next marker |
+| Ctrl+G / Ctrl+Shift+G | Group / ungroup |
+| Ctrl+A , Shift+→ / Ctrl+Shift+→ | Select everything, all after it on its track / on all tracks |
 | F | Freeze frame (3 s) |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+wheel | Zoom the timeline |
@@ -284,6 +290,7 @@ double-click a point to remove it.
 | `proc.rs` | Starting helper programs (no console windows on Windows), checksums |
 | `media.rs` | ffprobe import, thumbnails, waveform peaks, cursor logs |
 | `emoji.rs`, `wayland_dnd.rs` | Emoji pack, native Wayland drag and drop |
+| `keymap.rs` | What the keys do: one list for the editor, the menus, the F1 window and the settings |
 | `help.rs` | Help menu, shortcuts window, About |
 | `links.rs`, `log.rs` | Opening web pages, problem reports; the log with timings and the kind of computer |
 | `guide.rs` | The user guide inside CamTux (from `docs/guide`), and the "?" marks |

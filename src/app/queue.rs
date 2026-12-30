@@ -61,23 +61,15 @@ impl App {
         let loud = if d.normalize && d.kind != 2 { Some(d.lufs) } else { None };
         let own = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "export".into());
         // (several of one project, side by side)
-        let base = |b: &str| match d.preset {
-            Some(export::Preset::Vertical) => format!("{b} vertical"),
-            Some(export::Preset::YouTube4K) => format!("{b} 4K"),
-            Some(p) if p.limit().is_some() => format!("{b} small"),
+        let base = |b: &str| match d.kind {
+            0..=2 if d.upright => format!("{b} vertical"),
+            0 if d.fit_mb > 0 => format!("{b} small"),
+            0 | 1 if d.short == Some(2160) => format!("{b} 4K"),
             _ => b.to_string(),
         };
         let order = |p: &Project, range: Option<(f64, f64)>| {
-            let (kind, scale) = (d.kind(), d.size(p));
-            let o = Order { project: Project::default(), out: PathBuf::new(), kind, range, scale, loud, engines: d.engines };
-            match d.preset {
-                // (as loud as those places play everything)
-                Some(ready) => {
-                    let (project, kind, scale) = ready.plan(p, d.framing);
-                    Order { project, kind, scale, loud: Some(-14.0), ..o }
-                }
-                None => Order { project: p.clone(), ..o },
-            }
+            let project = d.shape(p);
+            Order { out: PathBuf::new(), kind: d.kind(), range, scale: d.size(&project), loud, engines: d.engines, project }
         };
         // what is to be made, and what it is called
         let mut all: Vec<(Order, String)> = vec![];

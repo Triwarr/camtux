@@ -4,6 +4,8 @@
 
 You can also see them in CamTux with **F1**. On a Mac, use **Cmd** instead of **Ctrl**.
 
+Would you like other keys? [Choose your own](settings.md#choose-your-own-keys).
+
 | Playing | |
 |---|---|
 | **Space** | Play, pause |
@@ -18,8 +20,15 @@ You can also see them in CamTux with **F1**. On a Mac, use **Cmd** instead of **
 | **Del** · **Shift+Del** | Delete · delete and close the gap |
 | **Ctrl+X** · **Ctrl+C** · **Ctrl+V** | Cut · copy · paste |
 | **Ctrl+D** | Duplicate |
+| **Ctrl+G** · **Ctrl+Shift+G** | Group · ungroup |
 | **F** | Freeze the picture |
 | **Ctrl+Z** · **Ctrl+Y** | Undo · redo |
+
+| Selecting | |
+|---|---|
+| **Ctrl+click** · **Shift+click** | One more · everything up to there |
+| **Ctrl+A** | Everything |
+| **Shift+→** · **Ctrl+Shift+→** | All after it on its track · on all tracks |
 
 | Timeline | |
 |---|---|
@@ -37,4 +46,4 @@ You can also see them in CamTux with **F1**. On a Mac, use **Cmd** instead of **
 | **Ctrl+N** · **Ctrl+O** · **Ctrl+S** | New · open · save |
 
 ---
-← [It is slow, or it hangs](../8-help/slow.md) &nbsp;·&nbsp; [All topics](../README.md)
+← [Settings](../8-help/settings.md) &nbsp;·&nbsp; [All topics](../README.md)

@@ -21,9 +21,15 @@ pub struct ExportDialog {
     pub only_range: bool,
     pub normalize: bool,
     pub lufs: f32,
-    /// One of the ready-made ones, instead of all of the above.
-    #[serde(default)]
+    /// (Up to 0.18 a ready-made one was something apart. See `tidy`.)
+    #[serde(default, skip_serializing)]
     pub preset: Option<export::Preset>,
+    /// The ready-made one these settings began as.
+    #[serde(default)]
+    pub from: Option<export::Preset>,
+    /// A tall video, 9:16, whatever the project is; `framing` says how.
+    #[serde(default)]
+    pub upright: bool,
     #[serde(default)]
     pub framing: export::Framing,
     #[serde(default)]
@@ -44,6 +50,28 @@ pub const EXPORT_KINDS: [&str; 8] = ["MP4", "WebM", "GIF", "MP3", "M4A", "OGG", 
 pub const EXPORT_MP3: usize = 3;
 
 impl ExportDialog {
+    /// With the settings of a ready-made one. (Those that have nothing to do
+    /// with it stay.)
+    pub fn made_for(&self, p: export::Preset) -> Self {
+        use export::Preset::*;
+        let mb = |b: u64| (b / 1_000_000) as u32;
+        let (crf, short) = match p {
+            YouTube1080 => (18, Some(1080)),
+            YouTube4K => (18, Some(2160)),
+            Vertical => (19, None),
+            Discord10 | Discord25 => (self.crf, self.short),
+        };
+        // (as loud as those places play everything)
+        ExportDialog { kind: 0, crf, short, scale: if p == Vertical { 1.0 } else { self.scale }, fit_mb: p.limit().map_or(0, mb), normalize: true, lufs: -14.0, preset: None, from: Some(p), upright: p == Vertical, ..self.clone() }
+    }
+    /// Is it still what it began as?
+    pub fn as_it_came(&self) -> bool {
+        self.from.is_some_and(|p| self.made_for(p) == *self)
+    }
+    /// What is exported: the project as it is, or as a tall one.
+    pub fn shape(&self, p: &Project) -> Project {
+        if self.upright && self.kind <= 2 { export::upright(p, self.framing) } else { p.clone() }
+    }
     /// How large a video of this project gets (1: as it is).
     pub fn size(&self, p: &Project) -> f32 {
         match self.kind {
@@ -100,13 +128,17 @@ impl App {
     /// own.
     pub(super) fn export_presets_ui(&mut self, ui: &mut egui::Ui) {
         let Some(d) = &self.export_dialog else { return };
-        let mut others = vec![("My own settings", d.preset.is_none())];
-        others.extend(export::Preset::ALL.map(|p| (p.label(), d.preset == Some(p))));
-        let r = presets::row(ui, "export-preset", &mut self.export_presets, &mut self.export_naming, d, &others, "For the school website");
+        let changed = d.from.is_some() && !d.as_it_came();
+        let mut others = vec![("My own settings", d.from.is_none())];
+        others.extend(export::Preset::ALL.map(|p| (p.label(), d.from == Some(p))));
+        let r = presets::row(ui, "export-preset", &mut self.export_presets, &mut self.export_naming, d, (&others, changed), "For the school website");
         self.presets_said(r.said);
         let Some(d) = &mut self.export_dialog else { return };
         if let Some(i) = r.other {
-            d.preset = i.checked_sub(1).map(|i| export::Preset::ALL[i]);
+            match i.checked_sub(1) {
+                Some(i) => *d = d.made_for(export::Preset::ALL[i]),
+                None => d.from = None,
+            }
             self.export_presets.leave();
         } else if let Some(n) = r.wear {
             self.export_presets.apply(&n, d);
@@ -126,9 +158,10 @@ impl App {
             }
         });
         if d.fit_mb > 0 {
-            let p = &self.project;
-            let secs = if d.only_range { self.range.map_or(p.duration(), |r| r.1 - r.0) } else { p.duration() };
-            fits(ui, p, secs, d.fit_mb as u64 * 1_000_000);
+            let secs = if d.only_range { self.range.map_or(self.project.duration(), |r| r.1 - r.0) } else { self.project.duration() };
+            // (only its size counts)
+            let (width, height) = if d.upright { (1080, 1920) } else { (self.project.width, self.project.height) };
+            fits(ui, &Project { width, height, fps: self.project.fps, ..Default::default() }, secs, d.fit_mb as u64 * 1_000_000);
         }
     }
 
@@ -175,58 +208,61 @@ impl App {
         ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Outside);
     }
 
-    /// What a ready-made export comes to, and what there is to choose.
-    pub(super) fn preset_ui(&mut self, ui: &mut egui::Ui, ready: export::Preset) {
+    /// What there is to say about where it is for.
+    pub(super) fn made_for_ui(&mut self, ui: &mut egui::Ui) {
         let Some(d) = &self.export_dialog else { return };
+        let (p, k) = (&self.project, d.size(&self.project));
+        if matches!(d.from, Some(export::Preset::YouTube1080 | export::Preset::YouTube4K)) {
+            ui.label(RichText::new("YouTube compresses it again, so it gets a good original, as loud as YouTube plays everything.").weak());
+            if k > 1.01 {
+                ui.label(RichText::new(format!("Your project is {} × {}: texts and shapes get sharper, recordings only larger. (YouTube shows 4K videos in better quality.)", p.width, p.height)).weak());
+            }
+        }
+    }
+
+    /// A tall one of a wide project.
+    pub(super) fn upright_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &mut self.export_dialog else { return };
+        if ui.checkbox(&mut d.upright, "Upright (9:16)").on_hover_text("1080 × 1920, for Shorts, Reels and TikTok, of any project").changed() && d.upright {
+            (d.scale, d.short) = (1.0, None);
+        }
+        if !d.upright {
+            return;
+        }
         let (mut f, p) = (d.framing, &self.project);
-        let secs = if d.only_range { self.range.map_or(p.duration(), |r| r.1 - r.0) } else { p.duration() };
         let weak = |ui: &mut egui::Ui, s: String| {
             ui.label(RichText::new(s).weak());
         };
-        match ready {
-            export::Preset::YouTube1080 | export::Preset::YouTube4K => {
-                let k = ready.plan(p, f).2;
-                let even = |v: u32| (v as f32 * k / 2.0).round() as u32 * 2;
-                ui.label(format!("{} × {}, {} frames per second", even(p.width), even(p.height), p.fps));
-                weak(ui, "High quality H.264, and the loudness YouTube plays at (−14 LUFS). YouTube compresses it again, so it gets a good original.".into());
-                if k > 1.01 {
-                    weak(ui, format!("Your project is {} × {}: texts and shapes get sharper, recordings only larger. (YouTube shows 4K videos in better quality.)", p.width, p.height));
+        let tall = p.width as f32 / p.height as f32 <= 0.57;
+        ui.horizontal_top(|ui| {
+            self.tall_shot(ui, f);
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.label("1080 × 1920, for Shorts, Reels and TikTok");
+                if tall {
+                    weak(ui, "Your project is upright already.".into());
+                    return;
                 }
-            }
-            export::Preset::Discord10 | export::Preset::Discord25 => fits(ui, p, secs, ready.limit().unwrap_or(0)),
-            export::Preset::Vertical => {
-                let tall = p.width as f32 / p.height as f32 <= 0.57;
-                ui.horizontal_top(|ui| {
-                    self.tall_shot(ui, f);
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.label("1080 × 1920, for Shorts, Reels and TikTok");
-                        if tall {
-                            weak(ui, "Your project is upright already.".into());
-                            return;
-                        }
-                        ui.add_space(6.0);
-                        ui.radio_value(&mut f.fill, true, "Fill the screen");
-                        ui.add_enabled_ui(f.fill, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Left");
-                                ui.spacing_mut().slider_width = 110.0;
-                                ui.add(egui::Slider::new(&mut f.at, 0.0..=1.0).show_value(false));
-                                ui.label("right");
-                            });
-                            if ui.button("Centre").clicked() {
-                                f.at = 0.5;
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.radio_value(&mut f.fill, false, "All of the picture");
-                        weak(ui, "with a blurred copy above and below".into());
-                        ui.add_space(6.0);
-                        weak(ui, "Texts, captions and logos move into the picture. This is how it looks at the playhead.".into());
+                ui.add_space(6.0);
+                ui.radio_value(&mut f.fill, true, "Fill the screen");
+                ui.add_enabled_ui(f.fill, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Left");
+                        ui.spacing_mut().slider_width = 110.0;
+                        ui.add(egui::Slider::new(&mut f.at, 0.0..=1.0).show_value(false));
+                        ui.label("right");
                     });
+                    if ui.button("Centre").clicked() {
+                        f.at = 0.5;
+                    }
                 });
-            }
-        }
+                ui.add_space(6.0);
+                ui.radio_value(&mut f.fill, false, "All of the picture");
+                weak(ui, "with a blurred copy above and below".into());
+                ui.add_space(6.0);
+                weak(ui, "Texts, captions and logos move into the picture. This is how it looks at the playhead.".into());
+            });
+        });
         if let Some(d) = &mut self.export_dialog {
             d.framing = f;
         }
@@ -250,7 +286,7 @@ impl App {
         if let Some(mut d) = self.last_export.clone().filter(|d| d.kind < EXPORT_KINDS.len() && (!audio_only || d.kind >= EXPORT_MP3)) {
             (d.only_range, d.by_markers) = (false, false);
             d.others.clear();
-            d.preset = d.preset.filter(|_| !audio_only);
+            presets::Keep::tidy(&mut d);
             self.export_dialog = Some(d);
             return;
         }
@@ -267,6 +303,8 @@ impl App {
             normalize: false,
             lufs: -14.0,
             preset: None,
+            from: None,
+            upright: false,
             framing: Default::default(),
             engines: Default::default(),
             by_markers: false,

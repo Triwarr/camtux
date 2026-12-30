@@ -1660,7 +1660,10 @@ fn keys_are_chosen_by_pressing_them() {
     u.key(Key::K, NONE);
     u.wait(2);
     assert!(u.sees("K is “Stop” already.") && crate::keymap::shown("play") == "Space" && u.a.playing.is_none());
-    // one that is free
+    // one that is free (Shift goes down before it)
+    u.key(Key::ShiftLeft, NONE);
+    u.wait(2);
+    assert!(u.sees("K is “Stop” already."));
     u.key(Key::P, SHIFT);
     u.wait(2);
     assert_eq!(crate::keymap::of("play").iter().map(|b| b.plain()).collect::<Vec<_>>(), ["Shift+P"]);
@@ -1746,19 +1749,44 @@ fn export_presets_of_ones_own() {
     let p = u.find("YouTube 4K");
     u.click(p);
     u.wait(4);
-    assert_eq!(u.a.export_dialog.as_ref().unwrap().preset, Some(export::Preset::YouTube4K));
+    let d = u.a.export_dialog.clone().unwrap();
+    assert_eq!((d.kind, d.short, d.crf, d.normalize, d.fit_mb), (0, Some(2160), 18, true, 0));
     assert!(u.sees("YouTube 4K") && !u.sees("School (changed)"));
-    let p = u.find("YouTube 4K");
+    // what it does can be seen and changed, and kept as one's own
+    u.a.export_dialog.as_mut().unwrap().crf = 24;
+    u.wait(3);
+    let p = u.find("Save…");
+    assert!(u.sees("YouTube 4K (changed)"));
+    u.click(p);
+    u.wait(3);
+    u.type_text("Smaller 4K");
+    u.key(Key::Enter, NONE);
+    u.wait(3);
+    assert!(u.sees("Smaller 4K") && u.a.export_presets.list.len() == 2);
+    let _ = u.a.export_presets.remove("Smaller 4K");
+    u.wait(3);
+    let p = u.find("YouTube 4K (changed)");
     u.click(p);
     u.wait(3);
     let p = u.find("School");
     u.click(p);
     u.wait(3);
     let d = u.a.export_dialog.clone().unwrap();
-    assert_eq!((d.preset, d.short, d.crf, d.fit_mb), (None, Some(720), 26, 0));
+    assert_eq!((d.from, d.short, d.crf, d.fit_mb), (None, Some(720), 26, 0));
     // the same height for every project
     let tall = Project { width: 1080, height: 1920, ..Default::default() };
     assert!((d.size(&tall) - 720.0 / 1080.0).abs() < 1e-6 && (d.size(&Project { width: 3840, height: 2160, ..Default::default() }) - 1.0 / 3.0).abs() < 1e-6);
-    assert!(matches!(ExportDialog { fit_mb: 16, ..d }.kind(), ExportKind::Fit { bytes: 16_000_000 }));
+    assert!(matches!(ExportDialog { fit_mb: 16, ..d.clone() }.kind(), ExportKind::Fit { bytes: 16_000_000 }));
     let _ = u.a.export_presets.remove("School");
+    // what an older CamTux remembered: the same comes out of it
+    for p in export::Preset::ALL {
+        let mut old = ExportDialog { preset: Some(p), kind: 3, ..d.clone() };
+        presets::Keep::tidy(&mut old);
+        let q = Project { width: 2560, height: 1440, ..Default::default() };
+        let (project, kind, scale) = p.plan(&q, old.framing);
+        let new = old.shape(&q);
+        assert!(old.as_it_came() && old.preset.is_none() && (new.width, new.height) == (project.width, project.height), "{p:?}");
+        assert_eq!(format!("{:?}", old.kind()), format!("{kind:?}"), "{p:?}");
+        assert!(old.fit_mb > 0 || (old.size(&new) - scale).abs() < 1e-4, "{p:?}");
+    }
 }

@@ -109,6 +109,7 @@ impl App {
         }
         self.rec_dialog = false;
         record::prepare(&self.rec_settings);
+        record::wake(&self.rec_settings);
         self.stop_playback();
         self.remember_settings();
         self.rec_troubles.clear();
@@ -167,6 +168,7 @@ impl App {
                 self.restore_window = !self.close_after_stop;
             }
             RecState::Countdown(_) => {
+                record::rest();
                 self.rec_state = RecState::Idle;
                 self.status = "Recording cancelled".into();
             }
@@ -346,6 +348,7 @@ impl App {
             self.rec_at = None;
             // (stopping before anything was recorded is calling it off)
             if self.rec_after.take().is_some() {
+                record::rest();
                 self.rec_state = RecState::Idle;
                 self.status = "Recording cancelled".into();
                 self.restore_window = true;

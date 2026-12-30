@@ -70,7 +70,7 @@ Click **Export** at the top right, then **Choose file and export…**. More: [Ex
 <details>
 <summary><b>My video is too big for Discord.</b></summary>
 
-**Export**, then **Discord 10 MB** (or 25 MB). CamTux works out the best picture that fits. More: [Export a video](7-export-save/export.md)
+**Export**, then choose **Discord 10 MB** (or 25 MB) at the top. For another size: **MP4** and **No larger than**. CamTux works out the best picture that fits. More: [Export a video](7-export-save/export.md)
 
 </details>
 
@@ -84,7 +84,21 @@ Click **Export** at the top right, then **Choose file and export…**. More: [Ex
 <details>
 <summary><b>Where are my recordings?</b></summary>
 
-In your Videos folder, in `CamTux`. Each one has a folder with its date and time.
+In your Videos folder, in `CamTux`. Each one has a folder with its date and time. You can choose another folder in the [settings](8-help/settings.md).
+
+</details>
+
+<details>
+<summary><b>CamTux takes much room on my disk.</b></summary>
+
+Those are mostly smaller copies of your videos, so that they play smoothly. **File › Settings…** shows how much there is. You can delete them there, or put them on another disk. More: [Settings](8-help/settings.md)
+
+</details>
+
+<details>
+<summary><b>Can I change the keyboard shortcuts?</b></summary>
+
+Yes: **File › Settings… › Keyboard shortcuts**. More: [Settings](8-help/settings.md)
 
 </details>
 
@@ -126,7 +140,7 @@ They were moved or renamed. Right-click the file under **Media** and choose **Lo
 <details>
 <summary><b>Can I make an upright video for TikTok or Shorts?</b></summary>
 
-Yes: **Export › Vertical 9:16** makes one of the video you have. To edit upright from the start, click the size at the top right and choose **Vertical**. More: [Export a video](7-export-save/export.md), [Upright, square or 4K](3-edit/project-size.md)
+Yes: **Export**, then **Vertical 9:16** at the top, makes one of the video you have. To edit upright from the start, click the size at the top right and choose **Vertical**. More: [Export a video](7-export-save/export.md), [Upright, square or 4K](3-edit/project-size.md)
 
 </details>
 
@@ -232,9 +246,10 @@ Make a video of it, and keep your project safe.
 
 ### 🛟 [When something is wrong](8-help/README.md)
 
-Slow, stuck or strange, and all shortcuts.
+Slow, stuck or strange, the settings, and all shortcuts.
 
 - [It is slow, or it hangs](8-help/slow.md)
+- [Settings](8-help/settings.md)
 - [All shortcuts](8-help/shortcuts.md)
 
 ---
@@ -243,4 +258,4 @@ Is something missing or unclear? [Tell us](https://github.com/Triwarr/camtux/iss
 
 This guide is also in CamTux itself: **Help › User guide**. For a small **?** in every panel, tick **Help › Enable tutorial**.
 
-It is for CamTux 0.13. What changed in each version is in the [changelog](../../CHANGELOG.md).
+It is for CamTux 0.19. What changed in each version is in the [changelog](../../CHANGELOG.md).

@@ -45,4 +45,4 @@ The computer was too busy to fetch the sound in time. The log of CamTux says "ms
 If CamTux didn't close properly, it asks the next time whether you want to report that. **Don't ask again** is there, too.
 
 ---
-← [Begin every video the same way](../7-export-save/templates.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [All shortcuts](../8-help/shortcuts.md) →
+← [Begin every video the same way](../7-export-save/templates.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Settings](../8-help/settings.md) →

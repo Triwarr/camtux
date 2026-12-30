@@ -119,7 +119,7 @@ pub fn parse(s: &str) -> Option<Bind> {
             _ => return None,
         }
     }
-    Some(Bind { mods, key: key? })
+    Some(Bind { mods, key: key.filter(|k| !only_with_another(*k))? })
 }
 
 impl Bind {
@@ -203,6 +203,8 @@ pub fn meant(mods: Modifiers, key: Key) -> Option<&'static Action> {
 /// Ctrl+X, C and V, and of Shift+Del on Windows.)
 pub fn press(e: &Event, now: Modifiers) -> Option<(Modifiers, Key, bool)> {
     match e {
+        // (Ctrl, Shift and Alt are pressed first, and mean nothing yet)
+        Event::Key { key, .. } if only_with_another(*key) => None,
         Event::Key { key, pressed: true, repeat, modifiers, .. } => Some((*modifiers, *key, *repeat)),
         Event::Cut if now.shift => Some((Modifiers::SHIFT, Key::Delete, false)),
         Event::Cut => Some((Modifiers::COMMAND, Key::X, false)),
@@ -210,6 +212,10 @@ pub fn press(e: &Event, now: Modifiers) -> Option<(Modifiers, Key, bool)> {
         Event::Paste(_) => Some((Modifiers::COMMAND, Key::V, false)),
         _ => None,
     }
+}
+
+fn only_with_another(k: Key) -> bool {
+    matches!(k, Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight)
 }
 
 /// Why a key can't be chosen, if it can't.
@@ -278,7 +284,7 @@ mod tests {
                 assert_eq!(meant(b.mods, b.key).map(|x| x.id), Some(a.id));
             }
         }
-        for bad in ["", "Ctrl+", "Ctrl+NoSuchKey", "S+D", "Ctrl"] {
+        for bad in ["", "Ctrl+", "Ctrl+NoSuchKey", "S+D", "Ctrl", "ControlLeft"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
         let b = parse("Ctrl+Shift+Alt+Delete").unwrap();

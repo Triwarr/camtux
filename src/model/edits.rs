@@ -628,9 +628,25 @@ impl Project {
         !c.hide_video && c.media_id().and_then(|m| self.media(m)).is_some_and(|m| m.kind == MediaKind::Video)
     }
 
+    /// A picture that fills most of the canvas: a slide or a photo, not a
+    /// logo.
+    fn is_slide(&self, c: &Clip) -> bool {
+        let m = c.media_id().and_then(|m| self.media(m)).filter(|m| m.kind == MediaKind::Image && !c.hide_video);
+        let part = |px: u32, of: u32| (px as f32 * c.xform.scale / of.max(1) as f32).min(1.0);
+        m.is_some_and(|m| part(m.width, self.width) * part(m.height, self.height) > 0.4)
+    }
+
+    /// Can titles be about it?
+    fn is_main(&self, c: &Clip) -> bool {
+        self.is_video(c) || self.is_slide(c)
+    }
+
     /// The video that a moment belongs to: the lowest one that is there.
+    /// Without a video it is the lowest slide or photo.
     pub fn main_at(&self, t: f64) -> Option<&Clip> {
-        self.tracks.iter().flat_map(|x| &x.clips).find(|c| self.is_video(c) && t >= c.start - 1e-6 && t < c.end() - 1e-6)
+        let there = |c: &&Clip| t >= c.start - 1e-6 && t < c.end() - 1e-6;
+        let all = || self.tracks.iter().flat_map(|x| &x.clips).filter(there);
+        all().find(|c| self.is_video(c)).or_else(|| all().find(|c| self.is_slide(c)))
     }
 
     /// Where a moment goes after a change in time. It stays at the same
@@ -638,7 +654,7 @@ impl Project {
     /// part is gone, it goes where `then` says.
     fn follow(&self, was: &Project, then: &dyn Fn(f64) -> f64, t: f64) -> f64 {
         // (the last zoom out can be right at the end of its video)
-        let at_end = || was.tracks.iter().flat_map(|x| &x.clips).find(|c| was.is_video(c) && (t - c.end()).abs() < 1e-3);
+        let at_end = || was.tracks.iter().flat_map(|x| &x.clips).find(|c| was.is_main(c) && (t - c.end()).abs() < 1e-3);
         let Some(c) = was.main_at(t).or_else(at_end) else { return then(t) };
         let now = self.clip(c.id).map(|n| (n.start + (c.src_at(t) - n.src_in) / n.speed, n)).filter(|(x, n)| *x >= n.start - 1e-3 && *x <= n.end() + 1e-3);
         now.map_or_else(|| then(t), |(x, _)| x)
@@ -649,7 +665,7 @@ impl Project {
     pub fn cards(&self) -> HashSet<Id> {
         let mut cards = HashSet::new();
         for (ti, t) in self.tracks.iter().enumerate().filter(|(_, t)| t.clips.iter().any(|c| c.media_id().is_some())) {
-            let below = |c: &Clip| self.tracks[..ti].iter().flat_map(|x| &x.clips).any(|v| self.is_video(v) && c.start >= v.start - 1e-6 && c.start < v.end() - 1e-6);
+            let below = |c: &Clip| self.tracks[..ti].iter().flat_map(|x| &x.clips).any(|v| self.is_main(v) && c.start >= v.start - 1e-6 && c.start < v.end() - 1e-6);
             cards.extend(t.clips.iter().filter(|c| c.media_id().is_none() && !below(c)).map(|c| c.id));
         }
         cards
@@ -699,6 +715,8 @@ impl Project {
             for c in &old {
                 let main = was.main_at(c.start).map(|m| m.id);
                 let to = self.follow(was, then, c.start);
+                // (the last bits of a number)
+                let to = if to.abs() < 1e-6 { 0.0 } else { to };
                 if !change.cuts.is_empty() && (main.is_none_or(|m| change.gone.contains(&m)) || (to - then(c.start)).abs() < 1e-3) {
                     new.extend(self.title_without(c, &change.cuts));
                 } else {
@@ -767,7 +785,9 @@ impl Project {
 
     /// Is the video that titles between `a` and `b` are about one of these?
     fn main_is(&self, a: f64, b: f64, which: &dyn Fn(&Clip) -> bool) -> bool {
-        self.tracks.iter().flat_map(|t| &t.clips).find(|c| self.is_video(c) && c.start < b - 1e-6 && c.end() > a + 1e-6).is_some_and(which)
+        let there = |c: &&Clip| c.start < b - 1e-6 && c.end() > a + 1e-6;
+        let all = || self.tracks.iter().flat_map(|t| &t.clips).filter(there);
+        all().find(|c| self.is_video(c)).or_else(|| all().find(|c| self.is_slide(c))).is_some_and(which)
     }
 
     /// Put each clip where `to` says.
@@ -830,7 +850,7 @@ impl Project {
         if !q.possible(&to) {
             return None;
         }
-        let video = q.is_video(&q.tracks[from].clips[ci]) || others.iter().any(|c| q.is_video(c));
+        let video = q.is_main(&q.tracks[from].clips[ci]) || others.iter().any(|c| q.is_main(c));
         let mut p = q;
         p.put_at(&to);
         let mut along = true;
@@ -871,7 +891,7 @@ impl Project {
         q.put_at(&to);
         let mut all = true;
         if !alone {
-            let video = self.tracks[track].clips.iter().any(|c| self.is_video(c));
+            let video = self.tracks[track].clips.iter().any(|c| self.is_main(c));
             let then: &dyn Fn(f64) -> f64 = if video { &then } else { &|t| t };
             let change = Change { done: cards, ..Default::default() };
             all = q.titles_along(self, then, &change);
