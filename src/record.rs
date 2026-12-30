@@ -547,9 +547,15 @@ fn new_dir(settings: &RecordSettings) -> Result<PathBuf> {
 /// Until every microphone (or other sound) has begun, or doesn't seem to.
 fn wait_for_sound(procs: &mut [Proc]) {
     let t0 = Instant::now();
-    let going = |p: &mut Proc| !p.source.is_some_and(Source::sound) || p.first().is_some() || p.child.try_wait().is_ok_and(|s| s.is_some());
-    while t0.elapsed() < Duration::from_secs(2) && !procs.iter_mut().all(going) {
+    // (an output that plays nothing may never say anything; a microphone does,
+    // however long it takes to wake up)
+    let awake = |p: &Proc| p.first().is_some() && !(p.source == Some(Source::Microphone) && p.monitor.as_ref().is_some_and(|m| m.asleep.load(Ordering::Relaxed)));
+    let going = |p: &mut Proc| !p.source.is_some_and(Source::sound) || awake(p) || p.child.try_wait().is_ok_and(|s| s.is_some());
+    while t0.elapsed() < Duration::from_secs(5) && !procs.iter_mut().all(going) {
         std::thread::sleep(Duration::from_millis(5));
+    }
+    if t0.elapsed() > Duration::from_millis(1000) {
+        crate::log::note(format!("the sound took {:.1} s to begin", t0.elapsed().as_secs_f64()));
     }
 }
 
@@ -699,15 +705,18 @@ pub struct Monitor {
     pub first: FirstSample,
     clock: Arc<std::sync::Mutex<Clock>>,
     said: Arc<std::sync::Mutex<String>>,
+    /// What it has recorded so far is only silence: nothing came yet.
+    asleep: Arc<AtomicBool>,
     /// Another microphone took over: when, and which.
     switched: Arc<std::sync::Mutex<Vec<(Instant, String)>>>,
 }
 
 impl Monitor {
     fn of(child: &mut Child) -> Monitor {
-        let m = Monitor { first: Default::default(), clock: Default::default(), said: Default::default(), switched: Default::default() };
+        let m = Monitor { first: Default::default(), clock: Default::default(), said: Default::default(), asleep: Default::default(), switched: Default::default() };
         let Some(err) = child.stderr.take() else { return m };
         let (first, clock, said, switched) = (m.first.clone(), m.clock.clone(), m.said.clone(), m.switched.clone());
+        let asleep = m.asleep.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::BufReader::new(err).lines() {
@@ -727,6 +736,9 @@ impl Monitor {
                     && let Ok(mut s) = switched.lock()
                 {
                     s.push((Instant::now(), v.trim().to_string()));
+                }
+                if key == "asleep" || key == "heard" {
+                    asleep.store(key == "asleep", Ordering::Relaxed);
                 }
                 if key == "lost" {
                     crate::log::note(format!("the computer was too busy: {} ms of sound were lost", v.trim()));

@@ -272,6 +272,7 @@ fn random_edits_keep_a_project_whole() {
             let some: Vec<Id> = (0..1 + dice(4)).map(|_| all[dice(all.len())]).collect();
             let what = dice(13);
             let before = p.clone();
+            let mut along = false;
             let t = dice(300) as f64 / 10.0;
             match what {
                 0 => p.group(&some),
@@ -287,17 +288,20 @@ fn random_edits_keep_a_project_whole() {
                 }
                 5 => p.cut_range(t, t + 1.5, true),
                 6 if dice(3) == 0 => {
-                    p.ripple_delete_several(&some);
+                    let media = some.iter().any(|i| before.clip(*i).is_some_and(|c| c.media_id().is_some()));
+                    along = p.ripple_delete_several(&some) == Closed::All && media;
                 }
                 7 => {
                     let ti = dice(p.tracks.len());
                     if let Some(g) = p.gap_at(ti, t) {
-                        p.close_gap(ti, g);
+                        let media = p.tracks[ti].clips.iter().any(|c| c.media_id().is_some());
+                        along = p.close_gap(ti, g) == Some(true) && media;
                     }
                 }
                 8 => {
                     let ti = dice(p.tracks.len());
-                    if let Some((_, q, _)) = p.fit_between(some[0], ti, t) {
+                    if let Some((_, q, a)) = p.fit_between(some[0], ti, t) {
+                        along = a && p.clip(some[0]).is_some_and(|c| c.media_id().is_some());
                         p = q;
                     }
                 }
@@ -318,6 +322,15 @@ fn random_edits_keep_a_project_whole() {
                 }
                 _ => {
                     p.move_linked(some[0], t, 0);
+                }
+            }
+            // titles are at the same moment of their video, when that is there
+            if along {
+                for c in before.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_none() && !some.contains(&c.id)) {
+                    let Some(m) = before.main_at(c.start) else { continue };
+                    let (Some(now), Some(n)) = (p.clip(c.id), p.clip(m.id)) else { continue };
+                    let want = n.start + (m.src_at(c.start) - n.src_in) / n.speed;
+                    assert!((now.start - want).abs() < 1e-3 || want > n.end() - 1e-3, "step {what}: a title is at {}, its moment at {want}", now.start);
                 }
             }
             p.tidy_groups();
@@ -473,7 +486,7 @@ fn captions_belong_to_the_main_video() {
         let rec = put(&mut p, track, 10.0, 60.0, 0.0);
         let t = texts(&mut p, &[(2, 12.0, 2.0), (2, 30.0, 2.0)]);
         let closed = p.ripple_delete_several(&[intro]);
-        assert_eq!(closed, if by == 0.0 { Closed::TitlesStay } else { Closed::All });
+        assert_eq!(closed, Closed::All);
         assert_eq!(starts(&p, &[rec, t[0], t[1]]), [Some(10.0 - by), Some(12.0 - by), Some(30.0 - by)]);
     }
     // captions that would lie on top of each other stay, and it says so
@@ -494,6 +507,61 @@ fn captions_belong_to_the_main_video() {
         assert_eq!(p.ripple_delete_several(&[v, t[0]]), Closed::All);
         assert_eq!(starts(&p, &[w, t[0], t[1]]), [Some(0.0), None, Some(5.0)]);
     }
+}
+
+/// The teacher's last points: captions, arrows, zooms and markers don't come
+/// loose from their recording, on whatever track they are.
+#[test]
+fn nothing_comes_loose_from_its_recording() {
+    let setup = || {
+        let mut p = Project::default();
+        while p.tracks.len() < 4 {
+            p.add_track();
+        }
+        p.media.push(MediaItem { id: 1, path: "/r/1".into(), kind: MediaKind::Video, duration: 200.0, width: 1920, height: 1080, has_audio: true, cursor_log: None, cursor_layer: false });
+        let mut put = |ti: usize, start: f64, dur: f64, src: f64| {
+            let mut c = p.make_clip(ClipContent::Media { media_id: 1 }, start, dur);
+            c.src_in = src;
+            let id = c.id;
+            p.tracks[ti].clips.push(c);
+            id
+        };
+        // two recordings, and an imported video on the arrow's track
+        let ids = [put(0, 0.0, 10.0, 0.0), put(0, 10.0, 10.0, 50.0), put(1, 2.0, 3.0, 100.0)];
+        let t = texts(&mut p, &[(1, 13.0, 2.0), (2, 14.0, 2.0)]);
+        p.zooms = vec![ZoomKey { id: 900, time: 12.0, ramp: 0.8, scale: 2.0, cx: 400.0, cy: 300.0, auto: false }, ZoomKey { id: 901, time: 16.0, ramp: 0.8, scale: 1.0, cx: 960.0, cy: 540.0, auto: false }];
+        p.markers = vec![Marker { id: 902, time: 15.0, name: "x".into() }];
+        (p, ids, t)
+    };
+    let at = |p: &Project, ids: &[Id]| ids.iter().map(|i| p.clip(*i).map(|c| c.start)).collect::<Vec<_>>();
+    // simply moved
+    let (was, [_, b, over], t) = setup();
+    let mut p = was.clone();
+    assert!(p.move_linked(b, 30.0, 0) && p.carry(&was, &[b]));
+    assert_eq!((at(&p, &t), p.zooms[0].time, p.zooms[1].time, p.markers[0].time), (vec![Some(33.0), Some(34.0)], 32.0, 36.0, 35.0));
+    // the one above it: nothing of the recordings goes along
+    let mut p = was.clone();
+    assert!(p.move_linked(over, 6.0, 1) && p.carry(&was, &[over]) && at(&p, &t) == at(&was, &t) && p.zooms == was.zooms);
+    // changed places: the arrow finds room beside the video on its track
+    let p = was.fit_between(b, 0, 0.0).unwrap().1;
+    assert_eq!((at(&p, &t), p.markers[0].time), (vec![Some(3.0), Some(4.0)], 5.0));
+    assert!(p.tracks.iter().all(|t| t.clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6)));
+    // deleted with its gap: nothing of it is left, also no short bit of an
+    // arrow, and the next one isn't zoomed in
+    let (mut p, [a, b, _], _) = setup();
+    let c = Clip { start: 20.0, src_in: 80.0, id: 5000, ..p.clip(a).unwrap().clone() };
+    p.tracks[0].clips.push(c);
+    let long = texts(&mut p, &[(3, 18.0, 2.03), (3, 24.0, 1.0)]);
+    assert_eq!(p.ripple_delete_several(&[b]), Closed::All);
+    assert_eq!(p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_none()).count(), 1);
+    assert_eq!((at(&p, &[5000, long[1]]), p.zooms.len(), p.markers.len()), (vec![Some(10.0), Some(14.0)], 0, 0));
+    // zoomed in before, and out in the deleted one: what follows is as it was
+    let (mut p, [_, b, _], _) = setup();
+    let c = Clip { start: 20.0, src_in: 80.0, id: 5000, ..p.clip(b).unwrap().clone() };
+    p.tracks[0].clips.push(c);
+    p.zooms[0].time = 5.0;
+    p.ripple_delete_several(&[b]);
+    assert!(p.zoom_at(9.9).0 > 1.9 && p.zoom_at(10.1).0 < 1.01);
 }
 
 /// 2000 captions, all of them dragged: no waiting.

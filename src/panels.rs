@@ -879,6 +879,7 @@ impl App {
             // (typed values count when finished)
             if ui.add(crate::theme::num(&mut start).speed(0.02).range(0.0..=1e6).suffix(" s").fixed_decimals(2).update_while_editing(false)).changed() && (start - clip.start).abs() >= 0.005 {
                 // (clicking in and out again rounds the number: that's no move)
+                let was = self.project.clone();
                 if self.project.linked(id).is_empty() {
                     self.project.move_clip(id, start);
                     if self.project.clip(id).is_some_and(|c| (c.start - start).abs() > 0.005) {
@@ -889,6 +890,10 @@ impl App {
                     && !self.project.move_linked(id, start, ti)
                 {
                     self.status = "No room there for this clip and what was recorded with it".into();
+                }
+                let ids = self.project.company(&[id], false);
+                if !self.project.carry(&was, &ids) {
+                    self.status = crate::timeline::TITLES_STAYED.into();
                 }
             }
             ui.end_row();

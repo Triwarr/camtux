@@ -43,12 +43,17 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
     let mut last_report = Instant::now();
     let mut last_header = Instant::now();
     let mut missed = false;
+    // has anything real arrived? (A microphone can take seconds to wake up.)
+    let (mut heard, mut said) = (false, false);
     let rate = wav.rate.max(1) as u64;
     let ch = wav.channels.max(1) as u64;
     while !stop.load(Ordering::SeqCst) {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(buf) if buf.is_empty() => missed = true,
             Ok(buf) => {
+                if !std::mem::replace(&mut heard, true) && said {
+                    let _ = writeln!(progress, "heard=1");
+                }
                 let mut bufs = vec![buf];
                 let late = missed || fill.is_some_and(|f| last_data.elapsed() > f / 2);
                 if late {
@@ -81,6 +86,10 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
             let expected = (t0.elapsed().as_secs_f64() * rate as f64) as u64;
             let have = wav.samples / ch;
             if expected > have + rate / 10 {
+                // (so that nobody takes this silence for its beginning)
+                if !heard && !std::mem::replace(&mut said, true) {
+                    let _ = writeln!(progress, "asleep=1");
+                }
                 wav.write_silence((expected - have) * ch)?;
             }
         }
@@ -446,6 +455,32 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A microphone that takes long to wake up: the silence before it isn't
+    /// taken for its beginning, and what it hears is at its place.
+    #[test]
+    fn a_sleepy_microphone_says_so() {
+        let f = std::env::temp_dir().join(format!("camtux-sleepy-{}.wav", std::process::id()));
+        let mut wav = WavWriter::create(&f, 8000, 1).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(700));
+                for _ in 0..5 {
+                    tx.send(vec![5000i16; 800]).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            let mut said = vec![];
+            record_loop(&rx, &stop, &mut wav, Some(Duration::from_millis(200)), &mut said).unwrap();
+            let said = String::from_utf8(said).unwrap();
+            let (asleep, first, heard) = (said.find("asleep=1"), said.find("out_time_us"), said.find("heard=1"));
+            assert!(asleep.is_some() && asleep < first && first < heard, "{said}");
+        });
+        let _ = std::fs::remove_file(&f);
+    }
 
     /// With a sound server of our own: what plays after a silence is found
     /// at its place, also when the output is changed in between, and a

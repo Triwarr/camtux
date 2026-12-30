@@ -161,6 +161,8 @@ fn lighten(c: Color32, k: f32) -> Color32 {
 }
 
 /// Zoom range, in pixels per second.
+/// What to say when a video moved and its titles couldn't.
+pub const TITLES_STAYED: &str = "Moved, but titles stayed where they were: they would have been on top of each other";
 pub const MIN_PPS: f32 = 0.05;
 pub const MAX_PPS: f32 = 600.0;
 /// Lanes don't get lower than this: with more tracks the timeline scrolls.
@@ -1083,8 +1085,13 @@ impl App {
                     if by.abs() > 1e-9 {
                         self.status = if self.project.push(&ids, from, by) { "Everything after it moved along, on all tracks".into() } else { "There is no room for all of them there".into() };
                     }
-                } else if (by.abs() > 1e-9 || up != 0) && !self.project.move_several(&ids, by, up) {
-                    self.status = "There is no room for all of them there".into();
+                } else if by.abs() > 1e-9 || up != 0 {
+                    let was = self.project.clone();
+                    if !self.project.move_several(&ids, by, up) {
+                        self.status = "There is no room for all of them there".into();
+                    } else if !self.project.carry(&was, &ids) {
+                        self.status = TITLES_STAYED.into();
+                    }
                 }
             } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
                 && let Some((_, after, along)) = self.drop_behind(id, to_track, to_start)
@@ -1093,7 +1100,16 @@ impl App {
                 self.status = if along { "Put behind it: the place it came from is closed" } else { "Put behind it, but the titles above it stayed: they would have been on top of each other" }.into();
             } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
                 && self.project.clip(id).is_some_and(|c| (c.start - to_start).abs() > 1e-9 || self.project.find_clip(id).is_some_and(|(ti, _)| ti != to_track))
-                && !self.project.move_linked(id, to_start, to_track)
+                && let was = self.project.clone()
+                && if self.project.move_linked(id, to_start, to_track) {
+                    let ids = self.project.company(&[id], false);
+                    if !self.project.carry(&was, &ids) {
+                        self.status = TITLES_STAYED.into();
+                    }
+                    false
+                } else {
+                    true
+                }
             {
                 let between = self.drop_between(id, to_track, to_start);
                 self.status = if let Some((_, after, along)) = between {

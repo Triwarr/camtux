@@ -21,7 +21,8 @@ with it, and a lead programmer read the code. Nearly everything they ran into is
 - A size you chose yourself (Vertical, say) stays when the first clip arrives
 - Long titles go on in a new line instead of running off the picture
 - A recording is deleted, copied and duplicated as one piece, picture and sound (Alt+click picks only one)
-- Closing the gap of a deleted video also moves the arrows, captions and zooms that belong to what comes after
+- **Captions, arrows, zooms and markers belong to the lowest video under them** and stay at their moment of it, when
+  you move, push, delete or change the order of clips. If captions can't come along, CamTux says so
 - A zoom no longer goes on in the next recording
 - **The first word is kept:** a recording waits for the microphone to wake up before the picture begins
 - Changing size or place in Properties does the same as dragging, also on a clip with animations

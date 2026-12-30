@@ -19,7 +19,7 @@ pub struct Also {
 pub(super) fn said(c: Closed) -> &'static str {
     match c {
         Closed::All => "",
-        Closed::TitlesStay => "Deleted, and the gap is closed. The titles stayed: some are about a video that stays where it is",
+        Closed::TitlesStay => "Deleted, and the gap is closed. Titles stayed where they were: they would have been on top of each other",
         Closed::GapStays => "Deleted. The gap stays: something on another track is in the way of what comes after",
     }
 }
@@ -153,7 +153,11 @@ impl App {
         let mut ids = if self.is_selected(id) { self.selection() } else { vec![id] };
         if ripple && let Some((ti, ci)) = self.project.find_clip(id) {
             let from = self.project.tracks[ti].clips[ci].start;
-            ids.extend(self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.start >= from - 1e-9).map(|c| c.id));
+            let after: Vec<&Clip> = self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.start >= from - 1e-9).collect();
+            // (pushing a video leaves the titles of one that stays)
+            let video = self.project.clip(id).is_some_and(|c| c.media_id().is_some());
+            let stays = |c: &Clip| video && c.media_id().is_none() && self.project.main_at(c.start).is_some_and(|m| m.start < from - 1e-9);
+            ids.extend(after.into_iter().filter(|c| !stays(c)).map(|c| c.id));
         }
         self.project.company(&ids, !self.moves_alone(id))
     }
