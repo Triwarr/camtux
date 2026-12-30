@@ -1,27 +1,12 @@
-name: Mac
-
-# Builds CamTux for the Mac and tries it on both kinds: tests, sound, screen
-# recording and the app itself. A release takes the package from here.
+name: Probe
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
-
+    branches: [capture-test]
 permissions:
   contents: read
-
-concurrency:
-  group: mac-${{ github.ref }}
-  cancel-in-progress: true
-
+  actions: read
 jobs:
-  mac:
-    uses: ./.github/workflows/mac-package.yml
-    secrets: inherit
-
   test:
-    needs: mac
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +23,8 @@ jobs:
         with:
           name: mac-ffmpeg
           path: ff
+          run-id: 52779034513
+          github-token: ${{ github.token }}
       - name: Set up
         run: |
           chmod +x ff/ffmpeg ff/ffprobe
@@ -45,21 +32,9 @@ jobs:
           packaging/macos/ci-setup.sh
           mkdir -p shots; screencapture -x shots/desktop.png || true
           ff/ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -20 || true
-      - uses: actions/download-artifact@v4
-        with:
-          name: mac
-          path: pkg
-      - name: The packaged app knows the keyboard
-        run: |
-          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" pkg/*.dmg >/dev/null
-          mnt/CamTux.app/Contents/MacOS/camtux --check-keys | tee keys.txt
-          grep -q "true .*ASDF" keys.txt
-          hdiutil detach "$PWD/mnt" >/dev/null
-      - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
       - name: Recording and playback
         if: always()
-        timeout-minutes: 60
+        timeout-minutes: 85
         run: |
           export CAMTUX_REC_TEST=1 CAMTUX_SOUND_TEST=1
           # (should it get stuck: where, before it is ended)
@@ -75,9 +50,9 @@ jobs:
           }
           # (the sound of these virtual Macs breaks off now and then by itself:
           # once more, then it counts)
-          for n in 1 2 3; do
+          for n in 1 2 3 4 5; do
             rec cargo test --release -- --nocapture --test-threads=1 --skip a_busy_computer record:: player:: sound_in mac:: keys:: a_graphics_card
-            [ $ok = 0 ] && break
+            echo ROUND $n ended with $ok
           done
           # (only measured: without any load there are holes here as well)
           good=$ok
@@ -85,12 +60,3 @@ jobs:
           ok=$good
           screencapture -x shots/after-rec.png || true
           exit $ok
-      - name: Everything
-        if: always()
-        timeout-minutes: 30
-        run: cargo test --release -- --test-threads=2
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots-${{ matrix.os }}
-          path: shots
