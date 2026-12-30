@@ -242,10 +242,20 @@ mod tests {
         assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=white:s=320x180:r=30:d=3", "-f", "lavfi", "-i", "sine=300:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
         let m = crate::media::probe(&v, 1).unwrap();
         set(Duration::from_secs(5));
+        // (over again whatever happens here: the other tests see it, too)
+        struct Over;
+        impl Drop for Over {
+            fn drop(&mut self) {
+                SPOIL.store(false, Ordering::Relaxed);
+            }
+        }
+        let over = Over;
         SPOIL.store(true, Ordering::Relaxed);
         for _ in 0..2 {
             // (the first one asks for one that waits, the second gets it)
-            assert_eq!(crate::render::first_pixel(&v, 1.0), Some(255));
+            // (white, as near as this processor's way of counting gets)
+            let white = crate::render::first_pixel(&v, 1.0);
+            assert!(white.is_some_and(|x| x >= 250), "{white:?}");
             let t = Instant::now();
             while waiting().is_empty() {
                 assert!(t.elapsed().as_secs() < 20);
@@ -262,7 +272,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let got = crate::player::tests::decoded(crate::export::audio_graph(&p, 0.0, 0.5, 0), 0.5, 48000);
-        SPOIL.store(false, Ordering::Relaxed);
+        drop(over);
         assert!(got.iter().any(|s| s[0].abs() > 0.05), "silence");
         set(Duration::ZERO);
         let_go();

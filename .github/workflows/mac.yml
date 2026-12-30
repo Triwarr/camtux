@@ -62,9 +62,17 @@ jobs:
         timeout-minutes: 40
         run: |
           export CAMTUX_REC_TEST=1 CAMTUX_SOUND_TEST=1
-          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in mac:: keys:: a_graphics_card 2>&1 | grep -vE "^\s*(Compiling|Finished)" | tail -120
+          # (should it get stuck: where, before it is ended)
+          ( sleep 960
+            tail -40 rec.txt; ps -axo pid,ppid,etime,command | grep -E "[c]amtux|[f]fmpeg" | cut -c1-300
+            p=$(pgrep -f "deps/camtux-" | tail -1); sample $p 3 -mayDie 2>/dev/null | head -400
+            pkill -f "deps/camtux-" ) &
+          dog=$!
+          cargo test --release -- --nocapture --test-threads=1 record:: player:: sound_in mac:: keys:: a_graphics_card > rec.txt 2>&1 && ok=0 || ok=$?
+          kill $dog 2>/dev/null || true
+          grep -vE "^\s*(Compiling|Finished)" rec.txt | tail -120
           screencapture -x shots/after-rec.png || true
-          exit ${PIPESTATUS[0]}
+          exit $ok
       - name: Everything
         if: always()
         timeout-minutes: 30
