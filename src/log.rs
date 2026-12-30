@@ -47,6 +47,11 @@ pub fn nameless(what: &str) -> String {
         (Some(a), Some(b)) if b > a => format!("{}(…){}", &what[..a], &what[b + 1..]),
         _ => what.to_string(),
     };
+    // (and an error it didn't expect after this word, names and all)
+    let what = match what.split_once(" value: ") {
+        Some((a, _)) => format!("{a} value: (…)"),
+        None => what,
+    };
     let lines = what.lines().filter(|l| !l.trim().is_empty()).map(|l| {
         let c: Vec<char> = l.chars().collect();
         let begins = |i: usize| {
@@ -63,7 +68,11 @@ pub fn nameless(what: &str) -> String {
             c[*i] == ':' && c.get(i + 1) == Some(&' ') && (2..=6).contains(&ext) && c.get((i - ext).wrapping_sub(1)) == Some(&'.')
         });
         let b = quote.or_else(kind).unwrap_or(c.len());
-        format!("{}(a file){}", c[..a].iter().collect::<String>(), c[b..].iter().collect::<String>()).trim().to_string()
+        // (what comes after it stays if it can't be more of a name)
+        let rest = &c[b..];
+        let clean = (0..rest.len()).all(|i| !matches!(rest[i], '/' | '\\' | '"') && (rest[i] != '.' || !rest.get(i + 1).is_some_and(|x| x.is_ascii_alphanumeric())));
+        let rest: String = if clean { rest.iter().collect() } else { String::new() };
+        format!("{}(a file){rest}", c[..a].iter().collect::<String>()).trim().to_string()
     });
     let mut s = lines.collect::<Vec<_>>().join(" | ");
     if let Some((i, _)) = s.char_indices().nth(400) {
@@ -456,6 +465,9 @@ mod tests {
             ("can't open 'C:\\Users\\Anna\\it's.mov' for reading", "can't open '(a file)' for reading"),
             ("C:/Users/Anna/x y.wav: Permission denied", "(a file): Permission denied"),
             ("\\\\server\\anna", "(a file)"),
+            ("Error opening input file /home/x/Meeting 12.30: Anna.mp4.", "Error opening input file (a file)"),
+            ("can't copy '/a/b.mp4' to /home/x/Anna.mp4", "can't copy '(a file)"),
+            ("called `Result::unwrap()` on an `Err` value: Custom(\"Anna.mp4\")", "called (…) value: (…)"),
             ("rate 30000/1001, 1920x1080", "rate 30000/1001, 1920x1080"),
             ("byte index 3 is not a char boundary; it is inside 'é' of `caf\nné`", "byte index 3 is not a char boundary; it is inside 'é' of (…)"),
         ] {

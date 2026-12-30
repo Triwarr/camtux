@@ -617,6 +617,12 @@ fn cards_and_zooms_after_a_deleted_section() {
         assert_eq!(p.ripple_delete_several(&[b]), Closed::All);
         assert!((p.zoom_at(11.0).0 - if next.is_some() { 2.0 } else { 1.0 }).abs() < 0.01 && p.zoom_at(9.9).0 < 1.01, "{next:?} {:?}", p.zooms);
     }
+    // two at once, and a zoom that goes on from the first into the last
+    let mut p = setup();
+    let ids = [0.0, 10.0, 20.0, 30.0, 40.0].map(|t| put(&mut p, 1, t, 10.0, t * 2.0));
+    p.zooms = vec![zoom(900, 12.0, 1.8), zoom(901, 35.0, 1.0)];
+    assert_eq!(p.ripple_delete_several(&[ids[1], ids[3]]), Closed::All);
+    assert!(p.zoom_at(5.0).0 < 1.01 && p.zoom_at(15.0).0 > 1.79 && p.zoom_at(21.0).0 < 1.01, "{:?}", p.zooms);
     // a title card goes: what is about the recording after it stays with it
     let mut p = setup();
     let card = texts(&mut p, &[(0, 0.0, 5.0)])[0];

@@ -951,8 +951,8 @@ impl App {
             && let Ok(r) = rx.try_recv() {
                 self.jobs.model_dl = None;
                 match r {
-                    Ok(p) => {
-                        crate::log::note(format!("auto captions are ready: {}", p.display()));
+                    Ok(_) => {
+                        crate::log::note("auto captions are ready");
                         self.status = "Auto captions are ready: click Auto captions".into();
                     }
                     Err(e) => {

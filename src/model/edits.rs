@@ -739,7 +739,8 @@ impl Project {
         self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
         // where the last zoom before a moment ends up
         let view = |p: &Project, t: f64| p.zooms.iter().filter(|z| z.time < t - 1e-4).max_by(|a, b| a.time.total_cmp(&b.time)).map_or((1.0, 0.0, 0.0), |z| if z.scale < 1.01 { (1.0, 0.0, 0.0) } else { (z.scale, z.cx, z.cy) });
-        for (a, b) in &change.cuts {
+        // (the first one first: a later one goes by what is before it)
+        for (a, b) in change.cuts.iter().rev() {
             let at = then(*a);
             let (is, want) = (view(self, at), view(was, *b));
             let same = (is.0 - want.0).abs() < 0.01 && (is.1 - want.1).abs() < 2.0 && (is.2 - want.2).abs() < 2.0;
