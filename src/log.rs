@@ -39,6 +39,45 @@ pub fn note(what: impl Into<String>) {
     }
 }
 
+/// The words of an error without names: files, folders and pieces of text
+/// that are in it are left out.
+pub fn nameless(what: &str) -> String {
+    // (Rust shows a text that it couldn't cut between backticks)
+    let what = match (what.find('`'), what.rfind('`')) {
+        (Some(a), Some(b)) if b > a => format!("{}(…){}", &what[..a], &what[b + 1..]),
+        _ => what.to_string(),
+    };
+    let lines = what.lines().filter(|l| !l.trim().is_empty()).map(|l| {
+        let c: Vec<char> = l.chars().collect();
+        let begins = |i: usize| {
+            let free = i == 0 || !(c[i - 1].is_alphanumeric() || matches!(c[i - 1], '.' | '/' | '_' | ')'));
+            let at = |k: usize| c.get(i + k).copied().unwrap_or(' ');
+            free && (at(0) == '/' && !at(1).is_whitespace() || at(0) == '\\' && at(1) == '\\' || at(0).is_ascii_alphabetic() && at(1) == ':' && matches!(at(2), '/' | '\\'))
+        };
+        let Some(a) = (0..c.len()).find(|i| begins(*i)) else { return l.trim().to_string() };
+        // its end: after the last quote, or after its kind (".mp4: "), or
+        // that of the line, as names can have anything in them
+        let quote = a.checked_sub(1).map(|i| c[i]).filter(|q| matches!(q, '\'' | '"')).and_then(|q| c.iter().rposition(|x| *x == q)).filter(|b| *b > a);
+        let kind = || (a..c.len()).rev().find(|i| {
+            let ext = c[a..*i].iter().rev().take_while(|x| x.is_ascii_alphanumeric()).count();
+            c[*i] == ':' && c.get(i + 1) == Some(&' ') && (2..=6).contains(&ext) && c.get((i - ext).wrapping_sub(1)) == Some(&'.')
+        });
+        let b = quote.or_else(kind).unwrap_or(c.len());
+        format!("{}(a file){}", c[..a].iter().collect::<String>(), c[b..].iter().collect::<String>()).trim().to_string()
+    });
+    let mut s = lines.collect::<Vec<_>>().join(" | ");
+    if let Some((i, _)) = s.char_indices().nth(400) {
+        s.truncate(i);
+        s.push('…');
+    }
+    s
+}
+
+/// What a panic said.
+pub fn said(e: &(dyn std::any::Any + Send)) -> String {
+    e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "no reason given".into())
+}
+
 /// Note how long something took, when that was long.
 pub fn slow(what: &str, took: Duration, most: f64) {
     if took.as_secs_f64() > most {
@@ -405,6 +444,24 @@ mod tests {
         let up = since().elapsed().unwrap();
         assert!(up > Duration::from_secs(5) && up < Duration::from_secs(400 * 24 * 3600), "{up:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The log says why something failed, and never what a file is called.
+    #[test]
+    fn errors_without_names() {
+        for (was, is) in [
+            ("No space left on device (os error 28)", "No space left on device (os error 28)"),
+            ("[in#1 @ 0x55] Error opening input: Invalid data\nError opening input file /home/anna/my: film.mp4.\n", "[in#1 @ 0x55] Error opening input: Invalid data | Error opening input file (a file)"),
+            ("/home/anna/it's a: film.mp4: No such file or directory", "(a file): No such file or directory"),
+            ("can't open 'C:\\Users\\Anna\\it's.mov' for reading", "can't open '(a file)' for reading"),
+            ("C:/Users/Anna/x y.wav: Permission denied", "(a file): Permission denied"),
+            ("\\\\server\\anna", "(a file)"),
+            ("rate 30000/1001, 1920x1080", "rate 30000/1001, 1920x1080"),
+            ("byte index 3 is not a char boundary; it is inside 'é' of `caf\nné`", "byte index 3 is not a char boundary; it is inside 'é' of (…)"),
+        ] {
+            assert_eq!(nameless(was), is);
+        }
+        assert!(nameless(&"é".repeat(900)).chars().count() == 401);
     }
 
     #[test]

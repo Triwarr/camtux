@@ -35,6 +35,8 @@ pub struct VideoDecoder {
     pub(super) wanted: Option<Instant>,
     /// So many frames it may be ahead, having left some out.
     pub(super) jumped: i64,
+    /// It had been started in advance (see `warm`).
+    pub(super) warm: bool,
     /// Milliseconds until its first frame was there (0 = not yet).
     pub(super) first_after: Arc<AtomicU32>,
 }
@@ -199,6 +201,7 @@ impl VideoDecoder {
             .stderr(Stdio::null());
         #[cfg(test)]
         STARTED.with(|n| n.set(n.get() + 1));
+        let warm = waited.is_some();
         let (mut child, again) = match waited {
             Some(c) => (c, Some(cmd)),
             None => (crate::system::spawn_helper(cmd).ok()?, None),
@@ -208,6 +211,7 @@ impl VideoDecoder {
         let unwanted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         Some(Self {
             unwanted: unwanted.clone(),
+            warm,
             child: Some(child),
             frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone(), again, unwanted.clone(), path) } else { Frames::Pipe(stdout) },
             w,
@@ -227,6 +231,10 @@ impl VideoDecoder {
             wanted: None,
             jumped: 0,
         })
+    }
+    /// For the log: how it was started, and how large it is.
+    pub(super) fn how(&self) -> String {
+        format!("{}, {}×{} from {:.0} s", if self.warm { "started in advance" } else { "started for it" }, self.w, self.h, self.start)
     }
     pub(super) fn index(&self, t: f64) -> i64 {
         ((t - self.start) * self.fps + 1e-4).floor() as i64
@@ -315,6 +323,10 @@ impl VideoDecoder {
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
         self.unwanted.store(true, Ordering::Relaxed);
+        let waited = self.born.elapsed().as_secs_f64();
+        if waited > 1.0 && self.first_after.load(Ordering::Relaxed) == 0 && matches!(self.frames, Frames::Ahead(..)) {
+            crate::log::note(format!("a video ({}) was let go after {waited:.1} s without a picture", self.how()));
+        }
         if let Some(c) = self.child.take() {
             reap(c);
         }

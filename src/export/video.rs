@@ -74,7 +74,7 @@ pub fn run_export(p: &Project, out: &std::path::Path, kind: ExportKind, range: O
             return r;
         }
         if let Err(e) = r {
-            crate::log::note(format!("{} failed: {e:#}", engine.name()));
+            crate::log::note(format!("{} failed: {}", engine.name(), crate::log::nameless(&format!("{e:#}"))));
         }
         encoder::give_up_on(&engine);
         job.at(0.0);

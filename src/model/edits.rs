@@ -644,6 +644,17 @@ impl Project {
         now.map_or_else(|| then(t), |(x, _)| x)
     }
 
+    /// Title cards: texts and shapes between the clips of a track, with no
+    /// video below them. They aren't about a video, but clips like the others.
+    pub fn cards(&self) -> HashSet<Id> {
+        let mut cards = HashSet::new();
+        for (ti, t) in self.tracks.iter().enumerate().filter(|(_, t)| t.clips.iter().any(|c| c.media_id().is_some())) {
+            let below = |c: &Clip| self.tracks[..ti].iter().flat_map(|x| &x.clips).any(|v| self.is_video(v) && c.start >= v.start - 1e-6 && c.start < v.end() - 1e-6);
+            cards.extend(t.clips.iter().filter(|c| c.media_id().is_none() && !below(c)).map(|c| c.id));
+        }
+        cards
+    }
+
     /// The project without its titles, arrows and captions (on tracks that
     /// aren't locked): they are put back by [`Self::titles_along`].
     fn without_titles(&self, but: &HashSet<Id>) -> Project {
@@ -726,14 +737,19 @@ impl Project {
         self.zooms = was.zooms.iter().filter(|z| !gone(z.time)).map(|z| ZoomKey { time: self.follow(was, then, z.time).max(0.0), ..*z }).collect();
         self.markers = was.markers.iter().filter(|m| !gone(m.time)).map(|m| Marker { time: self.follow(was, then, m.time).max(0.0), ..m.clone() }).collect();
         self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+        // where the last zoom before a moment ends up
+        let view = |p: &Project, t: f64| p.zooms.iter().filter(|z| z.time < t - 1e-4).max_by(|a, b| a.time.total_cmp(&b.time)).map_or((1.0, 0.0, 0.0), |z| if z.scale < 1.01 { (1.0, 0.0, 0.0) } else { (z.scale, z.cx, z.cy) });
         for (a, b) in &change.cuts {
             let at = then(*a);
-            let (is, want) = (self.zoom_at(at + 1e-4), was.zoom_at(b + 1e-4));
-            let same = (is.0 - want.0).abs() < 0.01 && (want.0 < 1.01 || (is.1 - want.1).abs() < 2.0 && (is.2 - want.2).abs() < 2.0);
+            let (is, want) = (view(self, at), view(was, *b));
+            let same = (is.0 - want.0).abs() < 0.01 && (is.1 - want.1).abs() < 2.0 && (is.2 - want.2).abs() < 2.0;
             if !same && self.main_at(at + 1e-3).is_some() {
                 let id = self.new_id();
-                self.zooms.push(ZoomKey { id, time: at, ramp: 0.0, scale: want.0, cx: want.1, cy: want.2, auto: false });
-                self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+                let (cx, cy) = if want.0 > 1.0 { (want.1, want.2) } else { (self.width as f32 / 2.0, self.height as f32 / 2.0) };
+                // (before one that begins there itself: that counts)
+                let i = self.zooms.iter().position(|z| z.time >= at - 1e-4).unwrap_or(self.zooms.len());
+                let time = self.zooms.get(i).map_or(at, |z| z.time.min(at));
+                self.zooms.insert(i, ZoomKey { id, time, ramp: 0.0, scale: want.0, cx, cy, auto: false });
             }
         }
     }
@@ -742,7 +758,7 @@ impl Project {
     /// their video goes along. False: titles would have been on top of each
     /// other, and stayed.
     pub fn carry(&mut self, was: &Project, moved: &[Id]) -> bool {
-        let change = Change { done: moved.iter().copied().collect(), ..Default::default() };
+        let change = Change { done: moved.iter().copied().chain(was.cards()).collect(), ..Default::default() };
         let along = self.titles_along(was, &|t| t, &change);
         self.marks_along(was, &|t| t, &change);
         along
@@ -779,7 +795,8 @@ impl Project {
         // (the titles are looked after at the end, unless it is about them)
         let media = |c: &Clip| c.media_id().is_some();
         let alone = !media(self.clip(id)?) && !self.tracks.get(track)?.clips.iter().any(media);
-        let q = if alone { self.clone() } else { self.without_titles(&going) };
+        let solid: HashSet<Id> = going.iter().copied().chain(self.cards()).collect();
+        let q = if alone { self.clone() } else { self.without_titles(&solid) };
         let (from, ci) = q.find_clip(id)?;
         let all = || q.tracks.iter().flat_map(|t| &t.clips).filter(|c| going.contains(&c.id));
         let s = all().map(|c| c.start).fold(f64::MAX, f64::min);
@@ -817,7 +834,7 @@ impl Project {
         p.put_at(&to);
         let mut along = true;
         if !alone {
-            let change = Change { done: going, ..Default::default() };
+            let change = Change { done: solid, ..Default::default() };
             let then: &dyn Fn(f64) -> f64 = if video { &then } else { &|t| t };
             along = p.titles_along(self, then, &change);
             p.marks_along(self, then, &change);
@@ -842,7 +859,8 @@ impl Project {
     pub fn close_gap(&mut self, track: usize, (a, b): (f64, f64)) -> Option<bool> {
         let then = |t: f64| if t >= b - 0.1 { t - (b - a) } else { t };
         let alone = self.tracks[track].clips.iter().all(|c| c.media_id().is_none());
-        let mut q = if alone { self.clone() } else { self.without_titles(&HashSet::new()) };
+        let cards = self.cards();
+        let mut q = if alone { self.clone() } else { self.without_titles(&cards) };
         let after = q.tied_to(track).into_iter().flat_map(|t| q.tracks[t].clips.iter().map(move |c| (t, c))).filter(|(_, c)| c.start >= b - 0.1);
         let mut to: Places = after.map(|(t, c)| (c.id, (t, then(c.start)))).collect();
         q.with_partners(&mut to, track);
@@ -854,8 +872,9 @@ impl Project {
         if !alone {
             let video = self.tracks[track].clips.iter().any(|c| self.is_video(c));
             let then: &dyn Fn(f64) -> f64 = if video { &then } else { &|t| t };
-            all = q.titles_along(self, then, &Change::default());
-            q.marks_along(self, then, &Change::default());
+            let change = Change { done: cards, ..Default::default() };
+            all = q.titles_along(self, then, &change);
+            q.marks_along(self, then, &change);
         }
         *self = q;
         Some(all)
@@ -929,9 +948,11 @@ impl Project {
         // everything goes first (the titles that stay are put back at the
         // end); then the gaps, from what was there before
         let before = self.clone();
-        let media = before.tracks.iter().flat_map(|t| &t.clips).any(|c| gone.contains(&c.id) && c.media_id().is_some());
+        let cards = before.cards();
+        let solid = |c: &Clip| c.media_id().is_some() || cards.contains(&c.id);
+        let media = before.tracks.iter().flat_map(|t| &t.clips).any(|c| gone.contains(&c.id) && solid(c));
         if media {
-            *self = self.without_titles(&HashSet::new());
+            *self = self.without_titles(&cards);
         }
         for t in &mut self.tracks {
             t.clips.retain(|c| !gone.contains(&c.id));
@@ -943,11 +964,11 @@ impl Project {
             let ours: HashSet<usize> = (0..n).filter(|t| tied[*t] == tie).collect();
             let was: Vec<&Clip> = ours.iter().flat_map(|t| &before.tracks[*t].clips).filter(|c| deleted(c)).collect();
             // (titles that go with a video don't leave a gap of their own)
-            if was.is_empty() || media && was.iter().all(|c| c.media_id().is_none()) {
+            if was.is_empty() || media && !was.iter().any(|c| solid(c)) {
                 continue;
             }
             // (what belongs with a deleted clip and stays loses that piece)
-            let rest: Vec<(Id, f64, f64)> = ours.iter().flat_map(|t| &before.tracks[*t].clips).filter(|c| !deleted(c) && (!media || c.media_id().is_some())).map(|c| (c.link, c.start, c.end())).collect();
+            let rest: Vec<(Id, f64, f64)> = ours.iter().flat_map(|t| &before.tracks[*t].clips).filter(|c| !deleted(c) && (!media || solid(c))).map(|c| (c.link, c.start, c.end())).collect();
             let mut empty: Vec<(f64, f64)> = vec![];
             for c in &was {
                 let mut free = vec![(c.start, c.end())];
@@ -974,7 +995,7 @@ impl Project {
         }
         if media {
             cuts.sort_by(|a: &(f64, f64), b| b.0.total_cmp(&a.0));
-            let change = Change { gone: gone.clone(), cuts: cuts.clone(), ..Default::default() };
+            let change = Change { done: cards.clone(), gone: gone.clone(), cuts: cuts.clone() };
             let then = |t: f64| cuts.iter().fold(t, |t, (a, b)| if t >= *b - 1e-6 { t - (b - a) } else { t.min(*a) });
             if !self.titles_along(&before, &then, &change) && all == Closed::All {
                 all = Closed::TitlesStay;

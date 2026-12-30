@@ -270,6 +270,8 @@ static MONO: Fact = Fact::new();
 static HDR: Fact = Fact::new();
 /// The time of its first moment: not always 0. (None: it doesn't say.)
 static BEGINS: Fact<Option<f64>> = Fact::new();
+/// Files that couldn't be asked, and when: not again right away.
+static UNKNOWN: Fact<std::time::Instant> = Fact::new();
 
 impl<T: Copy> Fact<T> {
     const fn new() -> Self {
@@ -287,35 +289,38 @@ impl<T: Copy> Fact<T> {
 }
 
 impl Fact {
-    /// The answer; `ask` finds it out (which can take long: a helper program
+    /// The answer. It is found out first, if need be (which can take long: a helper program
     /// has to start) unless this is the interface's own thread.
-    fn get(&self, path: &Path, ask: impl FnOnce() -> bool) -> bool {
+    fn get(&self, path: &Path) -> bool {
         self.known(path).unwrap_or_else(|| {
-            if ON_SCREEN.get() {
+            // (a failure isn't an answer: it is asked again a little later)
+            if ON_SCREEN.get() || UNKNOWN.known(path).is_some_and(|t| t.elapsed().as_secs() < 10) {
                 return false;
             }
             #[cfg(test)]
             test_delay(&path.to_string_lossy());
-            let yes = ask();
-            self.note(path, yes);
-            yes
+            if !find_out(path) {
+                UNKNOWN.note(path, std::time::Instant::now());
+            }
+            self.known(path) == Some(true)
         })
     }
 }
 
 /// ffprobe's answer to what playback wants to know about a file, all at once:
-/// a helper program can take long to start.
-fn find_out(path: &Path) {
+/// a helper program can take long to start. False: it couldn't say.
+fn find_out(path: &Path) -> bool {
     let mut c = ffprobe();
     c.args(["-v", "error", "-show_entries", "format=start_time:stream=codec_type,channels,color_transfer:stream_disposition=attached_pic", "-of", "json"]).arg(path);
-    let Ok(o) = output_within(c, READ_LIMIT) else { return };
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    let Ok(o) = output_within(c, READ_LIMIT) else { return false };
+    let Some(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout).ok().filter(|_| o.status.success()) else { return false };
     let none = vec![];
     let streams = v["streams"].as_array().unwrap_or(&none);
     let first = |what: &str| streams.iter().find(|s| s["codec_type"] == what && s["disposition"]["attached_pic"].as_i64() != Some(1));
     MONO.note(path, first("audio").is_some_and(|s| s["channels"].as_i64() == Some(1)));
     HDR.note(path, first("video").is_some_and(|s| is_hdr(s["color_transfer"].as_str().unwrap_or(""))));
     BEGINS.note(path, begins(&v));
+    true
 }
 
 fn begins(v: &serde_json::Value) -> Option<f64> {
@@ -370,10 +375,7 @@ pub fn sound_known(path: &Path) -> bool {
 /// both sides. (ffmpeg's own way makes it 3 dB quieter.) Empty for
 /// everything else. Ends in a comma.
 pub fn mono(path: &Path) -> &'static str {
-    let one = MONO.get(path, || {
-        find_out(path);
-        MONO.known(path) == Some(true)
-    });
+    let one = MONO.get(path);
     if one { "pan=stereo|c0=c0|c1=c0," } else { "" }
 }
 
@@ -386,10 +388,7 @@ fn is_hdr(transfer: &str) -> bool {
 /// everything else. Ends in a comma.
 pub fn sdr(path: &Path) -> &'static str {
     static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let hdr = HDR.get(path, || {
-        find_out(path);
-        HDR.known(path) == Some(true)
-    });
+    let hdr = HDR.get(path);
     // (an ffmpeg built without zimg can't do it)
     if hdr && *CAN.get_or_init(|| ffmpeg().arg("-filters").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(" zscale "))) {
         "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"
@@ -780,6 +779,17 @@ mod tests {
 
     /// B1 from re-review #9: logs in the old form get the same clean-up, and
     /// a project whose log is too big says so when opened.
+    /// A file that can't be looked into isn't remembered as one without
+    /// anything special.
+    #[test]
+    fn a_failure_is_no_answer() {
+        let f = std::env::temp_dir().join(format!("camtux-no-answer-{}.mp4", std::process::id()));
+        std::fs::write(&f, "nothing").unwrap();
+        assert_eq!((mono(&f), sdr(&f)), ("", ""));
+        assert!(MONO.known(&f).is_none() && HDR.known(&f).is_none() && begins_at(&f).is_none() && UNKNOWN.known(&f).is_some());
+        let _ = std::fs::remove_file(&f);
+    }
+
     #[test]
     fn every_cursor_log_form_is_sanitised() {
         let dir = std::env::temp_dir().join(format!("camtux-logs-{}", std::process::id()));

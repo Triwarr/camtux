@@ -1068,8 +1068,8 @@ impl App {
                 return; // saved, closed or discarded meanwhile
             }
             if let Err(e) = project.save(&path) {
-                crate::log::note("the autosave failed");
-                *AUTOSAVE_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+                crate::log::note(format!("the autosave failed: {}", crate::log::nameless(&format!("{e:#}"))));
+                *AUTOSAVE_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{e:#}"));
                 return;
             }
             match origin {

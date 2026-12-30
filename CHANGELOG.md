@@ -37,6 +37,12 @@ with it, and a lead programmer read the code. Nearly everything they ran into is
 - If an ffmpeg that was started in advance fails, the ordinary way takes over
 - **Jumping in a video could take 20 seconds** when that video had been slow to open once. CamTux read through
   everything up to the new place; now it starts there ([#4](https://github.com/Triwarr/camtux/issues/4))
+- On a slow computer, a recording with click sounds made the whole mix start the slow way
+- An autosave or export that fails now gives the real reason, also in the log (without names of files). The log says for
+  each video how it was opened and how long its first picture took
+- A file that couldn't be looked into for a moment was remembered as an ordinary one: an HDR video could stay grey
+- **Mac:** Esc in "Choose on the screen…" leaves the area as it was, and an area that only gets an even size isn't
+  reported as moved to another screen
 
 ## 0.17.5 — 2026-12-30
 

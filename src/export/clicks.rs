@@ -56,6 +56,11 @@ pub fn clicks_dir() -> std::path::PathBuf {
         .join("clicks")
 }
 
+/// Is this one of the click sounds CamTux has made?
+pub fn is_click(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e == "mka") && path.parent() == Some(clicks_dir().as_path()) && !path.to_string_lossy().contains(['\n', '\r'])
+}
+
 /// Remove click windows unused for 30 days, interrupted builds, and tracks
 /// in older formats.
 pub fn prune_clicks() {

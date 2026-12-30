@@ -75,6 +75,16 @@ fn on_one_screen(p: Part, screens: &[Part]) -> Part {
     (p.0.clamp(s.0, s.0 + (s.2 - w) as i32), p.1.clamp(s.1, s.1 + (s.3 - h) as i32), w, h)
 }
 
+/// What is said about an area that became another one.
+#[cfg(any(test, target_os = "macos"))]
+fn told(was: Part, is: Part) -> &'static str {
+    if (was.0, was.1, was.2 & !1, was.3 & !1) == is {
+        "The area is one pixel smaller now: a video needs an even width and height."
+    } else {
+        "A Mac records one screen: the area was moved onto one."
+    }
+}
+
 /// What is under the pointer at `p`, for a frame that is seen at `f`.
 fn hold_at(f: Rect, p: Pos2) -> Hold {
     let near = (f.width().min(f.height()) / 3.0).clamp(4.0, 9.0);
@@ -190,7 +200,7 @@ impl App {
             let fits = on_one_screen((x, y, w, h), &screens);
             if fits != (x, y, w, h) {
                 self.rec_settings.region = record::Region::Area(fits.0, fits.1, fits.2, fits.3);
-                self.status = "A Mac records one screen: the area was moved onto one.".into();
+                self.status = told((x, y, w, h), fits).into();
             }
         }
     }
@@ -364,15 +374,17 @@ impl App {
             self.rec_dialog = true;
         }
         match end {
-            Some(true) => self.rec_settings.region = record::Region::Area(pick.part.0, pick.part.1, pick.part.2, pick.part.3),
+            Some(true) => {
+                self.rec_settings.region = record::Region::Area(pick.part.0, pick.part.1, pick.part.2, pick.part.3);
+                #[cfg(target_os = "macos")]
+                self.area_on_one_screen();
+            }
             Some(false) => {}
             None => {
                 self.area_pick = Some(pick);
                 return;
             }
         }
-        #[cfg(target_os = "macos")]
-        self.area_on_one_screen();
         self.restore_window = true;
     }
 }
@@ -394,6 +406,15 @@ mod tests {
         assert_eq!(dragged(Hold::Move, f, (500, 500), (-1000, 500), (-1920, 0, 5760, 2160)), (-1400, 100, 1920, 1080));
         // one that is larger than everything stays at the corner
         assert_eq!(dragged(Hold::Move, (0, 0, 5000, 3000), (10, 10), (300, 300), ALL), (0, 0, 5000, 3000));
+    }
+
+    #[test]
+    fn an_area_that_became_another_one_says_why() {
+        let screens = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        for (was, word) in [((100, 100, 801, 601), "even"), ((1800, 100, 800, 600), "moved"), ((1800, 100, 801, 601), "moved")] {
+            let is = on_one_screen(was, &screens);
+            assert!(is != was && told(was, is).contains(word), "{was:?} {is:?}");
+        }
     }
 
     #[test]

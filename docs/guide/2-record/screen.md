@@ -9,6 +9,8 @@
 2. **What** (1): choose a screen, or **An area** to record only a part. How that works is under **Record a part of the screen** below.
 3. Choose what else to record: your **microphone** (2), the **sound of the computer** (3), and your **camera** (4).
 4. **Countdown** (5) is the time you have before it starts.
+   A slow microphone can need a second or two more to wake up: the picture waits for it, so begin to talk a moment after the
+   countdown.
 5. Click **Start recording** (6).
 
 To stop, press **Ctrl+Shift+F9** in any program (on a Mac **Shift+Cmd+2**), or click the red button in CamTux.

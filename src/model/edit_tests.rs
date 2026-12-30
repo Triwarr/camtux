@@ -264,6 +264,10 @@ fn random_edits_keep_a_project_whole() {
         let (mut p, _) = recording();
         p.add_track();
         texts(&mut p, &[(3, 1.0, 3.0), (3, 6.0, 2.0), (3, 9.0, 4.0), (0, 22.0, 3.0), (1, 24.0, 2.0)]);
+        for (id, time, scale) in [(9001, 3.0, 2.0), (9002, 8.0, 1.0), (9003, 14.0, 1.5)] {
+            p.zooms.push(ZoomKey { id, time, ramp: 0.6, scale, cx: 500.0, cy: 400.0, auto: false });
+        }
+        p.markers.push(Marker { id: 9004, time: 11.0, name: "m".into() });
         for _ in 0..40 {
             let all: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
             if all.is_empty() {
@@ -325,12 +329,27 @@ fn random_edits_keep_a_project_whole() {
                 }
             }
             // titles are at the same moment of their video, when that is there
+            let cards = before.cards();
             if along {
-                for c in before.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_none() && !some.contains(&c.id)) {
+                for c in before.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_none() && !some.contains(&c.id) && !cards.contains(&c.id)) {
                     let Some(m) = before.main_at(c.start) else { continue };
                     let (Some(now), Some(n)) = (p.clip(c.id), p.clip(m.id)) else { continue };
                     let want = n.start + (m.src_at(c.start) - n.src_in) / n.speed;
-                    assert!((now.start - want).abs() < 1e-3 || want > n.end() - 1e-3, "step {what}: a title is at {}, its moment at {want}", now.start);
+                    assert!((now.start - want).abs() < 1e-3 || want > n.end() - 1e-3 || want < n.start - 1e-3, "step {what}: a title is at {}, its moment at {want}", now.start);
+                }
+            }
+            // so are zooms and markers; and title cards stay on their track
+            if along {
+                for (id, t) in before.zooms.iter().map(|z| (z.id, z.time)).chain(before.markers.iter().map(|m| (m.id, m.time))) {
+                    let Some(m) = before.main_at(t) else { continue };
+                    let now = p.zooms.iter().map(|z| (z.id, z.time)).chain(p.markers.iter().map(|m| (m.id, m.time))).find(|x| x.0 == id).map(|x| x.1);
+                    let Some(n) = p.clip(m.id) else { continue };
+                    let want = n.start + (m.src_at(t) - n.src_in) / n.speed;
+                    assert!(now.is_some_and(|x| (x - want).abs() < 1e-3) || want > n.end() - 1e-3 || want < n.start - 1e-3, "step {what}: a mark is at {now:?}, its moment at {want}");
+                }
+                for c in cards.iter().filter(|c| !some.contains(c)) {
+                    let track = |p: &Project| p.find_clip(*c).map(|x| x.0);
+                    assert!(track(&p).is_none() || track(&p) == track(&before), "step {what}: a title card changed tracks");
                 }
             }
             p.tidy_groups();
@@ -562,6 +581,67 @@ fn nothing_comes_loose_from_its_recording() {
     p.zooms[0].time = 5.0;
     p.ripple_delete_several(&[b]);
     assert!(p.zoom_at(9.9).0 > 1.9 && p.zoom_at(10.1).0 < 1.01);
+}
+
+/// Title cards between the clips are clips like the others, and a section
+/// that goes takes its zoom with it, not that of the next one.
+#[test]
+fn cards_and_zooms_after_a_deleted_section() {
+    let setup = || {
+        let mut p = Project::default();
+        p.add_track();
+        p.add_track();
+        for (id, kind) in [(1, MediaKind::Video), (2, MediaKind::Image)] {
+            p.media.push(MediaItem { id, path: format!("/r/{id}").into(), kind, duration: 200.0, width: 1920, height: 1080, has_audio: false, cursor_log: None, cursor_layer: false });
+        }
+        p
+    };
+    let put = |p: &mut Project, m: Id, start: f64, dur: f64, src: f64| {
+        let mut c = p.make_clip(ClipContent::Media { media_id: m }, start, dur);
+        c.src_in = src;
+        let id = c.id;
+        p.tracks[0].clips.push(c);
+        p.tracks[0].sort();
+        id
+    };
+    let at = |p: &Project, ids: &[Id]| ids.iter().map(|i| p.find_clip(*i).map(|(t, c)| (t, p.tracks[t].clips[c].start))).collect::<Vec<_>>();
+    let zoom = |id, time, scale| ZoomKey { id, time, ramp: 0.6, scale, cx: 500.0, cy: 400.0, auto: true };
+    // a zoom out right at the end of what goes: the next one isn't zoomed
+    for next in [None, Some(20.0)] {
+        let mut p = setup();
+        let [_, b, _] = [0.0, 10.0, 20.0].map(|t| put(&mut p, 1, t, 10.0, t * 2.0));
+        p.zooms = vec![zoom(900, 13.0, 1.8), zoom(901, next.map_or(20.0, |_| 16.0), 1.0)];
+        if let Some(t) = next {
+            p.zooms.push(zoom(902, t, 2.0));
+        }
+        assert_eq!(p.ripple_delete_several(&[b]), Closed::All);
+        assert!((p.zoom_at(11.0).0 - if next.is_some() { 2.0 } else { 1.0 }).abs() < 0.01 && p.zoom_at(9.9).0 < 1.01, "{next:?} {:?}", p.zooms);
+    }
+    // a title card goes: what is about the recording after it stays with it
+    let mut p = setup();
+    let card = texts(&mut p, &[(0, 0.0, 5.0)])[0];
+    let v = put(&mut p, 1, 5.0, 20.0, 0.0);
+    let cap = texts(&mut p, &[(2, 9.0, 2.0)])[0];
+    p.zooms = vec![zoom(900, 12.0, 2.0)];
+    assert_eq!(p.ripple_delete_several(&[card]), Closed::All);
+    assert_eq!((at(&p, &[v, cap]), p.zooms[0].time), (vec![Some((0, 0.0)), Some((2, 4.0))], 7.0));
+    // a card stays in its place between the clips
+    let base = || {
+        let mut p = setup();
+        let pic = put(&mut p, 2, 0.0, 5.0, 0.0);
+        let card = texts(&mut p, &[(0, 5.0, 3.0)])[0];
+        let v = put(&mut p, 1, 8.0, 20.0, 0.0);
+        (p, [pic, card, v])
+    };
+    let (mut p, ids) = base();
+    assert_eq!(p.ripple_delete_several(&ids[..1]), Closed::All);
+    assert_eq!(at(&p, &ids[1..]), [Some((0, 0.0)), Some((0, 3.0))]);
+    let (p, ids) = base();
+    let q = p.fit_between(ids[2], 0, 0.0).unwrap().1;
+    assert_eq!(at(&q, &ids), [Some((0, 20.0)), Some((0, 25.0)), Some((0, 0.0))]);
+    let (mut p, ids) = base();
+    p.remove_clip(ids[0]);
+    assert!(p.close_gap(0, (0.0, 5.0)) == Some(true) && at(&p, &ids[1..]) == [Some((0, 0.0)), Some((0, 3.0))]);
 }
 
 /// 2000 captions, all of them dragged: no waiting.

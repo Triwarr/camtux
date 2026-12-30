@@ -47,8 +47,8 @@ fn draw_with(hands: usize, p: &Project, from: f64, n: u64, w: u32, to: &mut dyn 
         }
         let (work, todo) = sync_channel::<(u64, Given)>(hands);
         let todo = Arc::new(Mutex::new(todo));
-        // (None: something went wrong with it)
-        let (done, drawn) = channel::<(u64, Option<Pixmap>)>();
+        // (or what went wrong with it)
+        let (done, drawn) = channel::<(u64, Result<Pixmap, String>)>();
         for _ in 0..hands {
             let (todo, done, images) = (todo.clone(), done.clone(), images.clone());
             s.spawn(move || {
@@ -57,8 +57,12 @@ fn draw_with(hands: usize, p: &Project, from: f64, n: u64, w: u32, to: &mut dyn 
                 loop {
                     let next = todo.lock().unwrap_or_else(|e| e.into_inner()).recv();
                     let Ok((i, given)) = next else { break };
-                    let pm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.draw_given(p, at(i), w, given))).ok();
-                    let bad = pm.is_none();
+                    let pm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        #[cfg(test)]
+                        assert!(p.markers.iter().all(|m| m.name != "break here" || at(i) < m.time), "made to break");
+                        r.draw_given(p, at(i), w, given)
+                    })).map_err(|e| crate::log::said(&*e));
+                    let bad = pm.is_err();
                     if done.send((i, pm)).is_err() || bad {
                         break;
                     }
@@ -77,8 +81,8 @@ fn draw_with(hands: usize, p: &Project, from: f64, n: u64, w: u32, to: &mut dyn 
                             break;
                         }
                     }
-                    Err(_) => {
-                        let _ = done.send((i, None));
+                    Err(e) => {
+                        let _ = done.send((i, Err(crate::log::said(&*e))));
                         break;
                     }
                 }
@@ -92,13 +96,14 @@ fn draw_with(hands: usize, p: &Project, from: f64, n: u64, w: u32, to: &mut dyn 
                     break pm;
                 }
                 match drawn.recv() {
-                    Ok((k, Some(pm))) => {
+                    Ok((k, Ok(pm))) => {
                         early.insert(k, pm);
                     }
                     // (the threads end by themselves: nobody frees them)
-                    _ => {
+                    bad => {
                         drop(free);
-                        panic!("the picture at {:.2} s could not be drawn", at(i));
+                        let (k, why) = bad.map_or_else(|_| (i, "it stopped by itself".into()), |(k, r)| (k, r.err().unwrap_or_default()));
+                        panic!("the picture at {:.2} s could not be drawn: {why}", at(k));
                     }
                 }
             };
@@ -165,6 +170,11 @@ mod tests {
             let bad: Vec<usize> = (0..58).filter(|i| one[*i] != many[*i]).collect();
             assert!(bad.is_empty() && many.len() == 58, "{hands} hands: {bad:?}");
         }
+        // one that can't be drawn says which and why
+        let mut q = p.clone();
+        q.markers.push(Marker { id: 901, time: 0.5, name: "break here".into() });
+        let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw_with(3, &q, 0.0, 58, 480, &mut |_, _| true))).unwrap_err();
+        assert_eq!(crate::log::said(&*e), "the picture at 0.50 s could not be drawn: made to break");
         // stopped in the middle, and nobody waits for anybody
         let mut n = 0;
         draw_with(4, &p, 0.0, 1000, 480, &mut |_, _| {

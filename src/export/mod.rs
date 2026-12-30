@@ -155,7 +155,12 @@ pub fn start_export(p: Project, out: PathBuf, kind: ExportKind, range: Option<(f
         let from = std::time::Instant::now();
         crate::log::note(format!("export starts: {} of {:.0} s, {}×{} at {} fps", kind.ext(), range.map_or(p.duration(), |r| r.1 - r.0), (p.width as f32 * scale) as u32, (p.height as f32 * scale) as u32, p.fps));
         let r = export_to(&p, &out, kind, range, scale, loudness, &j);
-        crate::log::note(format!("export {} after {:.0} s", if r.is_ok() { "done" } else if j.cancelled() { "cancelled" } else { "failed" }, from.elapsed().as_secs_f64()));
+        let how = match &r {
+            Ok(_) => "done".into(),
+            Err(_) if j.cancelled() => "cancelled".into(),
+            Err(e) => format!("failed ({})", crate::log::nameless(e)),
+        };
+        crate::log::note(format!("export {how} after {:.0} s", from.elapsed().as_secs_f64()));
         // (cancelled when it was just finished: it is finished)
         let r = if r.is_err() && j.cancelled() { Err(CANCELLED.into()) } else { r };
         if let Ok(mut e) = j.ended.lock() {
@@ -201,10 +206,9 @@ pub fn export_to(
     let r = match r {
         Ok(Ok(())) if !job.cancelled() => put_in_place(&tmp, out),
         Ok(Ok(())) => Err(CANCELLED.into()),
-        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Err(e)) => Err(format!("{e:#}")),
         Err(e) => {
-            let why = e.downcast_ref::<String>().map(String::as_str).or_else(|| e.downcast_ref::<&str>().copied()).unwrap_or("no reason given");
-            crate::log::note(format!("export broke off: {why}"));
+            let why = crate::log::said(&*e);
             Err(format!("internal error while exporting: {why} (please report it)"))
         }
     };

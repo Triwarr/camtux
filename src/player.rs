@@ -308,6 +308,9 @@ fn feed_part(p: &Part, mut at: i64, end: i64, rate: u32, me: &Turn) -> bool {
             crate::system::spawn_helper(c).ok()
         };
         let waited = crate::warm::which_sound(&p.graph).and_then(|w| crate::warm::start(&crate::warm::sound(rate), &w));
+        if crate::warm::needed() {
+            crate::log::note(format!("the sound was {}", if waited.is_some() { "started in advance" } else { "started for it" }));
+        }
         // (one that was started in advance and gives nothing at all: the
         // ordinary way, once)
         let (from, again) = (at, waited.is_some());

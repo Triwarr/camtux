@@ -71,7 +71,12 @@ impl Renderer {
                 // slow because the computer was busy says nothing about now)
                 self.startup.retain(|k, _| k.0 != d.src);
                 self.startup.insert((d.src.clone(), d.w, d.h), ms as f64 / 1000.0);
-                crate::log::slow("opening a video", std::time::Duration::from_millis(ms as u64), 1.0);
+                // (the first ones always, so that there is something to
+                // compare with; then those that take long)
+                static SAID: AtomicU32 = AtomicU32::new(0);
+                if ms > 300 || SAID.fetch_add(1, Ordering::Relaxed) < 20 {
+                    crate::log::note(format!("the first picture of a video ({}) came after {:.2} s", d.how(), ms as f64 / 1000.0));
+                }
                 d.first_after.store(1, Ordering::Relaxed);
             }
         }

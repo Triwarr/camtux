@@ -156,7 +156,7 @@ pub fn let_go() {
 
 /// One that will show a video through `filter`.
 pub fn picture(filter: &str) -> Order {
-    let a = ["-copyts", "-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe,crypto,data", "-i", "pipe:0", "-an", "-sn", "-vf", filter, "-f", "rawvideo", "-"];
+    let a = ["-copyts", "-f", "concat", "-safe", "0", "-protocol_whitelist", crate::media::PROTOCOLS, "-i", "pipe:0", "-an", "-sn", "-vf", filter, "-f", "rawvideo", "-"];
     Order { args: a.iter().map(|s| s.to_string()).collect(), preview: true }
 }
 
@@ -204,7 +204,9 @@ pub fn which_sound(g: &crate::export::AudioGraph) -> Option<String> {
             return None;
         }
         let (from, secs) = (from.to_str()?, secs.to_str()?);
-        let (path, begins) = plain(Path::new(path), &["mp4", "mov", "m4v", "m4a", "wav", "mp3", "flac", "ogg", "opus", "mkv", "webm"])?;
+        // (CamTux's own click sounds begin at 0)
+        let click = Path::new(path).to_str().filter(|_| crate::export::is_click(Path::new(path))).map(|p| (p, 0.0));
+        let (path, begins) = click.or_else(|| plain(Path::new(path), &["mp4", "mov", "m4v", "m4a", "wav", "mp3", "flac", "ogg", "opus", "mkv", "webm"]))?;
         // (its times are those in the file)
         let zero = from.parse::<f64>().ok()? + begins;
         let was = format!("[{i}:a]");

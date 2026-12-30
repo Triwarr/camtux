@@ -88,6 +88,15 @@ fn click_only_export_with_an_empty_first_piece_finishes() {
     let graph = audio_graph(&p, 0.0, 4.0, 0);
     MAY_BLOCK.with(|b| b.set(false));
     assert_eq!(graph.inputs.iter().filter(|a| a.to_string_lossy().ends_with(".mka")).count(), 1, "only the piece with a click gets an input");
+    // it goes into the mix of one that was started in advance, too, and
+    // sounds the same there
+    let warm = crate::warm::which_sound(&graph).expect("the click keeps the sound from starting quickly");
+    let sound = |inputs: &[std::ffi::OsString], filter: &str| {
+        let o = media::ffmpeg().args(inputs).args(["-filter_complex", filter, "-map", "[aout]", "-f", "s16le", "-ar", "48000", "-ac", "2", "-"]).output().unwrap();
+        o.stdout.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as i32).collect::<Vec<_>>()
+    };
+    let (a, b) = (sound(&[], &warm), sound(&graph.inputs, &graph.filter));
+    assert!(a.len() == b.len() && a.iter().any(|s| s.abs() > 500) && a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 50), "{} and {} samples", a.len(), b.len());
     // an MP4 too (video + click-only audio)
     let out = dir.join("h2.mp4");
     let (tx, rx) = std::sync::mpsc::channel();
