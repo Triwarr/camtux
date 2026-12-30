@@ -141,7 +141,9 @@ impl Bind {
             Key::Delete => "Del",
             Key::OpenBracket => "[",
             Key::CloseBracket => "]",
-            k => k.name(),
+            // (as a sign it would look like the one between keys)
+            Key::Plus => "Plus",
+            k => k.symbol_or_name(),
         })
     }
     /// In menus and hints on this system: "Ctrl+Shift+S", "⇧⌘S" on a Mac.
@@ -193,7 +195,9 @@ pub fn hint(text: &str) -> String {
 /// What a key press does. The one with the most of Ctrl, Shift and Alt wins:
 /// Ctrl+Shift+S isn't Ctrl+S.
 pub fn meant(mods: Modifiers, key: Key) -> Option<&'static Action> {
-    let fits = |b: &Bind| b.key == key && mods.matches_logically(b.mods);
+    // (some keyboards need Shift or Alt to type a bracket or a comma)
+    let sign = matches!(key, Key::OpenBracket | Key::CloseBracket | Key::OpenCurlyBracket | Key::CloseCurlyBracket | Key::Comma | Key::Period | Key::Semicolon | Key::Colon | Key::Slash | Key::Backslash | Key::Pipe | Key::Questionmark | Key::Exclamationmark | Key::Plus | Key::Minus | Key::Equals | Key::Quote | Key::Backtick);
+    let fits = |b: &Bind| b.key == key && mods.command == b.mods.command && (sign && mods.matches_logically(b.mods) || (mods.shift, mods.alt) == (b.mods.shift, b.mods.alt));
     let best = ACTIONS.iter().filter_map(|a| of(a.id).iter().filter(|b| fits(b)).map(|b| b.many()).max().map(|n| (n, a))).max_by_key(|x| x.0).map(|x| x.1);
     // (the Mac's own Edit menu sends these, whatever was chosen here)
     best.or_else(|| ACTIONS.iter().filter(|a| cfg!(target_os = "macos") && ["undo", "redo", "cut", "copy", "paste", "all"].contains(&a.id)).find(|a| usual(a.id).iter().any(fits)))
@@ -310,6 +314,10 @@ mod tests {
         assert_eq!(hint("Play ({play}). {play} again stops."), "Play. \"Play / pause\" again stops.");
         // back: only when nothing else has it now
         assert!(!usual_again("play") && usual_again("marker") && usual_again("play") && does("Space") == Some("play"));
+        // Shift+Del isn't Del, also when it does nothing any more
+        choose("rippledel", Some(b("Ctrl+Backspace")));
+        assert_eq!((does("Shift+Delete"), does("Ctrl+Backspace"), does("Shift+S")), (None, Some("rippledel"), None));
+        assert_eq!((does("Shift+OpenBracket"), parse("Ctrl+Comma").unwrap().plain().as_str()), (Some("prevmarker"), "Ctrl+,"));
         // with Shift it is another one, also when one of the two is new
         choose("freeze", Some(b("Ctrl+Shift+E")));
         assert_eq!((does("Ctrl+E"), does("Ctrl+Shift+E")), (Some("export"), Some("freeze")));

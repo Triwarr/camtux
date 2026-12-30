@@ -170,6 +170,9 @@ pub struct Take {
 pub struct RecordedFiles {
     pub dir: PathBuf,
     pub takes: Vec<Take>,
+    /// Seconds after the first one began when the countdown was over. What
+    /// is before that isn't shown.
+    pub begins: f64,
     /// What went wrong on the way.
     pub troubles: Vec<String>,
 }
@@ -204,6 +207,9 @@ struct Times {
     /// The same for the log of shortcuts.
     #[serde(default)]
     keys: Option<f64>,
+    /// See [`RecordedFiles::begins`].
+    #[serde(default)]
+    begins: f64,
 }
 
 impl Times {
@@ -276,13 +282,15 @@ pub fn unfinished(root: &Path) -> (Vec<RecordedFiles>, bool) {
             if let Some(began) = times.cursor {
                 cursor_for_each(&d, &takes, began);
             }
+            let times_begin = if times.begins.is_finite() { times.begins.clamp(0.0, 60.0) } else { 0.0 };
             if let Some(began) = times.keys {
                 crate::keys::for_each(&d, &screens_of(&takes), began);
             }
             if times.cursor.is_some() || times.keys.is_some() {
                 Times { cursor: None, keys: None, ..times }.write(&d);
             }
-            Some(RecordedFiles { dir: d, takes, troubles: vec![] })
+            let begins = times_begin;
+            Some(RecordedFiles { dir: d, takes, begins, troubles: vec![] })
         })
         .collect();
     (found, busy)
@@ -482,6 +490,8 @@ pub struct Recording {
     /// Notes the shortcuts, when that was asked for.
     keys: Option<crate::keys::Listener>,
     pub started: Instant,
+    /// The countdown was over (see [`RecordedFiles::begins`]).
+    go: Option<Instant>,
     pub files: RecordedFiles,
     pub warnings: Vec<String>,
     _awake: crate::system::Awake,
@@ -601,6 +611,7 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, mut plan
         cursor: None,
         keys: None,
         started: Instant::now(),
+        go: None,
         files: RecordedFiles { dir: dir.clone(), ..Default::default() },
         warnings,
         _awake: crate::system::Awake::new("Recording"),
@@ -1476,46 +1487,6 @@ pub fn pictures_of_screens() -> Result<Vec<DesktopPicture>, String> {
 /// Start everything. When the quick ways of recording a large screen don't
 /// work after all, once more the plain way.
 pub fn start(settings: &RecordSettings) -> Result<Recording> {
-    let r = start_twice(settings);
-    rest();
-    r
-}
-
-/// Listens to the microphone during the countdown: some take seconds to wake
-/// up, and whoever talks right at "0" would lose the first words. What it
-/// hears is kept nowhere.
-static AWAKE: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
-
-pub fn wake(settings: &RecordSettings) {
-    // (without a countdown there is no time for it; and ffmpeg, where there
-    // is no `parec`, wants a file)
-    #[cfg(target_os = "linux")]
-    let can = crate::sound_in::have_parec();
-    #[cfg(not(target_os = "linux"))]
-    let can = true;
-    let Some(mic) = settings.mic.as_ref().filter(|_| settings.countdown > 0 && can && !cfg!(test)) else { return };
-    let mut c = audio_cmd("mic", mic, Path::new(crate::sound_in::NOWHERE));
-    c.stderr(Stdio::null());
-    if let Ok(c) = crate::system::spawn_tied(c) {
-        let old = AWAKE.lock().unwrap_or_else(|e| e.into_inner()).replace(c);
-        old.into_iter().for_each(enough);
-    }
-}
-
-fn enough(mut c: Child) {
-    let _ = c.kill();
-    let _ = c.wait();
-}
-
-/// It needn't be kept awake any more: the recording listens itself, or there
-/// won't be one.
-pub fn rest() {
-    if let Some(c) = AWAKE.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        enough(c);
-    }
-}
-
-fn start_twice(settings: &RecordSettings) -> Result<Recording> {
     start_with(settings, false).or_else(|e| {
         let (w, h) = settings.region.area().map_or((9999, 9999), |a| (a.2, a.3));
         if !settings.record_screen || (cfg!(not(windows)) && screen::plain(w, h, settings.fps).name == screen::best(w, h, settings.fps).name) {
@@ -1575,6 +1546,28 @@ fn finalize_mp4(path: &Path) {
 }
 
 impl Recording {
+    /// Does everything really run: is there a picture, and does the
+    /// microphone hear something? (Or it isn't going to, by the look of it.)
+    pub fn runs(&self) -> bool {
+        let on = |p: &Proc| p.over || p.file.is_none() || p.first().is_some() && !(p.source == Some(Source::Microphone) && p.monitor.as_ref().is_some_and(|m| m.asleep.load(Ordering::Relaxed)));
+        self.started.elapsed() > Duration::from_secs(6) || self.procs.iter().all(on)
+    }
+
+    /// The countdown is over: what people see begins at this moment.
+    pub fn go(&mut self, at: Instant) {
+        self.go = Some(at);
+        self.noted = None;
+    }
+
+    fn begins(&self, first: Instant) -> f64 {
+        self.go.map_or(0.0, |g| between(g, first).max(0.0))
+    }
+
+    /// How long it is, as people count: from the end of the countdown.
+    pub fn shown_length(&self) -> Duration {
+        self.length().saturating_sub(self.go.map_or(Duration::ZERO, |g| g.saturating_duration_since(self.began())))
+    }
+
     /// When what is being recorded began: the first picture or sound.
     pub fn began(&self) -> Instant {
         self.procs.iter().filter_map(Proc::first).min().unwrap_or(self.started)
@@ -1589,7 +1582,7 @@ impl Recording {
         }
         news.over = self.lost_screen;
         let began = self.began();
-        let at = fmt_secs(self.length().as_secs());
+        let at = fmt_secs(self.shown_length().as_secs());
         for p in self.procs.iter_mut().filter(|p| !p.over) {
             if !matches!(p.child.try_wait(), Ok(Some(_))) {
                 continue;
@@ -1732,6 +1725,7 @@ impl Recording {
             files: recorded().filter_map(|p| Some((name(p)?, between(p.start_time(), first)))).collect(),
             cursor: self.cursor.as_ref().map(|c| between(c.2, first)),
             keys: self.keys.as_ref().map(|k| between(k.t0, first)),
+            begins: self.begins(first),
         }
         .write(&self.files.dir);
     }
@@ -1762,6 +1756,7 @@ impl Recording {
         // align streams by when their first sample arrived
         let recorded: Vec<&Proc> = self.procs.iter().filter(|p| p.file.is_some()).collect();
         let first = recorded.iter().map(|p| p.start_time()).min();
+        let begins = first.map_or(0.0, |f| self.begins(f));
         let (mut takes, mut parts) = (vec![], vec![]);
         for p in recorded {
             if let (Some(f), Some(first), Some(source)) = (&p.file, first, p.source) {
@@ -1771,6 +1766,7 @@ impl Recording {
             }
         }
         self.procs.clear();
+        self.files.begins = begins;
         std::thread::scope(|s| {
             for t in &takes {
                 if t.file.extension().is_some_and(|e| e == "mp4") && !finished.contains(&t.file) {
@@ -1804,7 +1800,7 @@ impl Recording {
         // (from here on the log is right, should the program end now)
         if self.files.dir.join(UNFINISHED).is_file() {
             let name = |t: &Take| t.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            Times { files: takes.iter().map(|t| (name(t), t.offset)).collect(), cursor: None, keys: None }.write(&self.files.dir);
+            Times { files: takes.iter().map(|t| (name(t), t.offset)).collect(), cursor: None, keys: None, begins: self.files.begins }.write(&self.files.dir);
         }
         #[cfg(target_os = "linux")]
         drop(self.portal.take());

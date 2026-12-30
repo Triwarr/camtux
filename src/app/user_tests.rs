@@ -929,7 +929,7 @@ fn a_recording_arrives_whole() {
     u.a.rec_settings.fps = 60;
     let before = u.a.project.clone();
     // (the microphone began 0.4 s before the screen, the system 0.1 after)
-    u.a.import_recording(RecordedFiles { dir: d.clone(), takes: vec![take(Source::Microphone, &mic, 0.0, 1.0002), take(Source::Screen, &screen, 0.4, 1.0), take(Source::System, &sys, 0.5, 1.0), take(Source::Screen, &again, 5.0, 1.0)], troubles: vec!["Screen stopped".into()] });
+    u.a.import_recording(RecordedFiles { dir: d.clone(), takes: vec![take(Source::Microphone, &mic, 0.0, 1.0002), take(Source::Screen, &screen, 0.4, 1.0), take(Source::System, &sys, 0.5, 1.0), take(Source::Screen, &again, 5.0, 1.0)], begins: 0.0, troubles: vec!["Screen stopped".into()] });
     assert!(u.a.recording_busy());
     let t = Instant::now();
     while u.a.recording_busy() && t.elapsed().as_secs() < 20 {
@@ -1797,7 +1797,7 @@ fn export_presets_of_ones_own() {
     // the same height for every project
     let tall = Project { width: 1080, height: 1920, ..Default::default() };
     assert!((d.size(&tall) - 720.0 / 1080.0).abs() < 1e-6 && (d.size(&Project { width: 3840, height: 2160, ..Default::default() }) - 1.0 / 3.0).abs() < 1e-6);
-    assert!(matches!(ExportDialog { fit_mb: 16, ..d.clone() }.kind(), ExportKind::Fit { bytes: 16_000_000 }));
+    assert!(matches!(ExportDialog { fit_mb: 16, ..d.clone() }.kind(), ExportKind::Fit { bytes: 16_000_000, most: 720 }));
     let _ = u.a.export_presets.remove("School");
     // what an older CamTux remembered: the same comes out of it
     for p in export::Preset::ALL {
@@ -1856,9 +1856,50 @@ fn a_first_recording_in_a_size_of_ones_own() {
         u.a.project.resize_canvas(1080, 1920);
         u.a.own_size = own;
         let take = record::Take { source: record::Source::Screen, file: v.clone(), offset: 0.0, speed: 1.0 };
-        u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take, media::probe(&v, 1).map_err(|e| e.to_string()))], fps: 30 });
+        u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take, media::probe(&v, 1).map_err(|e| e.to_string()))], begins: 0.0, fps: 30 });
         assert_eq!((u.a.project.width, u.a.project.height), if own { (1080, 1920) } else { (640, 360) });
         assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 1);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What was recorded during the countdown is there, but not shown: picture
+/// and sound begin together where it was over.
+#[test]
+fn a_recording_begins_where_the_countdown_ends() {
+    let dir = std::env::temp_dir().join(format!("camtux-begins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (v, a) = (dir.join("screen.mp4"), dir.join("mic.wav"));
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=red:s=640x360:r=30:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "sine=d=7"]).arg(&a).status().unwrap().success());
+    let mut u = User::new();
+    let take = |source, file: &PathBuf, offset| (record::Take { source, file: file.clone(), offset, speed: 1.0 }, media::probe(file, 1).map_err(|e| e.to_string()));
+    u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![take(record::Source::Microphone, &a, 0.0), take(record::Source::Screen, &v, 0.9)], begins: 2.0, fps: 30 });
+    let mut got: Vec<(f64, f64, f64)> = u.a.project.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start, c.src_in, c.end())).collect();
+    got.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(got.len(), 2);
+    for (g, w) in got.iter().zip([(0.0, 1.1, 4.9), (0.0, 2.0, 5.0)]) {
+        assert!((g.0 - w.0).abs() < 0.02 && (g.1 - w.1).abs() < 0.02 && (g.2 - w.2).abs() < 0.1, "{got:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another folder for working files: the old one is remembered, so that it is
+/// emptied at the next start.
+#[test]
+fn the_old_working_folder_is_remembered() {
+    let mut u = User::new();
+    let d = std::env::temp_dir().join(format!("camtux-workdir-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    u.a.settings = Some(settings::Page::General);
+    u.wait(3);
+    assert!(u.a.cache_left.is_none());
+    media::work_folder(&d).unwrap();
+    u.a.cache_dir = Some(d.clone());
+    u.wait(2);
+    assert_eq!(u.a.cache_left, Some(media::cache_dir()));
+    u.a.cache_dir = None;
+    u.wait(2);
+    assert!(u.a.cache_left.is_none());
+    let _ = std::fs::remove_dir_all(&d);
 }

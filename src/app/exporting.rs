@@ -59,7 +59,7 @@ impl ExportDialog {
             YouTube1080 => (18, Some(1080)),
             YouTube4K => (18, Some(2160)),
             Vertical => (19, None),
-            Discord10 | Discord25 => (self.crf, self.short),
+            Discord10 | Discord25 => (self.crf, None),
         };
         // (as loud as those places play everything)
         ExportDialog { kind: 0, crf, short, scale: if p == Vertical { 1.0 } else { self.scale }, fit_mb: p.limit().map_or(0, mb), normalize: true, lufs: -14.0, preset: None, from: Some(p), upright: p == Vertical, ..self.clone() }
@@ -81,7 +81,7 @@ impl ExportDialog {
     }
     pub fn kind(&self) -> ExportKind {
         match self.kind {
-            0 if self.fit_mb > 0 => ExportKind::Fit { bytes: self.fit_mb as u64 * 1_000_000 },
+            0 if self.fit_mb > 0 => ExportKind::Fit { bytes: self.fit_mb as u64 * 1_000_000, most: self.short.unwrap_or(0) },
             0 => ExportKind::Mp4 { crf: self.crf },
             1 => ExportKind::WebM { crf: self.crf + 12 },
             2 => ExportKind::Gif { fps: self.gif_fps },
@@ -104,11 +104,11 @@ pub struct TallShot {
 }
 
 /// What comes of a video that has to stay under so many bytes.
-fn fits(ui: &mut egui::Ui, p: &Project, secs: f64, bytes: u64) {
+fn fits(ui: &mut egui::Ui, p: &Project, secs: f64, bytes: u64, most: u32) {
     let weak = |ui: &mut egui::Ui, s: String| {
         ui.label(RichText::new(s).weak());
     };
-    match export::squeeze(p, secs, bytes) {
+    match export::squeeze(p, secs, bytes, most) {
         Some(s) => {
             ui.label(format!("{} × {}, {} frames per second, {} kbit/s", s.w, s.h, s.fps, s.video_kbps + s.audio_kbps));
             weak(ui, format!("Worked out for {}, so that it stays under {} MB. It is encoded twice to look its best, which takes a little longer.", fmt_time(secs), bytes / 1_000_000));
@@ -155,13 +155,19 @@ impl App {
             }
             if on {
                 ui.add(theme::num(&mut d.fit_mb).range(1..=100_000).suffix(" MB").update_while_editing(false));
+                let name = |s: Option<u32>| s.map_or("the best size".to_string(), |s| if s == 2160 { "4K at most".into() } else { format!("{s}p at most") });
+                egui::ComboBox::from_id_salt("fit-short").width(110.0).selected_text(name(d.short)).show_ui(ui, |ui| {
+                    for s in [None, Some(2160), Some(1440), Some(1080), Some(720), Some(480)] {
+                        ui.selectable_value(&mut d.short, s, name(s));
+                    }
+                });
             }
         });
         if d.fit_mb > 0 {
             let secs = if d.only_range { self.range.map_or(self.project.duration(), |r| r.1 - r.0) } else { self.project.duration() };
             // (only its size counts)
             let (width, height) = if d.upright { (1080, 1920) } else { (self.project.width, self.project.height) };
-            fits(ui, &Project { width, height, fps: self.project.fps, ..Default::default() }, secs, d.fit_mb as u64 * 1_000_000);
+            fits(ui, &Project { width, height, fps: self.project.fps, ..Default::default() }, secs, d.fit_mb as u64 * 1_000_000, d.short.unwrap_or(0));
         }
     }
 

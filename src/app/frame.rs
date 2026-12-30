@@ -75,10 +75,7 @@ impl eframe::App for App {
                 self.close_after_stop = true;
                 self.status = "Finishing the recording before closing…".into();
                 match self.rec_state {
-                    RecState::Countdown(_) => {
-                        record::rest();
-                        self.rec_state = RecState::Idle;
-                    }
+                    RecState::Countdown(_) | RecState::Starting => self.stop_recording(),
                     RecState::Recording(_) => self.stop_recording(),
                     RecState::Idle if self.narration.is_some() => self.stop_narration(),
                     _ => {} // Starting/Stopping: handled when the worker reports back
@@ -161,7 +158,7 @@ impl eframe::App for App {
         );
         // (the taskbar shows it, also while the window is away)
         if let RecState::Recording(r) = &self.rec_state {
-            let s = r.length().as_secs();
+            let s = r.shown_length().as_secs();
             title = if r.paused() { format!("⏸ {:02}:{:02} paused — CamTux", s / 60, s % 60) } else { format!("⏺ {:02}:{:02} — CamTux", s / 60, s % 60) };
         }
         // only when it changes: every window command asks for another frame,

@@ -10,7 +10,7 @@
 3. Or choose yourself. You can also change what a ready-made one has set:
    - **MP4** (2) plays everywhere. When in doubt, choose this one. **WebM** is for websites, **GIF** for a short clip without sound, **MP3** and the others for only the sound.
    - **Better picture – Smaller file** (3): to the right if the file has to be small.
-   - **No larger than** (4): for places that refuse larger files. CamTux works out the best picture that fits.
+   - **No larger than** (4): for places that refuse larger files. CamTux works out the best picture that fits. Beside it you can say how high it may be at most, 720p for example.
    - **Size** (5): 50% is a quarter of the pixels, and a much smaller file. Or choose a height like **720p**: that is the same whatever size your project has.
 4. Click **Choose file and export…** (7).
 

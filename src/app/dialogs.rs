@@ -176,8 +176,15 @@ impl App {
                 egui::Frame::new().fill(Color32::from_black_alpha(200)).corner_radius(24.0).inner_margin(40.0).show(ui, |ui| {
                     ui.set_width(240.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(left.max(1).to_string()).size(120.0).color(Color32::WHITE));
-                        ui.label(RichText::new("Recording starts…  Esc cancels").color(Color32::WHITE));
+                        // (as long as it says something, nothing is lost)
+                        if left > 0 {
+                            ui.label(RichText::new(left.to_string()).size(120.0).color(Color32::WHITE));
+                        } else {
+                            ui.add_space(40.0);
+                            ui.add(egui::Spinner::new().size(64.0).color(Color32::WHITE));
+                            ui.add_space(40.0);
+                        }
+                        ui.label(RichText::new(if left > 0 { "Begin when this is gone.  Esc cancels" } else { "Nearly there: wait a moment…" }).color(Color32::WHITE));
                     });
                 });
             });

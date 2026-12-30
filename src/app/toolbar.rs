@@ -192,7 +192,7 @@ impl App {
                     }
                 }
                 RecState::Recording(r) => {
-                    let (long, paused) = (r.length(), r.paused());
+                    let (long, paused) = (r.shown_length(), r.paused());
                     let secs = long.as_secs();
                     let blink = paused || (long.as_millis() / 500) % 2 == 0;
                     let txt = format!("{}  Stop  {:02}:{:02}", if blink { "⏺" } else { "  " }, secs / 60, secs % 60);

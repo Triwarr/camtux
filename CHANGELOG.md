@@ -15,13 +15,15 @@
   Vertical, and work for every project
 - **The ready-made ones show what they set,** and you can change it: take YouTube 1080p, make the file smaller, and save
   that under your own name. *Upright (9:16)* goes together with every other setting now
-- **No larger than … MB** for an MP4, whatever limit you need, and a size like **720p** that is the same for every
-  project
+- **No larger than … MB** for an MP4, whatever limit you need, together with a height if you like, and a size like
+  **720p** that is the same for every project
 - Choose how often CamTux autosaves, from 5 seconds to 5 minutes
 
 **Better**
-- **The microphone wakes up during the countdown,** so you can talk right at "0". What it hears before that is kept
-  nowhere
+- **Talk as soon as the countdown is gone.** Everything runs already by then, also on a computer where that takes long:
+  the countdown waits for it. Before, up to 1.8 seconds could be missing; now picture and sound begin less than a tenth
+  of a second after CamTux's window disappears. (The last moments of the countdown are in the files, but hidden at the
+  start of the clips.) On Wayland the countdown comes after your desktop's question which screen to share
 - Titles and captions stay with a **photo**, too, when you move, delete or change the order of the pictures of a slide
   show. Before, they only followed videos
 - The Zoom panel says when the last zoom stays until the end of the video

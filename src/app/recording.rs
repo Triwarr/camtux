@@ -23,6 +23,8 @@ pub(super) const RECORDING_BUT: &str = "CamTux is recording, but";
 pub(super) struct Arrived {
     pub(super) dir: PathBuf,
     pub(super) takes: Vec<(record::Take, Result<MediaItem, String>)>,
+    /// See `RecordedFiles`.
+    pub(super) begins: f64,
     pub(super) fps: u32,
 }
 
@@ -37,11 +39,14 @@ pub(super) fn leftovers(root: PathBuf, ctx: egui::Context, secs: u64) -> Receive
     rx
 }
 
+/// So long before the end of the countdown the recorders are started.
+const AHEAD: std::time::Duration = std::time::Duration::from_millis(1800);
+
 impl App {
     /// A recording is under way (or still being stopped and imported):
     /// switching projects now would lose it.
     pub fn recording_busy(&self) -> bool {
-        !matches!(self.rec_state, RecState::Idle) || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop || !self.rec_imports.is_empty() || self.narration.is_some()
+        !matches!(self.rec_state, RecState::Idle) || self.rec_ready.is_some() || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop || !self.rec_imports.is_empty() || self.narration.is_some()
     }
 
     // ------------------------------------------------------------ recording
@@ -109,12 +114,50 @@ impl App {
         }
         self.rec_dialog = false;
         record::prepare(&self.rec_settings);
-        record::wake(&self.rec_settings);
         self.stop_playback();
         self.remember_settings();
         self.rec_troubles.clear();
         self.rec_after = None;
-        self.rec_state = RecState::Countdown(Instant::now() + std::time::Duration::from_secs(self.rec_settings.countdown as u64));
+        // everything runs already when the countdown is over: a microphone can
+        // take a second to wake up, and starting a program five. (On Wayland
+        // the desktop asks its question first, and then it counts.)
+        let long = std::time::Duration::from_secs(self.rec_settings.countdown as u64);
+        let asks = record::is_wayland() && self.rec_settings.record_screen;
+        self.rec_ready = None;
+        self.rec_at = Some(Instant::now() + if asks { Default::default() } else { long.saturating_sub(AHEAD) });
+        self.rec_state = if asks { RecState::Starting } else { RecState::Countdown(Instant::now() + long) };
+    }
+
+    /// The countdown is called off.
+    fn call_off(&mut self) {
+        self.rec_at = None;
+        if let Some(r) = self.rec_ready.take() {
+            std::thread::spawn(move || r.discard());
+        } else if self.rec_rx.is_some() {
+            // (as soon as it runs)
+            self.rec_after = Some(false);
+        }
+        self.rec_state = RecState::Idle;
+        self.status = "Recording cancelled".into();
+        self.restore_window = true;
+    }
+
+    /// The countdown is over, and everything runs.
+    fn go(&mut self, mut rec: Box<record::Recording>, ctx: &egui::Context) {
+        self.rec_troubles = rec.warnings.clone();
+        let goes = self.rec_settings.minimize && self.rec_troubles.is_empty();
+        // (the window's way out isn't part of the video)
+        let out = if !goes { 0 } else if cfg!(target_os = "macos") { 500 } else { 200 };
+        rec.go(Instant::now() + std::time::Duration::from_millis(out));
+        self.rec_state = RecState::Recording(rec);
+        if goes {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        } else if !self.rec_troubles.is_empty() {
+            // something was asked for that isn't being recorded: say so now,
+            // not afterwards
+            self.restore_window = true;
+            self.error = Some(format!("{RECORDING_BUT} not everything you chose:\n\n{}\n\nGo on without it, or stop the recording and try again.", self.rec_troubles.join("\n")));
+        }
     }
 
     /// Have macOS ask what it hasn't asked yet, while CamTux is still to be
@@ -146,7 +189,6 @@ impl App {
         let s = self.rec_settings.clone();
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record::start(&s).map_err(|e| format!("{e:#}")))).unwrap_or_else(|_| Err("internal error".into()));
-            record::rest();
             let _ = tx.send(r);
         });
         self.rec_rx = Some(rx);
@@ -168,13 +210,9 @@ impl App {
                 // back at once: it shows that the recording is being finished
                 self.restore_window = !self.close_after_stop;
             }
-            RecState::Countdown(_) => {
-                record::rest();
-                self.rec_state = RecState::Idle;
-                self.status = "Recording cancelled".into();
-            }
-            // just begun: as soon as it runs
-            RecState::Starting | RecState::Resuming if self.rec_after.is_none() => self.rec_after = Some(true),
+            RecState::Countdown(_) | RecState::Starting => self.call_off(),
+            // just going on: as soon as it runs
+            RecState::Resuming if self.rec_after.is_none() => self.rec_after = Some(true),
             _ => {}
         }
     }
@@ -211,12 +249,8 @@ impl App {
     /// Esc: call off a recording that is about to begin.
     pub(super) fn cancel_recording(&mut self) -> bool {
         match self.rec_state {
-            RecState::Countdown(_) => {
-                self.stop_recording();
-                true
-            }
-            RecState::Starting => {
-                self.rec_after = Some(false);
+            RecState::Countdown(_) | RecState::Starting => {
+                self.call_off();
                 true
             }
             _ => false,
@@ -332,30 +366,18 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
-        if let RecState::Countdown(until) = self.rec_state {
-            if Instant::now() >= until {
-                // the window goes first, so that it isn't in the recording
-                // (on Wayland the desktop asks its question before)
-                let goes = self.rec_settings.minimize && self.rec_settings.record_screen && !record::is_wayland();
-                if goes {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-                self.rec_at = Some(Instant::now() + std::time::Duration::from_millis(if goes { 350 } else { 0 }));
-                self.rec_state = RecState::Starting;
-            }
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
         if self.rec_at.is_some_and(|t| Instant::now() >= t) {
             self.rec_at = None;
-            // (stopping before anything was recorded is calling it off)
-            if self.rec_after.take().is_some() {
-                record::rest();
-                self.rec_state = RecState::Idle;
-                self.status = "Recording cancelled".into();
-                self.restore_window = true;
-            } else {
-                self.launch_recorder();
+            self.launch_recorder();
+        }
+        if let RecState::Countdown(until) = self.rec_state {
+            if Instant::now() >= until
+                && self.rec_ready.as_ref().is_some_and(|r| r.runs())
+                && let Some(r) = self.rec_ready.take()
+            {
+                self.go(r, ctx);
             }
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         if let Some(rx) = &self.rec_rx {
             let r = match rx.try_recv() {
@@ -380,18 +402,12 @@ impl App {
                         }
                     }
                     Ok(rec) => {
-                        let stop = self.close_after_stop || std::mem::take(&mut self.rec_after).is_some();
-                        self.rec_troubles = rec.warnings.clone();
-                        self.rec_state = RecState::Recording(Box::new(rec));
-                        if stop {
-                            self.stop_recording();
-                        } else if !self.rec_troubles.is_empty() {
-                            // something was asked for that isn't being
-                            // recorded: say so now, not afterwards
-                            self.restore_window = true;
-                            self.error = Some(format!("{RECORDING_BUT} not everything you chose:\n\n{}\n\nGo on without it, or stop the recording and try again.", self.rec_troubles.join("\n")));
-                        } else if self.rec_settings.minimize {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        self.rec_ready = Some(Box::new(rec));
+                        match self.rec_state {
+                            // (on Wayland: the question is answered)
+                            RecState::Starting => self.rec_state = RecState::Countdown(Instant::now() + std::time::Duration::from_secs(self.rec_settings.countdown as u64)),
+                            RecState::Countdown(_) => {}
+                            _ => self.call_off(),
                         }
                     }
                     Err(e) => {
@@ -518,7 +534,7 @@ impl App {
             return;
         }
         self.rec_imports = f.takes.iter().map(|t| t.file.clone()).collect();
-        let fps = self.rec_settings.fps;
+        let (fps, begins) = (self.rec_settings.fps, f.begins);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             // (all at the same time: on a busy computer each takes seconds)
@@ -549,7 +565,7 @@ impl App {
                 })
                 .collect();
             let takes = jobs.into_iter().filter_map(|j| j.join().ok()).collect();
-            let _ = tx.send(Arrived { dir: f.dir, takes, fps });
+            let _ = tx.send(Arrived { dir: f.dir, takes, begins, fps });
         });
         self.rec_done = Some(rx);
     }
@@ -578,7 +594,7 @@ impl App {
         // a sound card takes a moment longer to begin: rather than a hole at the
         // start of its track, everything begins with it (what the others have
         // from before is still in their clips)
-        let zero = [Source::Microphone, Source::System].into_iter().filter_map(first).filter(|t| (0.0..=MOMENT).contains(&(t - screen))).fold(screen, f64::max);
+        let zero = [Source::Microphone, Source::System].into_iter().filter_map(first).filter(|t| (0.0..=MOMENT).contains(&(t - screen))).fold(screen, f64::max).max(a.begins);
         // a project from a template has a place for it
         let mut slot = None;
         if self.project.slot().is_some() {

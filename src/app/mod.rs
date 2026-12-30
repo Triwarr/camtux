@@ -324,7 +324,10 @@ pub struct App {
     /// Stopped (true) or cancelled before it had really begun.
     rec_after: Option<bool>,
     /// When its recorders are started (after the window has gone).
+    /// The recorders are to be started then, during the countdown.
     rec_at: Option<Instant>,
+    /// They run, and wait for the end of it.
+    rec_ready: Option<Box<record::Recording>>,
     rec_looked: Instant,
     /// What went wrong while it ran.
     rec_troubles: Vec<String>,
@@ -641,6 +644,7 @@ impl App {
             rec_done: None,
             rec_after: None,
             rec_at: None,
+            rec_ready: None,
             rec_looked: Instant::now(),
             rec_troubles: vec![],
             rec_report: vec![],

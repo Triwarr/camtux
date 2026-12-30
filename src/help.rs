@@ -147,11 +147,12 @@ fn column(ui: &mut egui::Ui, groups: &[Group]) {
                 ui.add_space(3.0);
                 // (only where it works: not on Wayland)
                 for (k, what) in rows.iter().filter(|r| (r.0 != crate::system::HOTKEY || crate::system::hotkey_works()) && (r.0 != crate::system::PAUSE_KEY || crate::system::pause_key_works())) {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(*what).size(12.5).color(TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // (laid out from the right as one block)
-                            ui.horizontal(|ui| keys(ui, k));
+                    // (the keys first: people can make them long)
+                    ui.allocate_ui_with_layout(vec2(322.0, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // (laid out from the right as one block)
+                        ui.horizontal(|ui| keys(ui, k));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(*what).size(12.5).color(TEXT)).truncate());
                         });
                     });
                 }

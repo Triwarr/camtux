@@ -54,7 +54,7 @@ pub fn ffmpeg_major() -> u32 {
 pub enum ExportKind {
     Mp4 { crf: u32 },
     /// An MP4 that is no larger than this.
-    Fit { bytes: u64 },
+    Fit { bytes: u64, most: u32 },
     WebM { crf: u32 },
     Gif { fps: u32 },
     Mp3 { kbps: u32 },

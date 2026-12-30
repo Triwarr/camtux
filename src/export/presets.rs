@@ -58,7 +58,7 @@ impl Preset {
             Preset::YouTube1080 => (p.clone(), ExportKind::Mp4 { crf: 18 }, 1080.0 / short),
             Preset::YouTube4K => (p.clone(), ExportKind::Mp4 { crf: 18 }, 2160.0 / short),
             Preset::Vertical => (upright(p, f), ExportKind::Mp4 { crf: 19 }, 1.0),
-            Preset::Discord10 | Preset::Discord25 => (p.clone(), ExportKind::Fit { bytes: self.limit().unwrap_or(10_000_000) }, 1.0),
+            Preset::Discord10 | Preset::Discord25 => (p.clone(), ExportKind::Fit { bytes: self.limit().unwrap_or(10_000_000), most: 0 }, 1.0),
         }
     }
 }
@@ -76,8 +76,9 @@ pub struct Squeeze {
 /// Room for the file's own bookkeeping.
 const SPARE: f64 = 0.965;
 
-/// None: it is too long for that; see [`longest`].
-pub fn squeeze(p: &Project, secs: f64, bytes: u64) -> Option<Squeeze> {
+/// No higher than `most` (0: than 1080). None: it is too long for that; see
+/// [`longest`].
+pub fn squeeze(p: &Project, secs: f64, bytes: u64, most: u32) -> Option<Squeeze> {
     let all = bytes as f64 * SPARE * 8.0 / 1000.0 / secs.max(0.1);
     let audio = match all {
         a if a >= 1500.0 => 128,
@@ -95,8 +96,9 @@ pub fn squeeze(p: &Project, secs: f64, bytes: u64) -> Option<Squeeze> {
     let fps = if p.fps > 30 && video < 5000.0 { 30 } else { p.fps };
     let (pw, ph) = (p.width.max(2) as f64, p.height.max(2) as f64);
     let short = pw.min(ph);
-    let mut k = 1.0f64.min(1080.0 / short);
-    for s in [1080.0, 900.0, 720.0, 540.0, 480.0, 360.0, 270.0] {
+    let most = if most == 0 { 1080.0 } else { most as f64 };
+    let mut k = 1.0f64.min(most / short);
+    for s in std::iter::once(most).chain([1440.0, 1080.0, 900.0, 720.0, 540.0, 480.0, 360.0, 270.0].into_iter().filter(|s| *s < most)) {
         k = 1.0f64.min(s / short);
         if video * 1000.0 / (pw * k * ph * k * fps as f64) >= 0.035 {
             break;
@@ -262,20 +264,23 @@ mod tests {
     fn sizes_are_worked_out() {
         let p = Project { fps: 60, ..Default::default() };
         // short: all there is; long: smaller and at last too long
-        let s = squeeze(&p, 5.0, 10_000_000).unwrap();
+        let s = squeeze(&p, 5.0, 10_000_000, 0).unwrap();
         assert_eq!((s.w, s.h, s.fps), (1920, 1080, 60));
         let mut last = u32::MAX;
         for secs in [30.0, 60.0, 180.0, 400.0, 650.0] {
-            let s = squeeze(&p, secs, 10_000_000).unwrap();
+            let s = squeeze(&p, secs, 10_000_000, 0).unwrap();
             assert!((s.video_kbps + s.audio_kbps) as f64 * 1000.0 / 8.0 * secs < 9_800_000.0, "{secs}: {s:?}");
             assert!(s.h <= last && s.h.is_multiple_of(2) && s.w.is_multiple_of(2));
             last = s.h;
         }
         assert!(last <= 480, "{last}");
-        assert!(squeeze(&p, longest(10_000_000) - 1.0, 10_000_000).is_some());
-        assert!(squeeze(&p, longest(10_000_000) + 60.0, 10_000_000).is_none());
+        assert!(squeeze(&p, longest(10_000_000) - 1.0, 10_000_000, 0).is_some());
+        assert!(squeeze(&p, longest(10_000_000) + 60.0, 10_000_000, 0).is_none());
         // (4K projects come down to 1080 lines)
-        assert_eq!(squeeze(&Project { width: 3840, height: 2160, ..Default::default() }, 3.0, 25_000_000).unwrap().h, 1080);
+        // no higher than asked for, also when more would fit
+        assert_eq!(squeeze(&Project { width: 2560, height: 1440, ..Default::default() }, 30.0, 50_000_000, 720).map(|s| (s.w, s.h)), Some((1280, 720)));
+        assert_eq!(squeeze(&Project { width: 3840, height: 2160, ..Default::default() }, 3.0, 90_000_000, 2160).unwrap().h, 2160);
+        assert_eq!(squeeze(&Project { width: 3840, height: 2160, ..Default::default() }, 3.0, 25_000_000, 0).unwrap().h, 1080);
     }
 
     #[test]
@@ -337,14 +342,14 @@ mod tests {
         p.tracks[0].clips.push(c);
         for bytes in [300_000u64, 1_000_000] {
             let out = d.join("small.mp4");
-            export_to(&p, &out, ExportKind::Fit { bytes }, None, 1.0, Some(-14.0), &ExportJob::new(out.clone())).unwrap();
+            export_to(&p, &out, ExportKind::Fit { bytes, most: 0 }, None, 1.0, Some(-14.0), &ExportJob::new(out.clone())).unwrap();
             let is = std::fs::metadata(&out).unwrap().len();
             let m = media::probe(&out, 1).unwrap();
             eprintln!("FIT {bytes}: {is}, {}x{}", m.width, m.height);
             assert!(is <= bytes && is > bytes / 3, "{is} of {bytes}");
             assert!((m.duration - 4.0).abs() < 0.2 && m.has_audio);
         }
-        let e = export_to(&p, &d.join("no.mp4"), ExportKind::Fit { bytes: 20_000 }, None, 1.0, None, &ExportJob::new(d.join("no.mp4"))).unwrap_err();
+        let e = export_to(&p, &d.join("no.mp4"), ExportKind::Fit { bytes: 20_000, most: 0 }, None, 1.0, None, &ExportJob::new(d.join("no.mp4"))).unwrap_err();
         assert!(e.contains("too long"), "{e}");
         assert!(!d.join("no.mp4").exists());
         p.tracks[0].clips[0].duration = 0.4;

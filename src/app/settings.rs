@@ -125,11 +125,17 @@ impl App {
             ui.add(egui::Label::new(chosen.as_ref().unwrap_or(&usual).display().to_string()).truncate());
         });
         let now = crate::media::cache_dir();
+        // (as it is after a click on one of these)
+        let chosen = self.cache_dir.as_ref().map(|d| d.join(crate::media::WORK));
         if chosen.as_ref().unwrap_or(&usual) != &now {
             let text = if chosen.as_ref().is_some_and(|d| d.parent().is_some_and(|d| !d.is_dir())) { "That folder isn't there now (is its disk connected?): the usual place is used." } else { "From the next start of CamTux on. Then the working files in the old folder are deleted, and nothing else." };
             ui.label(RichText::new(text).small().color(ACCENT));
         }
-        self.cache_left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
+        let left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
+        if self.cache_left != left {
+            self.cache_left = left;
+            changed = true;
+        }
         ui.horizontal(|ui| {
             let idle = !self.exporting() && crate::proxy::status().0 == 0;
             let c = &mut self.cache_size;

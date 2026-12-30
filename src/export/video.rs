@@ -121,8 +121,8 @@ fn run_with(
         // one that has to fit: first a good copy, which is then encoded twice
         let mut fit = None;
         let mut scale = scale;
-        if let ExportKind::Fit { bytes } = kind {
-            let Some(s) = squeeze(p, total, bytes) else {
+        if let ExportKind::Fit { bytes, most } = kind {
+            let Some(s) = squeeze(p, total, bytes, most) else {
                 anyhow::bail!("This is too long for {:.0} MB: at most about {:.0} minutes fit. Export a part of it, or choose another size.", bytes as f64 / 1e6, (longest(bytes) / 60.0).floor().max(1.0));
             };
             scale = s.w as f32 / p.width as f32;
