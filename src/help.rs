@@ -21,7 +21,7 @@ const LEFT: &[Group] = &[
     ("Recording", &[
         ("Ctrl+R", "New recording, or stop"),
         (crate::system::HOTKEY, "Start / stop from any program"),
-        (crate::system::PAUSE_KEY, "Pause / go on, from any program"),
+        (crate::system::PAUSE_KEY, "Pause, from any program"),
         ("Esc", "Cancel the countdown"),
     ]),
     ("Project", &[
@@ -62,7 +62,7 @@ const RIGHT: &[Group] = &[
         ("Ctrl+~wheel", "Zoom at the pointer"),
         ("~Wheel", "Move through time"),
         ("Shift+~drag the ruler", "Select a range"),
-        ("~Drag an empty lane", "Select a range"),
+        ("~Drag an empty lane", "Select clips with a box"),
         ("M", "Add a marker"),
         ("[ ]", "Previous / next marker"),
         ("~Double-click its line", "Volume point: add, remove"),

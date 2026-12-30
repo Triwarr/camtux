@@ -235,9 +235,10 @@ impl App {
 
     pub fn add_media_clip(&mut self, media_id: Id, pl: Placement) {
         let Some(m) = self.project.media(media_id).cloned() else { return };
-        // like Camtasia: the first video in an empty project sets the canvas size
+        // like Camtasia: the first video in an empty project sets the canvas
+        // size, unless it was chosen
         let empty = self.project.tracks.iter().all(|t| t.clips.is_empty());
-        if empty && m.kind == MediaKind::Video && m.width >= 16 && m.height >= 16 && pl.role == Role::Normal {
+        if empty && !self.own_size && m.kind == MediaKind::Video && m.width >= 16 && m.height >= 16 && pl.role == Role::Normal {
             self.project.width = m.width & !1;
             self.project.height = m.height & !1;
         }

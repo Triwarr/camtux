@@ -218,6 +218,27 @@ pub fn num<N: egui::emath::Numeric>(v: &mut N) -> egui::DragValue<'_> {
     egui::DragValue::new(v).update_while_editing(false)
 }
 
+/// How loud something is: 0 to 400 %, with 100 % in the middle (the slider
+/// holds on to it a little).
+pub fn volume(ui: &mut egui::Ui, v: &mut f32) -> egui::Response {
+    let there = |v: f64| if v <= 1.0 { v } else { 1.0 + (v - 1.0) / 3.0 };
+    let back = |p: f64| if p <= 1.0 { p } else { 1.0 + (p - 1.0) * 3.0 };
+    let mut at = there(*v as f64);
+    let r = ui.add(
+        egui::Slider::new(&mut at, 0.0..=2.0)
+            .update_while_editing(false)
+            .custom_formatter(move |p, _| format!("{:.0} %", back(p) * 100.0))
+            .custom_parser(move |s| s.trim().trim_end_matches('%').trim().replace(',', ".").parse::<f64>().ok().map(|x| there(x / 100.0))),
+    );
+    if r.changed() {
+        if r.dragged() && (at - 1.0).abs() < 0.025 {
+            at = 1.0;
+        }
+        *v = back(at) as f32;
+    }
+    r
+}
+
 /// A slider whose number follows the same rule.
 pub fn slider<N: egui::emath::Numeric>(v: &mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'_> {
     egui::Slider::new(v, range).update_while_editing(false)

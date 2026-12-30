@@ -127,6 +127,8 @@ pub struct TimelineState {
     trim_orig: Option<Clip>,
     /// Playback goes on when the playhead is let go.
     resume: bool,
+    /// How far into the clip that is dragged it is held.
+    held: f64,
     /// Everything as it was when the drag began (Esc goes back to it).
     before: Option<Project>,
 }
@@ -253,13 +255,14 @@ impl App {
         // ---- controls row
         ui.horizontal(|ui| {
             let play = if self.playing.is_some() { "❚❚" } else { "▶" };
-            if ui.button(play).clicked() {
+            // (as wide with either sign: what is beside it stays in its place)
+            if ui.add_sized([28.0, ui.spacing().interact_size.y], egui::Button::new(play)).clicked() {
                 self.toggle_play();
             }
             ui.separator();
             // (in a narrow window, or with a range's own buttons next to
             // them, just their icons)
-            let words = ui.available_width() > if self.range.is_some() { 1150.0 } else { 640.0 };
+            let words = ui.available_width() > if self.range.is_some() { 1290.0 } else { 800.0 };
             let there = self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).any(|c| c.start < self.playhead - 1e-6 && c.end() > self.playhead + 1e-6);
             if ui.add_enabled(there, egui::Button::new(if words { "✂ Split" } else { "✂" })).on_hover_text(crate::system::keys("Split the selected clip at the playhead; without one, every clip there (S)")).on_disabled_hover_text("Put the playhead on a clip first").clicked() {
                 self.split_at_playhead();
@@ -268,10 +271,16 @@ impl App {
             if ui.add_enabled(chosen, egui::Button::new(if words { "🗑 Delete" } else { "🗑" })).on_hover_text(crate::system::keys("Delete what is selected (Del). Shift+Del closes the gap as well.")).on_disabled_hover_text("Select a clip or a range first").clicked() {
                 self.delete_selection();
             }
+            if ui.add_enabled(chosen, egui::Button::new(if words { "⇤ Delete + close gap" } else { "⇤" })).on_hover_text(crate::system::keys("Delete what is selected, and what comes after moves up (Shift+Del)")).on_disabled_hover_text("Select a clip or a range first").clicked() {
+                self.ripple_delete_selection();
+            }
             ui.separator();
             ui.label("Zoom");
             let mut z = self.pps;
-            if ui.add(crate::theme::slider(&mut z, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false)).changed()
+            // (all the way to the left is the whole project, and some room)
+            let w = self.tl_map.map(|m| m.rect.right() - m.lane_x0).unwrap_or(800.0);
+            let least = (w * 0.5 / self.project.duration().max(20.0) as f32).clamp(MIN_PPS, 40.0).min(z);
+            if ui.add(crate::theme::slider(&mut z, least..=MAX_PPS).logarithmic(true).show_value(false)).changed()
                 && let Some(m) = self.tl_map
             {
                 // around the playhead if it's in view, else the middle
@@ -505,11 +514,22 @@ impl App {
             && let (Some(c), true) = (self.project.clip(id), to_track < self.project.tracks.len()) {
                 let lr = lane_rect(to_track);
                 let ok = self.project.tracks[to_track].fits(to_start, c.duration, Some(id)) && !self.project.tracks[to_track].locked;
+                // dropped on others it goes in between them: a line shows where
+                let between = if ok { None } else { self.project.fit_between(id, to_track, to_start + self.tl.held) };
+                let ok = ok || between.is_some();
                 let cr = Rect::from_min_max(pos2(t2x(to_start), lr.top() + 3.0), pos2(t2x(to_start + c.duration), lr.bottom() - 3.0));
                 let mut g = c.clone();
                 g.start = to_start;
                 self.draw_clip(&body_painter, &g, cr, 0.85, false, false);
                 body_painter.rect_stroke(cr, 4.0, Stroke::new(2.0, if ok { ACCENT } else { Color32::RED }), StrokeKind::Inside);
+                if let Some((cut, _)) = between {
+                    let x = t2x(cut);
+                    body_painter.line_segment([pos2(x, lr.top()), pos2(x, lr.bottom())], Stroke::new(5.0, Color32::WHITE));
+                    body_painter.line_segment([pos2(x, lr.top()), pos2(x, lr.bottom())], Stroke::new(3.0, ACCENT));
+                    for (y, d) in [(lr.top(), 1.0), (lr.bottom(), -1.0)] {
+                        body_painter.add(egui::Shape::convex_polygon(vec![pos2(x - 7.0, y), pos2(x + 7.0, y), pos2(x, y + 9.0 * d)], ACCENT, Stroke::new(1.0, Color32::WHITE)));
+                    }
+                }
             }
 
         // zoom-n-pan markers on the ruler
@@ -930,10 +950,11 @@ impl App {
                         });
                     }
                 } else if p.x >= lane_x0 {
-                    self.tl.drag = Some(if ui.input(|i| i.modifiers.command) {
-                        Drag::Box { t: x2t(p.x), track: track_at(p.y).unwrap_or(0) }
-                    } else {
+                    self.tl.drag = Some(if shift {
                         Drag::Range { anchor: self.snap_frame(x2t(p.x).max(0.0)) }
+                    } else {
+                        self.range = None;
+                        Drag::Box { t: x2t(p.x), track: track_at(p.y).unwrap_or(0) }
                     });
                     self.selected = None;
                 }
@@ -964,6 +985,7 @@ impl App {
                     }
                     Drag::Move { id, grab, ripple, .. } => {
                         let dur = self.project.clip(id).map(|c| c.duration).unwrap_or(0.0);
+                        self.tl.held = grab;
                         let start = self.snap((t - grab).max(0.0), &self.moves_with(id, ripple), dur);
                         let to_track = track_at(p.y.clamp(rect.top() + ruler_h + 1.0, (rect.bottom() - 1.0).max(rect.top() + ruler_h + 1.0))).unwrap_or(0);
                         self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start, ripple });
@@ -1052,7 +1074,11 @@ impl App {
                 && self.project.clip(id).is_some_and(|c| (c.start - to_start).abs() > 1e-9 || self.project.find_clip(id).is_some_and(|(ti, _)| ti != to_track))
                 && !self.project.move_linked(id, to_start, to_track)
             {
-                self.status = if self.project.tracks.get(to_track).is_some_and(|t| t.locked) {
+                let between = self.project.fit_between(id, to_track, to_start + self.tl.held);
+                self.status = if let Some((_, to)) = between {
+                    self.project.put_at(&to);
+                    "Put in between: what comes after it made room".into()
+                } else if self.project.tracks.get(to_track).is_some_and(|t| t.locked) {
                     "That track is locked".into()
                 } else if self.project.linked(id).is_empty() {
                     "There is no room for it there".into()
@@ -1111,7 +1137,13 @@ impl App {
                 self.selected_zoom = None;
             }
         }
+        if resp.secondary_clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            self.tl_menu = track_at(p.y).filter(|_| p.x >= lane_x0).map(|ti| (ti, x2t(p.x)));
+        }
         resp.context_menu(|ui| {
+            let gap = self.tl_menu.and_then(|(ti, t)| Some((ti, self.project.gap_at(ti, t)?)));
             let mut act: Option<&str> = None;
             let mut item = |ui: &mut egui::Ui, text: &str, key: &str, name: &'static str, on: bool| {
                 if ui.add_enabled(on, egui::Button::new(text).shortcut_text(crate::system::keys(key))).clicked() {
@@ -1141,6 +1173,10 @@ impl App {
                 item(ui, "Delete", "Del", "delete", !locked);
                 item(ui, "Delete and close the gap on this track", "Shift+Del", "rippledel", !locked);
             } else {
+                if gap.is_some_and(|(ti, _)| !self.project.tracks[ti].locked) {
+                    item(ui, "Close this gap", "", "gap", true);
+                    ui.separator();
+                }
                 item(ui, "Paste at playhead", "Ctrl+V", "paste", !self.clipboard.is_empty());
                 item(ui, "Split everything at playhead", "S", "split", true);
                 item(ui, "Select everything", "Ctrl+A", "all", true);
@@ -1172,6 +1208,11 @@ impl App {
                 }
                 Some("rippledel") => self.ripple_delete_selection(),
                 Some("marker") => self.add_marker(),
+                Some("gap") => {
+                    if let Some((ti, g)) = gap {
+                        self.status = if self.project.close_gap(ti, g) { "Gap closed".into() } else { "Something that belongs with these clips is in the way on another track".into() };
+                    }
+                }
                 _ => {}
             }
         });
@@ -1298,7 +1339,11 @@ impl App {
         let media = c.media_id().and_then(|m| self.project.media(m));
         // thumbnail (how much of the clip's start it takes)
         let mut thumb = 0.0f32;
-        if let (Some(m), false) = (media, c.hide_video)
+        let pictures = !c.hide_video && media.is_some_and(|m| m.kind == MediaKind::Video) && self.draw_strip(&inner, c, body, alpha);
+        if pictures {
+            // (the names and lines over them stay readable)
+            inner.rect_filled(body, 0.0, Color32::from_black_alpha(45));
+        } else if let (Some(m), false) = (media, c.hide_video)
             && let Some(tex) = self.thumbs.get(&m.id) {
                 let h = body.height() - 4.0;
                 let sz = tex.resolution_vec2();
@@ -1320,6 +1365,9 @@ impl App {
                         Rect::from_min_max(pos2(cr.left(), body.center().y + 2.0), pos2(cr.right(), cr.bottom() - 2.0))
                     };
                     let col = if muted { Color32::from_gray(90) } else { Color32::from_rgba_unmultiplied(200, 255, 220, 170) };
+                    if pictures && !audio_only {
+                        inner.rect_filled(Rect::from_min_max(pos2(cr.left(), body.center().y), cr.max), 0.0, Color32::from_black_alpha(120));
+                    }
                     let wave = self.waves.borrow_mut().entry(m.id).or_insert_with(|| Wave::new(pk.clone())).of(pk);
                     let x0 = cr.left().max(painter.clip_rect().left());
                     let x1 = cr.right().min(painter.clip_rect().right());
@@ -1403,6 +1451,18 @@ impl App {
             let bp = if low { pos2(pill.right() + 8.0, cr.top() + 4.0) } else { pos2(cr.left().max(inner.clip_rect().left()) + 7.0, cr.bottom() - g.size().y - 4.0) };
             inner.rect_filled(Rect::from_min_size(bp - vec2(3.0, 1.0), g.size() + vec2(6.0, 2.0)), 4.0, Color32::from_rgba_unmultiplied(120, 70, 200, 200));
             inner.galley(bp, g, Color32::WHITE);
+        }
+        // a line of its own colour under every clip of a group
+        if c.group != 0 {
+            let col = egui::ecolor::Hsva::new((c.group as f32 * 0.381_966) % 1.0, 0.55, 1.0, 1.0);
+            let line = Rect::from_min_max(pos2(cr.left() + 3.0, cr.bottom() - 4.0), pos2(cr.right() - 3.0, cr.bottom() - 1.0));
+            inner.rect_filled(line, 1.5, Color32::from(col));
+            let g = inner.layout_no_wrap("Group".into(), egui::FontId::proportional(9.5), Color32::BLACK);
+            let r = Rect::from_min_size(pos2(cr.right() - g.size().x - 12.0, cr.top() + 2.0), g.size() + vec2(8.0, 2.0));
+            if cr.width() > 110.0 {
+                inner.rect_filled(r, 4.0, Color32::from(col));
+                inner.galley(r.min + vec2(4.0, 1.0), g, Color32::BLACK);
+            }
         }
         // animation arrows
         for an in &c.anims {

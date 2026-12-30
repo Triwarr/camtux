@@ -237,6 +237,7 @@ impl eframe::App for App {
         }
 
         self.shortcuts(&ctx);
+        self.poll_strips(&ctx);
         // a question comes first: what is behind it waits
         if self.asking() {
             ui.disable();
@@ -275,6 +276,7 @@ impl eframe::App for App {
                 self.timeline_ui(ui);
             }));
         self.timeline_rect = tl.response.rect;
+        self.say(&ctx);
         egui::Panel::left("rail").resizable(false).exact_size(72.0).frame(egui::Frame::new().fill(theme::BG0).inner_margin(egui::Margin::symmetric(4, 6))).show(ui, |ui| {
             let to = egui::Id::unique("rail scrolls to");
             let mut area = egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
@@ -376,5 +378,29 @@ impl eframe::App for App {
             ctx.copy_text(u.clone());
             self.add_error(format!("No web browser could be opened for this page:\n\n{u}\n\nThe address is copied: paste it in your browser."));
         }
+    }
+}
+
+impl App {
+    /// What was just said, for a few seconds where it can't be missed: over
+    /// the timeline's edge. (It stays in the line at the bottom for longer.)
+    fn say(&self, ctx: &egui::Context) {
+        const SHOWN: f32 = 4.0;
+        let (text, since) = &self.status_was;
+        let age = since.elapsed().as_secs_f32();
+        // (not what is still going on, and not what can be seen anyway)
+        if text.is_empty() || text.ends_with('…') || text.ends_with(" selected") || age > SHOWN || self.asking() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(if age > SHOWN - 0.6 { 30 } else { 200 }));
+        let fade = ((SHOWN - age) / 0.5).clamp(0.0, 1.0);
+        let at = egui::pos2(self.timeline_rect.center().x, self.timeline_rect.top() - 58.0);
+        egui::Area::new(egui::Id::unique("said")).order(egui::Order::Foreground).interactable(false).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
+            ui.set_opacity(fade);
+            ui.set_max_width((self.timeline_rect.width() * 0.6).max(300.0));
+            egui::Frame::new().fill(egui::Color32::from_rgb(32, 38, 50)).stroke(egui::Stroke::new(1.0, theme::ACCENT.linear_multiply(0.6))).corner_radius(10.0).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                ui.label(RichText::new(text).size(14.0).color(egui::Color32::WHITE));
+            });
+        });
     }
 }

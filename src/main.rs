@@ -37,6 +37,7 @@ mod render;
 mod sound_card;
 mod sound_in;
 mod studio;
+mod strips;
 mod styles;
 mod system;
 mod templates;

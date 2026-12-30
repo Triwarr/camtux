@@ -78,6 +78,62 @@ impl App {
         v
     }
 
+    /// The selected clip, when it is a video or a picture, and how big it
+    /// has to be to fit in the picture and to fill it.
+    fn fits_or_fills(&self) -> Option<(Id, Xform, Xform)> {
+        let c = self.selected.and_then(|id| self.project.clip(id)).filter(|c| c.active_at(self.playhead) && !c.hide_video && !self.project.is_locked(c.id))?;
+        let m = c.media_id().and_then(|m| self.project.media(m)).filter(|m| m.has_video() && m.width > 0 && m.height > 0 && !m.cursor_layer)?;
+        let [l, t, r, b] = c.look.crop;
+        let (w, h) = ((m.width as f32 - l - r).max(1.0), (m.height as f32 - t - b).max(1.0));
+        let (pw, ph) = (self.project.width as f32, self.project.height as f32);
+        let x = |scale| Xform { cx: pw / 2.0, cy: ph / 2.0, scale, rotation: 0.0 };
+        Some((c.id, x((pw / w).min(ph / h)), x((pw / w).max(ph / h))))
+    }
+
+    /// Fit, fill or blurred sides: with the right mouse button, and as
+    /// buttons on the picture while a clip leaves black bars.
+    fn fit_menu(&mut self, ui: &mut egui::Ui, resp: &egui::Response, canvas: Rect) {
+        let Some((id, fit, fill)) = self.fits_or_fills() else {
+            return;
+        };
+        let mut to: Option<(Option<Xform>, bool)> = None;
+        let Some(c) = self.project.clip(id) else { return };
+        let (now, blurred, moves) = (c.xform, c.look.blur_fill, c.end_xform.is_some() || !c.anims.is_empty());
+        resp.context_menu(|ui| {
+            for (name, tip, what) in [
+                ("Fit: show all of it", "With bars beside it when it has another shape", (Some(fit), false)),
+                ("Fill: no bars", "What sticks out is cut off", (Some(fill), false)),
+                ("Blurred sides", "All of it, with a blurred copy behind it instead of bars", (Some(fit), true)),
+            ] {
+                if ui.button(name).on_hover_text(tip).clicked() {
+                    to = Some(what);
+                    ui.close();
+                }
+            }
+        });
+        let bars = (now.scale - fit.scale).abs() < 0.002 && (now.cx - fit.cx).abs() < 1.0 && (now.cy - fit.cy).abs() < 1.0 && now.rotation == 0.0 && fill.scale > fit.scale * 1.03;
+        if bars && !blurred && !moves && self.playing.is_none() && self.canvas.drag.is_none() && canvas.width() > 190.0 {
+            let r = Rect::from_center_size(pos2(canvas.center().x, canvas.top() + 24.0), vec2(186.0, 30.0));
+            ui.painter().rect_filled(r, 15.0, Color32::from_black_alpha(205));
+            ui.painter().rect_stroke(r, 15.0, Stroke::new(1.0, Color32::from_white_alpha(40)), StrokeKind::Inside);
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(10.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            inside.label(egui::RichText::new("Bars?").size(12.0).color(crate::theme::MUTED));
+            if inside.button("Fill").on_hover_text("Bigger, until there are no bars. What sticks out is cut off.").clicked() {
+                to = Some((Some(fill), false));
+            }
+            if inside.button("Blur sides").on_hover_text("A blurred copy behind it instead of bars").clicked() {
+                to = Some((None, true));
+            }
+        }
+        if let (Some((x, blur)), Some(c)) = (to, self.project.clip_mut(id)) {
+            if let Some(x) = x {
+                c.xform = x;
+                c.end_xform = None;
+            }
+            c.look.blur_fill = blur;
+        }
+    }
+
     pub fn canvas_ui(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         let transport_h = 48.0;
@@ -191,7 +247,7 @@ impl App {
             // (on the click itself egui has already forgotten where the
             // press was)
             let dragging = resp.drag_started_by(egui::PointerButton::Primary);
-            if (dragging || resp.clicked())
+            if (dragging || resp.clicked() || resp.secondary_clicked())
                 && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
             {
                 let sel = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead) && self.shows(c));
@@ -312,6 +368,7 @@ impl App {
                 self.status = "Cancelled".into();
             }
         }
+        self.fit_menu(ui, &resp, canvas);
         // typing goes straight into a text that is double-clicked
         if resp.double_clicked()
             && let Some(id) = self.selected

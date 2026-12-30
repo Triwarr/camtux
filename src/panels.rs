@@ -93,6 +93,7 @@ impl App {
             return;
         }
         let mut add: Option<Id> = None;
+        let mut behind = false;
         let mut remove: Option<Id> = None;
         let mut locate: Option<Id> = None;
         let items = self.project.media.clone();
@@ -136,7 +137,7 @@ impl App {
                     .response;
                 let r = ui.interact(r.rect, id.with("click"), Sense::click());
                 if r.double_clicked() {
-                    add = Some(m.id);
+                    (add, behind) = (Some(m.id), true);
                 }
                 r.on_hover_text(format!("{}\n{}", m.name(), m.path.display())).context_menu(|ui| {
                     if ui.button("Add to timeline at playhead").clicked() {
@@ -157,9 +158,17 @@ impl App {
         }
         if let Some(id) = add.filter(|id| !self.put_in_slot(*id)) {
             let dur = self.project.media(id).map(|m| m.duration).unwrap_or(1.0);
-            let ti = self.free_track_from(0, self.playhead, dur);
+            // (a double click never puts it on top of what is there: it goes
+            // behind the last clip then)
+            let base = self.project.tracks.iter().position(|t| !t.locked && !t.hidden && t.name != "Captions");
+            let after = base.filter(|_| behind && self.project.media(id).is_some_and(|m| m.has_video())).map(|ti| &self.project.tracks[ti]).filter(|t| !t.fits(self.playhead, dur, None)).and_then(|t| t.clips.last()).map(|c| c.end());
+            let at = after.unwrap_or(self.playhead);
+            let ti = self.free_track_from(if after.is_some() { base.unwrap_or(0) } else { 0 }, at, dur);
             let tid = self.project.tracks[ti].id;
-            self.add_media_clip(id, Placement { track_id: tid, start: self.playhead, skip: 0.0, role: Role::Normal, batch: None, link: 0 });
+            self.add_media_clip(id, Placement { track_id: tid, start: at, skip: 0.0, role: Role::Normal, batch: None, link: 0 });
+            if after.is_some() {
+                self.status = "Added behind the last clip".into();
+            }
         }
         if let Some(id) = remove {
             if self.uses(id) > 0 {
@@ -614,10 +623,7 @@ impl App {
             ui.label(RichText::new("Select a clip with sound on the timeline to edit it.").weak().small());
         } else if let Some(c) = sel.and_then(|id| self.project.clip_mut(id)) {
             section(ui, "Volume");
-            let mut pct = c.volume * 100.0;
-            if ui.add(crate::theme::slider(&mut pct, 0.0..=400.0).suffix(" %")).changed() {
-                c.volume = pct / 100.0;
-            }
+            crate::theme::volume(ui, &mut c.volume);
             section(ui, "Volume points");
             ui.label(RichText::new("Double-click the clip's yellow line on the timeline to add a point, drag points to shape the volume, double-click a point to remove it.").weak().small());
             ui.horizontal_wrapped(|ui| {
@@ -1274,12 +1280,9 @@ impl App {
 
         if media.as_ref().map(|m| m.has_audio).unwrap_or(false) {
             section(ui, "Audio");
-            let mut pct = c.volume * 100.0;
-            ui.horizontal(|ui| {
+                        ui.horizontal(|ui| {
                 ui.label("Volume");
-                if ui.add(crate::theme::slider(&mut pct, 0.0..=400.0).suffix(" %")).changed() {
-                    c.volume = pct / 100.0;
-                }
+                crate::theme::volume(ui, &mut c.volume);
             });
             ui.horizontal(|ui| {
                 ui.label("Fade in");

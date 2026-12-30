@@ -28,6 +28,13 @@ impl App {
         // timeline: every callout would get a track of its own)
         let ti = self.project.track_above(start, dur);
         let mut c = self.project.make_clip(content, start, dur);
+        // (a long text goes on in a new line, instead of off the picture)
+        if let ClipContent::Text(t) = &mut c.content
+            && t.wrap == 0.0
+            && !t.keycaps
+        {
+            t.wrap = crate::model::caption_wrap(self.project.width, c.xform.scale, t.padding);
+        }
         // not exactly on top of the one added before
         let step = self.project.height as f32 * 0.06;
         let taken = |x: &Xform| self.project.tracks.iter().flat_map(|t| &t.clips).any(|o| o.active_at(start) && o.media_id().is_none() && (o.xform.cx - x.cx).abs() < 2.0 && (o.xform.cy - x.cy).abs() < 2.0);
@@ -215,16 +222,18 @@ impl App {
         {
             self.history.push(b);
         }
+        let was = self.project.clone();
         if self.history.undo(&mut self.project) {
-            self.status = "Undone".into();
+            self.status = format!("Undone: {}", crate::model::what_changed(&self.project, &was));
             self.after_history();
         }
     }
 
     pub fn redo(&mut self) {
         self.edit_base = None;
+        let was = self.project.clone();
         if self.history.redo(&mut self.project) {
-            self.status = "Done again".into();
+            self.status = format!("Done again: {}", crate::model::what_changed(&was, &self.project));
             self.after_history();
         }
     }

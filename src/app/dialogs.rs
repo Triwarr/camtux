@@ -362,6 +362,8 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     for (w, h, n) in [(1920, 1080, "1080p"), (1280, 720, "720p"), (2560, 1440, "1440p"), (3840, 2160, "4K"), (1080, 1920, "Vertical"), (1080, 1080, "Square")] {
                         if ui.selectable_label(p.width == w && p.height == h, n).clicked() {
+                            // (also when it has that size: it was chosen)
+                            self.own_size = true;
                             (nw, nh) = (w, h);
                         }
                     }
@@ -385,7 +387,10 @@ impl App {
                     ui.end_row();
                 });
                 // everything keeps its place in the picture
-                p.resize_canvas(nw, nh);
+                if (nw, nh) != (p.width, p.height) {
+                    self.own_size = true;
+                    p.resize_canvas(nw, nh);
+                }
             });
             if !open {
                 self.project_dialog = false;

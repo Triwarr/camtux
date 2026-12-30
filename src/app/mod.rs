@@ -349,6 +349,12 @@ pub struct App {
     audio: AudioPreview,
 
     pub thumbs: HashMap<Id, egui::TextureHandle>,
+    /// Small pictures along the clips.
+    pub strips: crate::strips::Strips,
+    /// The size of the video was chosen: the first clip doesn't change it.
+    pub own_size: bool,
+    /// What was right-clicked on the timeline, when that isn't a clip.
+    pub tl_menu: Option<(usize, f64)>,
     pub peaks: HashMap<Id, Arc<Vec<f32>>>,
     /// The same, prepared for drawing.
     pub waves: std::cell::RefCell<HashMap<Id, crate::timeline::Wave>>,
@@ -642,6 +648,9 @@ impl App {
             preview_width: 960,
             audio: AudioPreview::default(),
             thumbs: HashMap::new(),
+            strips: Default::default(),
+            own_size: false,
+            tl_menu: None,
             peaks: HashMap::new(),
             waves: Default::default(),
             import_tx,

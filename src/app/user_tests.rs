@@ -319,6 +319,77 @@ fn several_clips_at_once() {
     assert!(u.a.project.clip(a).is_none() && u.a.project.clip(c).is_some());
 }
 
+/// What first-time users ran into: clips change places by dragging, a gap
+/// can be closed, titles stay in the picture, a chosen size stays.
+#[test]
+fn first_steps_of_a_new_user() {
+    let mut u = User::new();
+    u.a.snapping = false;
+    let [a, b, c] = [u.text("A", 0, 0.0, 2.0), u.text("B", 0, 2.0, 3.0), u.text("C", 0, 5.0, 1.0)];
+    let starts = |u: &User| [a, b, c].map(|i| u.a.project.clip(i).map(|c| (c.start * 100.0).round() / 100.0).unwrap_or(-1.0));
+    // the last one to the front, and the first one to the end
+    let (from, to) = (u.tl(5.5, 0), u.tl(0.3, 0));
+    u.drag(from, to);
+    assert_eq!(starts(&u), [1.0, 3.0, 0.0]);
+    assert!(u.a.status.contains("in between"), "{}", u.a.status);
+    u.key(Key::Z, CTRL);
+    assert_eq!(starts(&u), [0.0, 2.0, 5.0]);
+    assert!(u.a.status.starts_with("Undone: moving"), "{}", u.a.status);
+    let (from, to) = (u.tl(1.0, 0), u.tl(4.6, 0));
+    u.drag(from, to);
+    assert_eq!(starts(&u), [3.0, 0.0, 5.0]);
+    u.key(Key::Z, CTRL);
+    // deleting leaves a gap, and that closes
+    let at = u.tl(3.0, 0);
+    u.click(at);
+    u.key(Key::Delete, NONE);
+    assert_eq!(u.a.project.gap_at(0, 3.0), Some((2.0, 5.0)));
+    assert!(u.a.project.close_gap(0, (2.0, 5.0)) && starts(&u) == [0.0, -1.0, 2.0]);
+    // dragging where nothing is selects with a box; with Shift a time
+    let (from, to) = (u.tl(4.5, 0), u.tl(1.0, 0));
+    u.drag(from, to);
+    assert!(u.a.selection().len() == 2 && u.a.range.is_none());
+    u.mods = Modifiers::SHIFT;
+    u.drag(from, to);
+    u.mods = NONE;
+    assert!(u.a.range.is_some());
+    // a long title in an upright video goes on in a new line
+    u.a.project = Project::default();
+    u.a.project.resize_canvas(1080, 1920);
+    u.a.add_annotation(ClipContent::Text(TextAnn { text: "Easy apple pie for beginners".into(), size: 110.0, ..Default::default() }));
+    let ClipContent::Text(t) = &u.a.project.tracks.iter().flat_map(|t| &t.clips).next().unwrap().content else { panic!() };
+    assert!(t.wrap > 400.0 && t.wrap <= 1080.0 * 0.9);
+}
+
+/// The size that was chosen stays; a second clip that is double-clicked goes
+/// behind the first; and every piece of a clip has its own picture.
+#[test]
+fn a_chosen_size_stays_and_pieces_show_what_they_are() {
+    let dir = std::env::temp_dir().join(format!("camtux-first-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = dir.join("wide.mp4");
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=8,geq=lum='16+floor(T)*25':cb=128:cr=128", "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    let mut u = User::new();
+    let m = media::probe(&v, 1).unwrap();
+    for own in [true, false] {
+        u.a.project = Project::default();
+        u.a.project.media = vec![m.clone()];
+        u.a.project.resize_canvas(1080, 1920);
+        u.a.own_size = own;
+        let track_id = u.a.project.tracks[0].id;
+        u.a.add_media_clip(1, Placement { track_id, start: 0.0, skip: 0.0, role: Role::Normal, batch: None, link: 0 });
+        assert_eq!((u.a.project.width, u.a.project.height), if own { (1080, 1920) } else { (320, 180) });
+    }
+    let t = Instant::now();
+    while u.a.strip_of(1).is_none() {
+        assert!(t.elapsed().as_secs() < 20);
+        u.wait(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(u.a.strip_of(1).unwrap().n, 16);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Issues #3 and #4: on a computer where every helper program takes a
 /// second and more to start (busy, or a virus scanner looks at each), the
 /// window never stands still, and what plays stays in step over the cuts.

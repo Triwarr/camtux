@@ -541,6 +541,131 @@ impl Project {
         true
     }
 
+    /// Tracks that go along when time is put in or taken out of `track`:
+    /// those with clips that belong with one on it (and so on).
+    fn tied_to(&self, track: usize) -> HashSet<usize> {
+        let mut ours = HashSet::from([track]);
+        loop {
+            let links: HashSet<Id> = ours.iter().flat_map(|t| &self.tracks[*t].clips).map(|c| c.link).filter(|l| *l != 0).collect();
+            let more: HashSet<usize> = (0..self.tracks.len()).filter(|t| self.tracks[*t].clips.iter().any(|c| links.contains(&c.link))).collect();
+            if more.is_subset(&ours) {
+                return ours;
+            }
+            ours.extend(more);
+        }
+    }
+
+    /// Is this a way the clips can stand? (None on top of another.)
+    fn possible(&self, to: &HashMap<Id, (usize, f64)>) -> bool {
+        let mut tracks: Vec<Vec<(f64, f64)>> = vec![vec![]; self.tracks.len()];
+        for (ti, t) in self.tracks.iter().enumerate() {
+            for c in &t.clips {
+                let (at, start) = to.get(&c.id).copied().unwrap_or((ti, c.start));
+                if start < -1e-6 || to.contains_key(&c.id) && (t.locked || self.tracks[at].locked) {
+                    return false;
+                }
+                tracks[at].push((start, start + c.duration));
+            }
+        }
+        tracks.iter_mut().all(|t| {
+            t.sort_by(|a, b| a.0.total_cmp(&b.0));
+            t.windows(2).all(|w| w[0].1 <= w[1].0 + 1e-6)
+        })
+    }
+
+    /// Put each clip where `to` says, with the zooms of a recording.
+    pub fn put_at(&mut self, to: &HashMap<Id, (usize, f64)>) {
+        let mut zooms: HashMap<Id, f64> = HashMap::new();
+        for c in self.tracks.iter().flat_map(|t| &t.clips) {
+            if let Some((_, start)) = to.get(&c.id) {
+                for z in self.zooms_of(c) {
+                    zooms.entry(z).or_insert(start - c.start);
+                }
+            }
+        }
+        for z in &mut self.zooms {
+            z.time = (z.time + zooms.get(&z.id).copied().unwrap_or(0.0)).max(0.0);
+        }
+        self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let mut all = vec![];
+        for t in &mut self.tracks {
+            all.extend(t.clips.iter().filter(|c| to.contains_key(&c.id)).cloned());
+            t.clips.retain(|c| !to.contains_key(&c.id));
+        }
+        for mut c in all {
+            let (at, start) = to[&c.id];
+            c.start = start.max(0.0);
+            self.tracks[at].clips.push(c);
+        }
+        for t in &mut self.tracks {
+            t.sort();
+        }
+    }
+
+    /// A clip that is dropped on others goes in between them, at the cut
+    /// nearest to `near`: what comes after makes room, and the place it came
+    /// from closes. The time of that cut, and where everything goes. None:
+    /// it can't, or it is there already.
+    pub fn fit_between(&self, id: Id, track: usize, near: f64) -> Option<(f64, HashMap<Id, (usize, f64)>)> {
+        let (from, _) = self.find_clip(id)?;
+        let going: HashSet<Id> = self.linked(id).into_iter().chain([id]).collect();
+        let all = || self.tracks.iter().flat_map(|t| &t.clips).filter(|c| going.contains(&c.id));
+        let s = all().map(|c| c.start).fold(f64::MAX, f64::min);
+        let e = all().map(|c| c.end()).fold(0.0, f64::max);
+        let dur = e - s;
+        let others: Vec<&Clip> = self.tracks.get(track)?.clips.iter().filter(|c| !going.contains(&c.id)).collect();
+        let cut = others.iter().flat_map(|c| [c.start, c.end()]).min_by(|a, b| (a - near).abs().total_cmp(&(b - near).abs()))?;
+        let mut ours = self.tied_to(track);
+        ours.extend((0..self.tracks.len()).filter(|t| self.tracks[*t].clips.iter().any(|c| c.id != id && going.contains(&c.id))));
+        let rest = || ours.iter().flat_map(|t| self.tracks[*t].clips.iter().map(move |c| (*t, c))).filter(|(_, c)| !going.contains(&c.id));
+        // (a recording's sound may begin or end a few hundredths beside its picture)
+        const NEAR: f64 = 0.1;
+        let close = from == track && rest().all(|(_, c)| c.end() <= s + NEAR || c.start >= e - NEAR);
+        let closed = |t: f64| if close && t >= e - NEAR { t - dur } else { t };
+        let at = closed(cut);
+        if from == track && (at - s).abs() < 1e-6 {
+            return None;
+        }
+        let mut to = HashMap::new();
+        for (ti, c) in rest() {
+            let start = closed(c.start);
+            let start = if start >= at - NEAR { start + dur } else { start };
+            if (start - c.start).abs() > 1e-9 {
+                to.insert(c.id, (ti, start));
+            }
+        }
+        for (ti, t) in self.tracks.iter().enumerate() {
+            for c in t.clips.iter().filter(|c| going.contains(&c.id)) {
+                to.insert(c.id, (if c.id == id { track } else { ti }, c.start - s + at));
+            }
+        }
+        self.possible(&to).then_some((cut, to))
+    }
+
+    /// The empty time at `t` on a track, with a clip after it.
+    pub fn gap_at(&self, track: usize, t: f64) -> Option<(f64, f64)> {
+        let clips = &self.tracks.get(track)?.clips;
+        if clips.iter().any(|c| c.start <= t && c.end() > t) {
+            return None;
+        }
+        let b = clips.iter().map(|c| c.start).filter(|s| *s > t).min_by(f64::total_cmp)?;
+        let a = clips.iter().map(|c| c.end()).filter(|e| *e <= t).fold(0.0, f64::max);
+        (b - a > 1e-6).then_some((a, b))
+    }
+
+    /// Close it: what comes after moves up, with all that belongs with it.
+    /// False: something is in the way there.
+    pub fn close_gap(&mut self, track: usize, (a, b): (f64, f64)) -> bool {
+        let ours = self.tied_to(track);
+        let after = ours.iter().flat_map(|t| self.tracks[*t].clips.iter().map(move |c| (*t, c))).filter(|(_, c)| c.start >= b - 0.1);
+        let to: HashMap<Id, (usize, f64)> = after.map(|(t, c)| (c.id, (t, c.start - (b - a)))).collect();
+        let ok = self.possible(&to);
+        if ok {
+            self.put_at(&to);
+        }
+        ok
+    }
+
     /// A group of which only one clip is left isn't one.
     pub fn tidy_groups(&mut self) {
         let mut n: HashMap<Id, usize> = HashMap::new();

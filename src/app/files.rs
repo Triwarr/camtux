@@ -84,6 +84,8 @@ impl App {
         self.trans_search.clear();
         self.speed_edit = None;
         self.thumbs.clear();
+        self.forget_strips();
+        self.own_size = false;
         self.peaks.clear();
         self.last_sent = None;
         // (the clipboard stays: paste finds its media by path)
