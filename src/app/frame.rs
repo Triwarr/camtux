@@ -92,7 +92,7 @@ impl eframe::App for App {
             }
         }
         // close only once the recording has been stopped *and* imported
-        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() && self.rec_imports.is_empty() {
+        if self.close_after_stop && matches!(self.rec_state, RecState::Idle) && self.stop_rx.is_none() && self.rec_rx.is_none() && self.rec_gone.is_none() && self.rec_imports.is_empty() {
             self.close_after_stop = false;
             if self.dirty() {
                 self.pending = Some(Pending::Quit);

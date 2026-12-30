@@ -40,13 +40,20 @@ pub(super) fn leftovers(root: PathBuf, ctx: egui::Context, secs: u64) -> Receive
 }
 
 /// So long before the end of the countdown the recorders are started.
-const AHEAD: std::time::Duration = std::time::Duration::from_millis(1800);
+const AHEAD: std::time::Duration = std::time::Duration::from_millis(2200);
+
+/// So long before the recording begins the countdown is gone, and CamTux's
+/// window begins to go: neither is part of the video. (Desktops let a window
+/// shrink or fly away, a Mac takes longest.)
+fn before(goes: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 350 })
+}
 
 impl App {
     /// A recording is under way (or still being stopped and imported):
     /// switching projects now would lose it.
     pub fn recording_busy(&self) -> bool {
-        !matches!(self.rec_state, RecState::Idle) || self.rec_ready.is_some() || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop || !self.rec_imports.is_empty() || self.narration.is_some()
+        !matches!(self.rec_state, RecState::Idle) || self.rec_ready.is_some() || self.rec_gone.is_some() || self.stop_rx.is_some() || self.rec_rx.is_some() || self.close_after_stop || !self.rec_imports.is_empty() || self.narration.is_some()
     }
 
     // ------------------------------------------------------------ recording
@@ -92,6 +99,8 @@ impl App {
             return;
         }
         if self.recording_busy() {
+            // (the last one was called off just now: as soon as it is gone)
+            self.rec_again |= matches!(self.rec_state, RecState::Idle) && self.rec_gone.is_some();
             return;
         }
         // macOS asks its questions first, while CamTux is still to be seen
@@ -132,7 +141,7 @@ impl App {
     fn call_off(&mut self) {
         self.rec_at = None;
         if let Some(r) = self.rec_ready.take() {
-            std::thread::spawn(move || r.discard());
+            self.discard(*r);
         } else if self.rec_rx.is_some() {
             // (as soon as it runs)
             self.rec_after = Some(false);
@@ -142,13 +151,22 @@ impl App {
         self.restore_window = true;
     }
 
-    /// The countdown is over, and everything runs.
-    fn go(&mut self, mut rec: Box<record::Recording>, ctx: &egui::Context) {
+    /// Away with it. (CamTux doesn't close before its files are gone.)
+    fn discard(&mut self, r: record::Recording) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            r.discard();
+            let _ = tx.send(());
+        });
+        self.rec_gone = Some(rx);
+    }
+
+    /// The countdown is all but over, and everything runs: it begins at
+    /// `until`, or a moment from now when that took longer.
+    fn go(&mut self, mut rec: Box<record::Recording>, until: Instant, ctx: &egui::Context) {
         self.rec_troubles = rec.warnings.clone();
         let goes = self.rec_settings.minimize && self.rec_troubles.is_empty();
-        // (the window's way out isn't part of the video)
-        let out = if !goes { 0 } else if cfg!(target_os = "macos") { 500 } else { 200 };
-        rec.go(Instant::now() + std::time::Duration::from_millis(out));
+        rec.go(until.max(Instant::now() + before(goes)));
         self.rec_state = RecState::Recording(rec);
         if goes {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -371,15 +389,24 @@ impl App {
             self.launch_recorder();
         }
         if let RecState::Countdown(until) = self.rec_state {
-            if Instant::now() >= until
+            if Instant::now() + before(self.rec_settings.minimize) >= until
                 && self.rec_ready.as_ref().is_some_and(|r| r.runs())
                 && let Some(r) = self.rec_ready.take()
             {
-                self.go(r, ctx);
+                self.go(r, until, ctx);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        if let Some(rx) = &self.rec_gone {
+            if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            } else {
+                self.rec_gone = None;
+                ctx.request_repaint();
+            }
+        }
         if let Some(rx) = &self.rec_rx {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
             let r = match rx.try_recv() {
                 Ok(r) => Some(r),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -390,7 +417,7 @@ impl App {
                 match r {
                     Ok(rec) if self.rec_after == Some(false) => {
                         self.rec_after = None;
-                        std::thread::spawn(move || rec.discard());
+                        self.discard(rec);
                         self.rec_state = RecState::Idle;
                         self.status = "Recording cancelled".into();
                         self.restore_window = true;

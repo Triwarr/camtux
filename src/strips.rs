@@ -37,8 +37,12 @@ pub struct Strips {
     making: Option<(Id, PathBuf, Receiver<Option<Made>>)>,
 }
 
-/// Pictures of a file from its beginning to its end.
-fn make(path: &Path, secs: f64, w: u32) -> Option<Made> {
+/// How far apart a recording's complete pictures are, in seconds.
+const KEY: f64 = 1.0;
+
+/// Pictures of a file from its beginning to its end. What is before `from`
+/// (the countdown of a recording) isn't shown.
+fn make(path: &Path, secs: f64, w: u32, from: f64) -> Option<Made> {
     if !media::is_safe_media_path(path) {
         return None;
     }
@@ -58,7 +62,30 @@ fn make(path: &Path, secs: f64, w: u32) -> Option<Made> {
     let _ = child.wait();
     let n = rgba.len() / (w * HIGH * 4) as usize;
     rgba.truncate(n * (w * HIGH * 4) as usize);
+    if from > 0.0
+        && n > 0
+        && let Ok((iw, ih, px)) = media::grab_frame(path, from, w, HIGH)
+        && px.len() == (iw * ih * 4) as usize
+    {
+        // (that can be a line or two smaller)
+        let at = |x: u32, y: u32| ((y * ih / HIGH * iw + x * iw / w) * 4) as usize;
+        let one: Vec<u8> = (0..HIGH).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| px[at(x, y)..][..4].to_vec()).collect();
+        for (i, o) in rgba.chunks_exact_mut(one.len()).enumerate() {
+            // (made of complete pictures only, one can be that much older)
+            if i as f64 * step < from + KEY {
+                o.copy_from_slice(&one);
+            }
+        }
+    }
     (n > 0).then_some(Made { n, step, w: w as usize, rgba })
+}
+
+/// The colour in the middle of the first pictures.
+#[cfg(test)]
+pub fn first_colors(path: &Path, secs: f64, w: u32, from: f64, n: usize) -> Vec<[u8; 3]> {
+    let m = make(path, secs, w, from).unwrap();
+    let one = m.w * HIGH as usize * 4;
+    m.rgba.chunks_exact(one).take(n).map(|p| [0, 1, 2].map(|c| p[one / 2 + m.w / 2 * 4 + c])).collect()
 }
 
 impl App {
@@ -100,14 +127,25 @@ impl App {
         let Some(m) = used.and_then(|id| self.project.media(id)) else { return };
         let (id, path, secs) = (m.id, m.path.clone(), m.duration);
         let w = ((HIGH as f32 * m.width as f32 / m.height as f32) as u32).clamp(16, 200) & !1;
+        let from = self.shown_from(m);
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let file = path.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(make(&file, secs, w));
+            let _ = tx.send(make(&file, secs, w, from));
             ctx.request_repaint();
         });
         self.strips.making = Some((id, path, rx));
+    }
+
+    /// Where what is shown of a recording's file begins: before that the
+    /// countdown and CamTux's own window are in it.
+    pub fn shown_from(&self, m: &crate::model::MediaItem) -> f64 {
+        if !matches!(crate::record::Source::of(&m.path), Some(crate::record::Source::Screen | crate::record::Source::Camera)) {
+            return 0.0;
+        }
+        let first = self.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id() == Some(m.id)).map(|c| c.src_in).reduce(f64::min);
+        first.filter(|t| (0.0..=30.0).contains(t)).unwrap_or(0.0)
     }
 
     pub fn forget_strips(&mut self) {

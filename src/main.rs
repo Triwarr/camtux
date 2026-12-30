@@ -218,17 +218,19 @@ fn main() -> eframe::Result {
 
     let mut settings = app::Settings::load();
     keymap::set(std::mem::take(&mut settings.keys));
-    // (the working files have another folder now: nobody needs the old ones)
-    let old = settings.cache_left.take_if(|d| *d != media::cache_dir());
+    // (the working files have another folder now: nobody needs the old ones.
+    // Next to a CamTux that runs, that one may: the next start does it.)
+    let old = if second { None } else { settings.cache_left.take_if(|d| *d != media::cache_dir()) };
     if old.is_some() {
         app::Settings { keys: keymap::chosen(), ..settings }.save();
     }
     std::thread::spawn(|| {
         if let Some(d) = old {
             media::clear_cache(&d);
+            media::prune_work_files(&d);
         }
         media::prune_peaks_cache();
-        media::prune_work_files();
+        media::prune_work_files(&media::cache_dir());
     });
     std::thread::spawn(export::prune_clicks);
 

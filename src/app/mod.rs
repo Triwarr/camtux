@@ -135,6 +135,8 @@ pub struct Settings {
     pub narration_mic: Option<String>,
     pub narration_plays: bool,
     pub export: Option<ExportDialog>,
+    /// People's own export settings, while a preset is on.
+    pub export_own: Option<ExportDialog>,
     /// Don't offer to report that CamTux was cut off.
     pub never_report: bool,
     /// The "?" marks (None: not asked yet).
@@ -290,6 +292,7 @@ pub struct App {
     export_naming: Option<presets::Naming>,
     /// What was chosen for the last export, and when it began.
     last_export: Option<ExportDialog>,
+    export_own: Option<ExportDialog>,
     export_began: Option<Instant>,
     /// The text box of several lines (a double-click in it is about a word).
     pub long_text: Option<egui::Id>,
@@ -323,11 +326,12 @@ pub struct App {
     rec_done: Option<Receiver<Arrived>>,
     /// Stopped (true) or cancelled before it had really begun.
     rec_after: Option<bool>,
-    /// When its recorders are started (after the window has gone).
     /// The recorders are to be started then, during the countdown.
     rec_at: Option<Instant>,
     /// They run, and wait for the end of it.
     rec_ready: Option<Box<record::Recording>>,
+    /// One that was called off: its files are being deleted.
+    rec_gone: Option<Receiver<()>>,
     rec_looked: Instant,
     /// What went wrong while it ran.
     rec_troubles: Vec<String>,
@@ -624,6 +628,7 @@ impl App {
             export_presets: presets::Presets::load(),
             export_naming: None,
             last_export: Settings::load().export,
+            export_own: Settings::load().export_own,
             export_began: None,
             after_typing: None,
             type_into: None,
@@ -645,6 +650,7 @@ impl App {
             rec_after: None,
             rec_at: None,
             rec_ready: None,
+            rec_gone: None,
             rec_looked: Instant::now(),
             rec_troubles: vec![],
             rec_report: vec![],

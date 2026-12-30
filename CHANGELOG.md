@@ -21,8 +21,8 @@
 
 **Better**
 - **Talk as soon as the countdown is gone.** Everything runs already by then, also on a computer where that takes long:
-  the countdown waits for it. Before, up to 1.8 seconds could be missing; now picture and sound begin less than a tenth
-  of a second after CamTux's window disappears. (The last moments of the countdown are in the files, but hidden at the
+  the countdown waits for it. Before, up to 1.8 seconds could be missing; now picture and sound begin at zero,
+  a quarter of a second after CamTux's window has gone. (The end of the countdown is in the files, but hidden at the
   start of the clips.) On Wayland the countdown comes after your desktop's question which screen to share
 - Titles and captions stay with a **photo**, too, when you move, delete or change the order of the pictures of a slide
   show. Before, they only followed videos
@@ -32,7 +32,8 @@
 - The first recording changed a project size you had chosen yourself, Vertical for example
 - A sound effect you click while a recording's picture is selected goes to its sound, instead of being refused
 - The small pictures along the clips are made when CamTux has nothing better to do: never during a recording or an export
-- If the screen can't be recorded, the microphone is let go at once
+- If the screen can't be recorded, or you cancel during the countdown, the microphone is let go at once
+- When you cut a part out and a locked track stays behind, CamTux says which one
 - One damaged preset no longer takes the others with it
 
 ## 0.18.0 — 2026-12-30

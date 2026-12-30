@@ -1550,13 +1550,16 @@ impl Recording {
     /// microphone hear something? (Or it isn't going to, by the look of it.)
     pub fn runs(&self) -> bool {
         let on = |p: &Proc| p.over || p.file.is_none() || p.first().is_some() && !(p.source == Some(Source::Microphone) && p.monitor.as_ref().is_some_and(|m| m.asleep.load(Ordering::Relaxed)));
-        self.started.elapsed() > Duration::from_secs(6) || self.procs.iter().all(on)
+        // (since the first of them was started: the others wait for sound)
+        self.procs.iter().map(|p| p.started).min().unwrap_or(self.started).elapsed() > Duration::from_secs(6) || self.procs.iter().all(on)
     }
 
     /// The countdown is over: what people see begins at this moment.
     pub fn go(&mut self, at: Instant) {
         self.go = Some(at);
+        // (should CamTux end now, that is known)
         self.noted = None;
+        self.note_times();
     }
 
     fn begins(&self, first: Instant) -> f64 {
@@ -1566,6 +1569,10 @@ impl Recording {
     /// How long it is, as people count: from the end of the countdown.
     pub fn shown_length(&self) -> Duration {
         self.length().saturating_sub(self.go.map_or(Duration::ZERO, |g| g.saturating_duration_since(self.began())))
+    }
+    /// Where people begin to count.
+    fn counts_from(&self) -> Instant {
+        self.go.map_or(self.began(), |g| g.max(self.began()))
     }
 
     /// When what is being recorded began: the first picture or sound.
@@ -1581,7 +1588,7 @@ impl Recording {
             return news;
         }
         news.over = self.lost_screen;
-        let began = self.began();
+        let began = self.counts_from();
         let at = fmt_secs(self.shown_length().as_secs());
         for p in self.procs.iter_mut().filter(|p| !p.over) {
             if !matches!(p.child.try_wait(), Ok(Some(_))) {
@@ -1677,7 +1684,7 @@ impl Recording {
 
     /// What stopped by itself and came back only just now.
     fn say_who_is_back(&mut self) {
-        let began = self.began();
+        let began = self.counts_from();
         for p in self.procs.iter().filter(|p| p.tries > 0 && !p.over) {
             if p.first().is_some()
                 && let Some(s) = p.source
@@ -1733,6 +1740,13 @@ impl Recording {
     /// Stop, and keep nothing of it.
     pub fn discard(mut self) {
         let dir = self.files.dir.clone();
+        // (nobody needs these files: there is nothing to finish)
+        self.retries.clear();
+        for p in &mut self.procs {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+        self.procs.clear();
         let _ = self.stop_inner();
         let _ = std::fs::remove_dir_all(dir);
     }

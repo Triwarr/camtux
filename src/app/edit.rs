@@ -156,9 +156,20 @@ impl App {
 
     pub fn ripple_cut_range(&mut self) {
         if let Some((a, b)) = self.range.take() {
+            let stays = self.locked_after(a);
             self.project.cut_range(a, b, true);
             self.seek(a);
+            if let Some(s) = stays {
+                self.status = s;
+            }
         }
+    }
+
+    /// What to say when everything after `t` moves up, but not what is on a
+    /// locked track.
+    fn locked_after(&self, t: f64) -> Option<String> {
+        let names: Vec<_> = self.project.tracks.iter().filter(|tr| tr.locked && tr.clips.iter().any(|c| c.end() > t + 1e-6)).map(|tr| format!("\"{}\"", tr.name)).collect();
+        (!names.is_empty()).then(|| format!("{} {} locked and stayed where {}: that no longer fits the rest. {}", names.join(", "), if names.len() == 1 { "is" } else { "are" }, if names.len() == 1 { "it is" } else { "they are" }, crate::keymap::hint("Undo ({undo}), unlock and cut again to keep them together.")))
     }
 
     /// Ctrl+X: the selected range (closing the gap), else the selected clip.
@@ -369,11 +380,15 @@ impl App {
             Ok(mut v) => {
                 let total: f64 = v.iter().map(|(a, b)| b - a).sum();
                 v.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let stays = v.last().and_then(|f| self.locked_after(f.0));
                 for (a, b) in &v {
                     self.project.cut_range(*a, *b, true);
                 }
                 self.range = None;
                 self.status = format!("Removed {} silence{} ({:.1} s). {}", v.len(), if v.len() == 1 { "" } else { "s" }, total, crate::keymap::hint("Undo ({undo}) brings them back."));
+                if let Some(s) = stays {
+                    self.status = s;
+                }
             }
             Err(e) => self.error = Some(format!("Silence detection failed: {e}")),
         }

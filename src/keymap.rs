@@ -195,6 +195,10 @@ pub fn hint(text: &str) -> String {
 /// What a key press does. The one with the most of Ctrl, Shift and Alt wins:
 /// Ctrl+Shift+S isn't Ctrl+S.
 pub fn meant(mods: Modifiers, key: Key) -> Option<&'static Action> {
+    // (a Mac's Control isn't its Command, and nothing here is for it)
+    if mods.ctrl && (cfg!(target_os = "macos") || !mods.command) {
+        return None;
+    }
     // (some keyboards need Shift or Alt to type a bracket or a comma)
     let sign = matches!(key, Key::OpenBracket | Key::CloseBracket | Key::OpenCurlyBracket | Key::CloseCurlyBracket | Key::Comma | Key::Period | Key::Semicolon | Key::Colon | Key::Slash | Key::Backslash | Key::Pipe | Key::Questionmark | Key::Exclamationmark | Key::Plus | Key::Minus | Key::Equals | Key::Quote | Key::Backtick);
     let fits = |b: &Bind| b.key == key && mods.command == b.mods.command && (sign && mods.matches_logically(b.mods) || (mods.shift, mods.alt) == (b.mods.shift, b.mods.alt));
@@ -295,6 +299,8 @@ mod tests {
         }
         let b = parse("Ctrl+Shift+Alt+Delete").unwrap();
         assert_eq!((b.plain().as_str(), b.on_a_mac().as_str()), ("Ctrl+Shift+Alt+Del", "⌥⇧⌘⌫"));
+        // a Mac's Control is another key
+        assert!(meant(Modifiers { ctrl: true, mac_cmd: false, command: false, ..Modifiers::NONE }, Key::S).is_none());
         assert_eq!(parse("Shift+ArrowRight").unwrap().on_a_mac(), "⇧→");
     }
 

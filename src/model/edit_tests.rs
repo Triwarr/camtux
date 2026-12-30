@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A recording: picture, microphone (20 ms later) and system sound.
 fn recording() -> (Project, [Id; 3]) {
@@ -380,6 +380,104 @@ fn random_edits_keep_a_project_whole() {
             assert_eq!(back.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(), p.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>());
             let g = |p: &Project| p.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.id, c.group, c.link)).collect::<Vec<_>>();
             assert_eq!(g(&back), g(&p));
+        }
+    }
+}
+
+/// Recordings the way CamTux makes them: four files that began at different
+/// moments (the countdown is cut off), sound cards with clocks of their own,
+/// one after the other on the same tracks. Whatever is cut, deleted, moved or
+/// pushed: what belongs together keeps the distance it was recorded with, and
+/// deleting takes nothing from what has nothing to do with it.
+#[test]
+fn recordings_stay_in_step_whatever_is_cut() {
+    let mut seed = 99u64;
+    let mut dice = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let zero = |c: &Clip| c.start - c.src_in / c.speed;
+    for round in 0..150 {
+        let mut p = Project::default();
+        while p.tracks.len() < 5 {
+            p.add_track();
+        }
+        let mut at = 0.0;
+        for n in 0..3u64 {
+            let link = p.new_id();
+            let mut end = at;
+            for (i, kind) in [MediaKind::Video, MediaKind::Video, MediaKind::Audio, MediaKind::Audio].into_iter().enumerate() {
+                let id = 9100 + n * 10 + i as u64;
+                let dur = 10.0 + dice(30) as f64 / 10.0;
+                p.media.push(MediaItem { id, path: format!("/r/{n}/{i}").into(), kind, duration: dur + 2.0, width: 1920, height: 1080, has_audio: kind == MediaKind::Audio, cursor_log: None, cursor_layer: false });
+                // (a camera that woke up later begins later)
+                let late = if i == 1 { dice(8) as f64 / 10.0 } else { 0.0 };
+                let mut c = p.make_clip(ClipContent::Media { media_id: id }, at + late, dur - late);
+                c.src_in = if late > 0.0 { 0.0 } else { dice(1900) as f64 / 1000.0 };
+                c.speed = if kind == MediaKind::Audio { 1.0 + dice(5) as f64 * 1e-4 } else { 1.0 };
+                c.link = link;
+                end = f64::max(end, c.end());
+                p.tracks[i].clips.push(c);
+            }
+            at = end + dice(3) as f64;
+        }
+        texts(&mut p, &[(4, 1.0, 3.0), (4, 12.0, 5.0), (4, 24.0, 4.0)]);
+        // how far apart the files of a recording began
+        let began: HashMap<Id, f64> = p.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| Some((c.media_id()?, zero(c)))).collect();
+        if round % 5 == 4 {
+            p.tracks[dice(4)].locked = true;
+        }
+        for _ in 0..30 {
+            let all: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+            if all.is_empty() {
+                break;
+            }
+            let one = all[dice(all.len())];
+            let (t, before) = (dice(450) as f64 / 10.0 + dice(100) as f64 / 1000.0, p.clone());
+            let what = dice(9);
+            match what {
+                // (the app doesn't split what is locked)
+                0..=2 if p.is_locked(one) => {}
+                0..=2 => {
+                    p.split_linked(one, t);
+                }
+                // (a locked track stays where it is then, and CamTux says so)
+                3 if p.tracks.iter().all(|t| !t.locked) => p.cut_range(t, t + 0.3 + dice(30) as f64 / 10.0, true),
+                3 | 4 => p.cut_range(t, t + 1.0, false),
+                5 | 6 => {
+                    let gone = if what == 5 { vec![one] } else { p.company(&[one, all[dice(all.len())]], true) };
+                    let gone: Vec<Id> = gone.into_iter().filter(|i| !p.is_locked(*i)).collect();
+                    p.ripple_delete_several(&gone);
+                    let links: HashSet<Id> = gone.iter().filter_map(|i| before.clip(*i)).map(|c| c.link).filter(|l| *l != 0).collect();
+                    for c in before.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_some() && !gone.contains(&c.id) && !links.contains(&c.link)) {
+                        let n = p.clip(c.id).map(|n| (n.src_in, n.duration));
+                        assert!(n.is_some_and(|n| (n.0 - c.src_in).abs() < 1e-6 && (n.1 - c.duration).abs() < 1e-6), "round {round}: deleting {gone:?} changed {}: {n:?}", c.id);
+                    }
+                }
+                7 => {
+                    let ti = dice(5);
+                    if let Some(g) = p.gap_at(ti, t) {
+                        p.close_gap(ti, g);
+                    }
+                }
+                _ => {
+                    let ids = p.company(&[one], true);
+                    p.move_several(&ids, t - 20.0, 0);
+                }
+            }
+            p.tidy_groups();
+            for (link, x, y) in pairs(&p) {
+                let (a, b) = (p.clip(x).unwrap(), p.clip(y).unwrap());
+                let (Some(ma), Some(mb)) = (a.media_id(), b.media_id()) else { continue };
+                let (was, is) = (began[&ma] - began[&mb], zero(a) - zero(b));
+                assert!((was - is).abs() < 2e-3, "round {round}, step {what}: in link {link} {ma} and {mb} are {is} apart, recorded {was}");
+            }
+            for (i, tr) in p.tracks.iter().enumerate() {
+                assert!(!tr.locked || tr.clips.iter().map(|c| (c.id, c.start, c.src_in, c.duration)).eq(before.tracks[i].clips.iter().map(|c| (c.id, c.start, c.src_in, c.duration))), "round {round}, step {what}: a locked track changed");
+                assert!(tr.clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-5) && tr.clips.iter().all(|c| c.start >= -1e-9), "round {round}, step {what}");
+            }
         }
     }
 }

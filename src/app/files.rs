@@ -117,13 +117,14 @@ impl App {
         }
         let tx = self.import_tx.clone();
         let generation = self.generation;
+        let from = self.shown_from(&m);
         self.importing += 1;
         let _ = self.import_jobs.send(Box::new(move || {
             let plain = m.clone();
             let r = settle(
                 move || {
                     let thumb = if m.has_video() {
-                        media::grab_frame(&m.path, if m.kind == MediaKind::Video { (m.duration * 0.1).min(1.0) } else { 0.0 }, 192, 108).ok()
+                        media::grab_frame(&m.path, if m.kind == MediaKind::Video { (from + 0.5).min(m.duration * 0.9).max((m.duration * 0.1).min(1.0)) } else { 0.0 }, 192, 108).ok()
                     } else {
                         None
                     };
@@ -240,7 +241,7 @@ impl App {
     }
 
     pub fn remember_settings(&self) {
-        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial), caption_lang: self.caption_lang.clone(), cache_dir: self.cache_dir.clone(), cache_left: self.cache_left.clone(), autosave_secs: self.autosave_every, keys: crate::keymap::chosen() }.save();
+        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), export_own: self.export_own.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial), caption_lang: self.caption_lang.clone(), cache_dir: self.cache_dir.clone(), cache_left: self.cache_left.clone(), autosave_secs: self.autosave_every, keys: crate::keymap::chosen() }.save();
     }
 
     /// The file name chosen in a save window, with the right ending. That

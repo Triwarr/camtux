@@ -20,7 +20,7 @@ struct User {
 }
 
 const NONE: Modifiers = Modifiers::NONE;
-const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+const CTRL: Modifiers = Modifiers { ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), command: true, ..Modifiers::NONE };
 const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
 
 impl User {
@@ -954,6 +954,23 @@ fn a_recording_arrives_whole() {
     let _ = std::fs::remove_dir_all(d.parent().unwrap());
 }
 
+/// Cutting a part out while a track is locked: that one stays, and it is said.
+#[test]
+fn a_locked_track_that_stays_behind_is_named() {
+    let mut u = User::new();
+    let ti = u.a.project.add_track();
+    u.text("a", 0, 0.0, 10.0);
+    u.text("b", ti, 0.0, 10.0);
+    u.a.project.tracks[ti].name = "Microphone".into();
+    u.a.range = Some((2.0, 4.0));
+    u.a.ripple_cut_range();
+    assert!(!u.a.status.contains("locked"), "{}", u.a.status);
+    u.a.project.tracks[ti].locked = true;
+    u.a.range = Some((2.0, 4.0));
+    u.a.ripple_cut_range();
+    assert!(u.a.status.starts_with("\"Microphone\" is locked"), "{}", u.a.status);
+}
+
 /// Esc calls off the countdown; Ctrl+R opens the window with choices.
 #[test]
 fn a_recording_can_be_called_off() {
@@ -968,6 +985,47 @@ fn a_recording_can_be_called_off() {
     u.key(Key::Escape, NONE);
     assert!(matches!(u.a.rec_state, RecState::Idle));
     assert!(u.a.rec_rx.is_none() && u.a.rec_at.is_none());
+    // one that ran already: its files are gone before anything else begins
+    // or CamTux closes
+    let (tx, rx) = std::sync::mpsc::channel();
+    u.a.rec_gone = Some(rx);
+    assert!(u.a.recording_busy());
+    u.a.begin_recording();
+    u.wait(2);
+    assert!(matches!(u.a.rec_state, RecState::Idle) && u.a.rec_gone.is_some());
+    tx.send(()).unwrap();
+    u.wait(3);
+    assert!(u.a.rec_gone.is_none() && matches!(u.a.rec_state, RecState::Countdown(_)), "begins after that");
+    u.key(Key::Escape, NONE);
+    assert!(!u.a.recording_busy());
+}
+
+/// The countdown at the beginning of a recording's file is seen nowhere: not
+/// in the small pictures on the timeline, and not in the Media panel.
+#[test]
+fn small_pictures_begin_where_the_recording_does() {
+    let d = std::env::temp_dir().join(format!("camtux-strip-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let v = d.join("screen.mp4");
+    // red for 1.8 s, then green
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=1.8", "-f", "lavfi", "-i", "color=lime:s=320x180:r=30:d=26", "-filter_complex", "concat=n=2:v=1", "-c:v", "libx264", "-preset", "ultrafast", "-force_key_frames", "expr:gte(t,n_forced)", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    let mut u = User::new();
+    let mut m = media::probe(&v, 0).unwrap();
+    m.id = u.a.project.new_id();
+    u.a.project.media.push(m.clone());
+    let ti = u.a.project.add_track();
+    let mut c = u.a.project.make_clip(ClipContent::Media { media_id: m.id }, 0.0, 20.0);
+    c.src_in = 1.85;
+    u.a.project.tracks[ti].clips.push(c);
+    assert!((u.a.shown_from(&m) - 1.85).abs() < 1e-9);
+    let first = crate::strips::first_colors(&v, m.duration, 96, 1.85, 12);
+    assert!(first.len() == 12 && first.iter().all(|c| c[1] > 150 && c[0] < 90), "{first:?}");
+    // (as it is without that)
+    assert!(crate::strips::first_colors(&v, m.duration, 96, 0.0, 1)[0][0] > 150);
+    // any other file is shown from its beginning
+    m.path = d.join("holiday.mp4");
+    assert_eq!(u.a.shown_from(&m), 0.0);
+    let _ = std::fs::remove_dir_all(d);
 }
 
 /// Captions: on top, one set, and readable at once.
@@ -1798,6 +1856,23 @@ fn export_presets_of_ones_own() {
     let tall = Project { width: 1080, height: 1920, ..Default::default() };
     assert!((d.size(&tall) - 720.0 / 1080.0).abs() < 1e-6 && (d.size(&Project { width: 3840, height: 2160, ..Default::default() }) - 1.0 / 3.0).abs() < 1e-6);
     assert!(matches!(ExportDialog { fit_mb: 16, ..d.clone() }.kind(), ExportKind::Fit { bytes: 16_000_000, most: 720 }));
+    // people's own settings come back after a look at the others
+    u.a.export_presets.leave();
+    {
+        let d = u.a.export_dialog.as_mut().unwrap();
+        (d.short, d.crf, d.only_range) = (Some(480), 30, false);
+    }
+    u.wait(3);
+    for (from, to) in [("My own settings", "YouTube 4K"), ("YouTube 4K", "School"), ("School", "My own settings")] {
+        let p = u.find(from);
+        u.click(p);
+        u.wait(3);
+        let p = u.find(to);
+        u.click(p);
+        u.wait(4);
+    }
+    let own = u.a.export_dialog.clone().unwrap();
+    assert_eq!((own.from, own.short, own.crf, own.normalize), (None, Some(480), 30, false));
     let _ = u.a.export_presets.remove("School");
     // what an older CamTux remembered: the same comes out of it
     for p in export::Preset::ALL {

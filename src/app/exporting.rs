@@ -134,10 +134,21 @@ impl App {
         let r = presets::row(ui, "export-preset", &mut self.export_presets, &mut self.export_naming, d, (&others, changed), "For the school website");
         self.presets_said(r.said);
         let Some(d) = &mut self.export_dialog else { return };
+        let own = d.from.is_none() && self.export_presets.now(d).is_none();
+        // (they are there again when people come back from looking around)
+        if own && (r.other.is_some_and(|i| i > 0) || r.wear.is_some()) {
+            self.export_own = Some(d.clone());
+        }
         if let Some(i) = r.other {
             match i.checked_sub(1) {
                 Some(i) => *d = d.made_for(export::Preset::ALL[i]),
-                None => d.from = None,
+                None if own => {}
+                None => {
+                    if let Some(o) = &self.export_own {
+                        presets::Keep::put_on(o, d);
+                    }
+                    d.from = None;
+                }
             }
             self.export_presets.leave();
         } else if let Some(n) = r.wear {

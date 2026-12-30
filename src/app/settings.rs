@@ -132,7 +132,8 @@ impl App {
             ui.label(RichText::new(text).small().color(ACCENT));
         }
         let left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
-        if self.cache_left != left {
+        // (one that is still to be emptied stays noted)
+        if self.cache_left != left && (left.is_some() || self.cache_left.as_ref() == Some(&now)) {
             self.cache_left = left;
             changed = true;
         }
@@ -273,6 +274,10 @@ impl App {
         let Some((m, key, _)) = got else { return true };
         if key == egui::Key::Escape {
             self.choosing = None;
+            return true;
+        }
+        if m.ctrl && (cfg!(target_os = "macos") || !m.command) {
+            self.choosing = Some(Choosing { id, taken: None, no: Some("CamTux has no keys with Control. Use ⌘, ⇧ or ⌥.") });
             return true;
         }
         let mut mods = egui::Modifiers { alt: m.alt, shift: m.shift, ..Default::default() };

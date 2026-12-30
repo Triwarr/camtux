@@ -212,8 +212,8 @@ pub fn clear_cache(cache: &Path) -> u64 {
 }
 
 /// Remove what a crashed export left behind (a mix can be big).
-pub fn prune_work_files() {
-    let Ok(rd) = std::fs::read_dir(cache_dir()) else { return };
+pub fn prune_work_files(cache: &Path) {
+    let Ok(rd) = std::fs::read_dir(cache) else { return };
     let old = std::time::Duration::from_secs(24 * 3600);
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
