@@ -330,7 +330,8 @@ pub fn page_of(tab: LeftTab) -> &'static str {
         LeftTab::Library | LeftTab::Annotations => "4-explain/text",
         LeftTab::Transitions => "4-explain/transitions",
         LeftTab::Behaviors | LeftTab::Animations => "4-explain/motion",
-        LeftTab::Effects => "4-explain/zoom",
+        LeftTab::Zoom => "4-explain/zoom",
+        LeftTab::Effects => "4-explain/effects",
         LeftTab::Cursor => "4-explain/cursor",
         LeftTab::Audio => "5-sound/volume",
         LeftTab::Narration => "2-record/narration",
@@ -577,7 +578,7 @@ mod tests {
             check(&g, p.name, &p.blocks);
         }
         assert!(g.pages[0].blocks.iter().filter(|b| matches!(b, Block::Question(..))).count() > 10);
-        for t in [LeftTab::Media, LeftTab::Library, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
+        for t in [LeftTab::Media, LeftTab::Library, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Zoom, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
             assert!(g.index(page_of(t)).is_some());
         }
     }

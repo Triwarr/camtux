@@ -9,6 +9,9 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Strok
 enum CDrag {
     Move { id: Id, start: Pos2, orig: Xform },
     Scale { id: Id, orig: Xform, d0: f32, center: Pos2 },
+    /// One end of an arrow or a line; the other one stays where it is (in
+    /// the picture's own measure).
+    End { id: Id, tip: bool, other: (f32, f32) },
     ZoomMove { id: Id, start: Pos2, orig: (f32, f32) },
     ZoomScale { id: Id, orig: f32, d0: f32 },
 }
@@ -18,6 +21,11 @@ pub struct CanvasState {
     drag: Option<CDrag>,
     /// Everything as it was when the drag began.
     before: Option<Project>,
+}
+
+/// Where an arrow (or a line) begins and ends on the screen.
+fn line_ends(c: &Clip, q: [Pos2; 4]) -> Option<[Pos2; 2]> {
+    matches!(&c.content, ClipContent::Shape(s) if matches!(s.kind, ShapeKind::Arrow | ShapeKind::Line)).then(|| [q[0] + (q[3] - q[0]) / 2.0, q[1] + (q[2] - q[1]) / 2.0])
 }
 
 impl App {
@@ -43,7 +51,7 @@ impl App {
 
     /// Zoom-n-pan view as shown on the canvas (none while editing a zoom).
     fn canvas_view(&self, canvas: Rect) -> (tiny_skia::Transform, f32) {
-        if self.left_tab == LeftTab::Effects && self.selected_zoom.is_some() {
+        if self.left_tab == LeftTab::Zoom && self.selected_zoom.is_some() {
             (tiny_skia::Transform::identity(), 1.0)
         } else {
             view_transform(&self.project, self.playhead, canvas.width())
@@ -76,6 +84,18 @@ impl App {
             }
         }
         v
+    }
+
+    /// A place on the screen in the picture's own measure (also while it is
+    /// zoomed in).
+    fn in_picture(&self, p: Pos2, canvas: Rect) -> (f32, f32) {
+        let k = canvas.width() / self.project.width as f32;
+        let mut pt = [tiny_skia::Point::from_xy(p.x - canvas.left(), p.y - canvas.top())];
+        let stays = self.selected.and_then(|id| self.project.clip(id)).is_some_and(|c| c.stays_put());
+        if !stays && let Some(back) = self.canvas_view(canvas).0.invert() {
+            back.map_points(&mut pt);
+        }
+        (pt[0].x / k, pt[0].y / k)
     }
 
     /// The selected clip, when it is a video or a picture, and how big it
@@ -201,7 +221,7 @@ impl App {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
 
         // ---- zoom-n-pan editing
-        let editing_zoom = if self.left_tab == LeftTab::Effects { self.selected_zoom } else { None };
+        let editing_zoom = if self.left_tab == LeftTab::Zoom { self.selected_zoom } else { None };
         if let Some(zid) = editing_zoom {
             if let Some(z) = self.project.zooms.iter().find(|z| z.id == zid).copied() {
                 let zw = self.project.width as f32 / z.scale.max(1.0) * k;
@@ -235,11 +255,25 @@ impl App {
             if let Some(id) = self.selected
                 && let Some(c) = self.project.clip(id).cloned().filter(|c| c.active_at(self.playhead) && self.shows(c))
                     && let Some((q, _, _)) = self.clip_quad(&c, canvas) {
-                        painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.5, ACCENT)));
-                        for p in q {
-                            painter.rect_filled(Rect::from_center_size(p, vec2(10.0, 10.0)), 2.0, ACCENT);
+                        let ends = line_ends(&c, q);
+                        if let Some(ends) = ends {
+                            // (an arrow is aimed by its ends)
+                            for e in ends {
+                                painter.circle(e, 7.0, ACCENT, Stroke::new(2.0, Color32::WHITE));
+                            }
+                            if let Some(p) = pointer
+                                && ends.iter().any(|e| (*e - p).length() < 11.0)
+                            {
+                                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                            }
+                        } else {
+                            painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.5, ACCENT)));
+                            for p in q {
+                                painter.rect_filled(Rect::from_center_size(p, vec2(10.0, 10.0)), 2.0, ACCENT);
+                            }
                         }
                         if let Some(p) = pointer
+                            && ends.is_none()
                             && q.iter().any(|h| (*h - p).length() < 8.0) {
                                 ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
                             }
@@ -253,8 +287,16 @@ impl App {
                 let sel = self.selected.and_then(|id| self.project.clip(id).cloned()).filter(|c| c.active_at(self.playhead) && self.shows(c));
                 let locked = |app: &App, id: Id| app.project.is_locked(id);
                 // corner handle of the selection?
-                let corner = sel.as_ref().and_then(|c| self.clip_quad(c, canvas)).map(|g| g.0).filter(|q| dragging && q.iter().any(|h| (*h - p).length() < 9.0));
-                if let (Some(q), Some(c)) = (corner, &sel) {
+                let quad = sel.as_ref().and_then(|c| self.clip_quad(c, canvas)).map(|g| g.0);
+                let ends = sel.as_ref().and_then(|c| line_ends(c, quad?));
+                let end = ends.filter(|_| dragging).and_then(|e| (0..2).find(|i| (e[*i] - p).length() < 12.0).map(|i| (i, e[1 - i])));
+                let corner = quad.filter(|q| ends.is_none() && dragging && q.iter().any(|h| (*h - p).length() < 9.0));
+                if let (Some((i, other)), Some(c)) = (end, &sel) {
+                    if !locked(self, c.id) {
+                        let o = self.in_picture(other, canvas);
+                        self.canvas.drag = Some(CDrag::End { id: c.id, tip: i == 1, other: o });
+                    }
+                } else if let (Some(q), Some(c)) = (corner, &sel) {
                     if !locked(self, c.id) {
                         let center = pos2((q[0].x + q[2].x) / 2.0, (q[0].y + q[2].y) / 2.0);
                         self.canvas.drag = Some(CDrag::Scale { id: c.id, orig: c.xform_at(self.playhead), d0: (p - center).length().max(1.0), center });
@@ -340,6 +382,27 @@ impl App {
                         if let Some(c) = self.project.clip_mut(id) {
                             let mut x = c.xform_at(ph);
                             x.scale = (orig.scale * d / d0).clamp(0.02, 20.0);
+                            c.set_visible_xform(ph, x);
+                        }
+                    }
+                    CDrag::End { id, tip, other } => {
+                        let mut to = self.in_picture(p, canvas);
+                        let (dx, dy) = (to.0 - other.0, to.1 - other.1);
+                        // (Shift: straight, or at 45°)
+                        if ui.input(|i| i.modifiers.shift) {
+                            let (len, a) = (dx.hypot(dy), (dy.atan2(dx) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4);
+                            to = (other.0 + len * a.cos(), other.1 + len * a.sin());
+                        }
+                        let (from, to) = if tip { (other, to) } else { (to, other) };
+                        let ph = self.playhead;
+                        if let Some(c) = self.project.clip_mut(id) {
+                            let mut x = c.xform_at(ph);
+                            let len = (to.0 - from.0).hypot(to.1 - from.1);
+                            if let ClipContent::Shape(s) = &mut c.content {
+                                s.w = (len / x.scale.max(0.01)).max(s.stroke_width * 4.0);
+                            }
+                            (x.cx, x.cy) = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+                            x.rotation = (to.1 - from.1).atan2(to.0 - from.0).to_degrees();
                             c.set_visible_xform(ph, x);
                         }
                     }

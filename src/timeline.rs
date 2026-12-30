@@ -127,8 +127,8 @@ pub struct TimelineState {
     trim_orig: Option<Clip>,
     /// Playback goes on when the playhead is let go.
     resume: bool,
-    /// How far into the clip that is dragged it is held.
-    held: f64,
+    /// The moment under the pointer while a clip is dragged.
+    at: f64,
     /// Everything as it was when the drag began (Esc goes back to it).
     before: Option<Project>,
 }
@@ -262,7 +262,7 @@ impl App {
             ui.separator();
             // (in a narrow window, or with a range's own buttons next to
             // them, just their icons)
-            let words = ui.available_width() > if self.range.is_some() { 1290.0 } else { 800.0 };
+            let words = ui.available_width() > if self.range.is_some() { 1420.0 } else { 800.0 };
             let there = self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).any(|c| c.start < self.playhead - 1e-6 && c.end() > self.playhead + 1e-6);
             if ui.add_enabled(there, egui::Button::new(if words { "✂ Split" } else { "✂" })).on_hover_text(crate::system::keys("Split the selected clip at the playhead; without one, every clip there (S)")).on_disabled_hover_text("Put the playhead on a clip first").clicked() {
                 self.split_at_playhead();
@@ -308,7 +308,7 @@ impl App {
             ui.separator();
             if let Some((a, b)) = self.range {
                 ui.label(RichText::new(format!("Selection {} – {}  ({})", fmt_time(a), fmt_time(b), fmt_time(b - a))).color(ACCENT));
-                if ui.button("✂ Ripple cut").on_hover_text(crate::system::keys("Remove the selection and close the gap (Ctrl+X)")).clicked() {
+                if ui.button("✂ Cut out").on_hover_text(crate::system::keys("Remove the selection and close the gap (Ctrl+X)")).clicked() {
                     self.ripple_cut_range();
                 }
                 if ui.button("Delete (keep gap)").clicked() {
@@ -324,7 +324,7 @@ impl App {
                     self.range = None;
                 }
             } else {
-                ui.add(egui::Label::new(RichText::new("Drag on an empty lane or Shift-drag the ruler to select a range").weak().small()).truncate());
+                ui.add(egui::Label::new(RichText::new("Shift-drag the row of times to select a part of all tracks").weak().small()).truncate());
             }
         });
 
@@ -497,7 +497,8 @@ impl App {
             && let Some((ti, ci)) = self.project.find_clip(id)
         {
             let by = to_start - self.project.tracks[ti].clips[ci].start;
-            let up = self.lanes_up(&going, by, to_track as isize - ti as isize);
+            let pushes = matches!(self.tl.drag, Some(Drag::Move { ripple: true, .. }));
+            let up = if pushes { 0 } else { self.lanes_up(&going, by, to_track as isize - ti as isize) };
             let ok = self.project.room_for(&going, by, up).is_some();
             for id in &going {
                 let Some((ti, ci)) = self.project.find_clip(*id) else { continue };
@@ -515,7 +516,7 @@ impl App {
                 let lr = lane_rect(to_track);
                 let ok = self.project.tracks[to_track].fits(to_start, c.duration, Some(id)) && !self.project.tracks[to_track].locked;
                 // dropped on others it goes in between them: a line shows where
-                let between = if ok { None } else { self.project.fit_between(id, to_track, to_start + self.tl.held) };
+                let between = if ok { None } else { self.project.fit_between(id, to_track, self.tl.at) };
                 let ok = ok || between.is_some();
                 let cr = Rect::from_min_max(pos2(t2x(to_start), lr.top() + 3.0), pos2(t2x(to_start + c.duration), lr.bottom() - 3.0));
                 let mut g = c.clone();
@@ -985,7 +986,7 @@ impl App {
                     }
                     Drag::Move { id, grab, ripple, .. } => {
                         let dur = self.project.clip(id).map(|c| c.duration).unwrap_or(0.0);
-                        self.tl.held = grab;
+                        self.tl.at = t;
                         let start = self.snap((t - grab).max(0.0), &self.moves_with(id, ripple), dur);
                         let to_track = track_at(p.y.clamp(rect.top() + ruler_h + 1.0, (rect.bottom() - 1.0).max(rect.top() + ruler_h + 1.0))).unwrap_or(0);
                         self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start, ripple });
@@ -1065,16 +1066,21 @@ impl App {
                 && (ripple || self.several() || !self.moves_alone(id) && !self.project.grouped(id).is_empty())
                 && let Some((ti, ci)) = self.project.find_clip(id)
             {
-                let by = to_start - self.project.tracks[ti].clips[ci].start;
-                let up = self.lanes_up(&ids, by, to_track as isize - ti as isize);
-                if (by.abs() > 1e-9 || up != 0) && !self.project.move_several(&ids, by, up) {
+                let from = self.project.tracks[ti].clips[ci].start;
+                let by = to_start - from;
+                let up = if ripple { 0 } else { self.lanes_up(&ids, by, to_track as isize - ti as isize) };
+                if ripple {
+                    if by.abs() > 1e-9 {
+                        self.status = if self.project.push(&ids, from, by) { "Everything after it moved along, on all tracks".into() } else { "There is no room for all of them there".into() };
+                    }
+                } else if (by.abs() > 1e-9 || up != 0) && !self.project.move_several(&ids, by, up) {
                     self.status = "There is no room for all of them there".into();
                 }
             } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
                 && self.project.clip(id).is_some_and(|c| (c.start - to_start).abs() > 1e-9 || self.project.find_clip(id).is_some_and(|(ti, _)| ti != to_track))
                 && !self.project.move_linked(id, to_start, to_track)
             {
-                let between = self.project.fit_between(id, to_track, to_start + self.tl.held);
+                let between = self.project.fit_between(id, to_track, self.tl.at);
                 self.status = if let Some((_, to)) = between {
                     self.project.put_at(&to);
                     "Put in between: what comes after it made room".into()
@@ -1101,7 +1107,7 @@ impl App {
                         self.seek(t);
                         self.selected = None;
                         self.selected_zoom = Some(id);
-                        self.left_tab = crate::app::LeftTab::Effects;
+                        self.left_tab = crate::app::LeftTab::Zoom;
                     } else {
                         self.seek(marker.unwrap_or(self.on_frame(x2t(p.x))));
                     }
@@ -1124,7 +1130,10 @@ impl App {
         // a right click is about what it's on
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()
+            // (inside a selected range: about that range)
+            && !self.range.is_some_and(|(a, b)| p.x >= t2x(a) && p.x <= t2x(b))
         {
+            self.range = None;
             // (on one of several: about all of them)
             let on = hit(self, p).map(|h| h.1);
             match on {
@@ -1152,7 +1161,13 @@ impl App {
                 }
             };
             let locked = self.selected.is_some_and(|id| self.project.is_locked(id));
-            if self.selected.is_some() {
+            if self.range.is_some() {
+                item(ui, "Cut out and close the gap", "Ctrl+X", "cut", true);
+                item(ui, "Delete, leave a gap", "Del", "delrange", true);
+                item(ui, "Silence", "", "silence", true);
+                item(ui, "Play", "Shift+Space", "play", true);
+                item(ui, "Let go of the selection", "Esc", "norange", true);
+            } else if self.selected.is_some() {
                 item(ui, "Split at playhead", "S", "split", !locked);
                 item(ui, "Cut", "Ctrl+X", "cut", !locked);
                 item(ui, "Copy", "Ctrl+C", "copy", true);
@@ -1207,6 +1222,14 @@ impl App {
                     self.delete_selection();
                 }
                 Some("rippledel") => self.ripple_delete_selection(),
+                Some("delrange") => self.delete_selection(),
+                Some("play") => self.play_selection(),
+                Some("norange") => self.range = None,
+                Some("silence") => {
+                    if let Some((a, b)) = self.range {
+                        self.project.silence_range(a, b);
+                    }
+                }
                 Some("marker") => self.add_marker(),
                 Some("gap") => {
                     if let Some((ti, g)) = gap {

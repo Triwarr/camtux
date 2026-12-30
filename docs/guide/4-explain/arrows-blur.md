@@ -2,7 +2,7 @@
 
 # Arrows, highlights and blur
 
-Click **Annotate** on the left, and scroll down:
+Click **Annotate** on the left. They are under **Shapes** and **Focus & privacy**:
 
 
 <img src="../images/shapes.png" alt="Shapes, and focus and privacy" width="291">
@@ -13,7 +13,7 @@ Click **Annotate** on the left, and scroll down:
 - **Blur region**: makes a password, name or address unreadable.
 - **Emoji**: the full set, with a search box.
 
-Click one, then drag it to its place on the canvas. Drag a corner to change its size, and the edges of its clip on the timeline to make it stay longer.
+Click one, then drag it to its place on the canvas. An arrow or a line has a round handle at each end: drag those to turn, aim and stretch it (with **Shift** it stays straight). The others have corners to change their size. Pull the edges of its clip on the timeline to make it stay longer.
 
 > [!IMPORTANT]
 > When you hide something private, play that part before you share the video. If the page scrolls, the blur doesn't scroll along.

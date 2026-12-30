@@ -321,6 +321,29 @@ fn get(rel: &Release, k: &Kind, pr: &Progress) -> Result<Ready, String> {
     r
 }
 
+/// A file that comes with this version's release, checked like an update.
+pub fn extra(name: &str, to: &Path) -> Result<(), String> {
+    let from = test_feed().map_or_else(|| format!("{DOWNLOADS}v{CURRENT}/"), |u| u.trim_end_matches("latest").to_string());
+    let sums = fetch(&format!("{from}SHA256SUMS.txt"))?;
+    if let Some(key) = update_key() {
+        check_signature(&sums, &fetch(&format!("{from}SHA256SUMS.txt.minisig"))?, &key)?;
+    }
+    let sum = expected_sum(&sums, name).ok_or("This version's release doesn't have it. Update CamTux, and try again.")?;
+    let part = to.with_extension("part");
+    let mut c = curl();
+    c.args(["--max-time", "600", "-o"]).arg(&part).arg(format!("{from}{name}"));
+    let out = crate::system::run(c).map_err(|e| e.to_string())?;
+    let r = if !out.status.success() {
+        Err(format!("The download failed.\n{}", String::from_utf8_lossy(&out.stderr).trim()))
+    } else if crate::proc::sha256_file(&part).as_deref() != Some(sum.as_str()) {
+        Err("The downloaded file doesn't match the release's checksum, so it was thrown away. Try again later.".into())
+    } else {
+        crate::proc::rename(&part, to).map(|_| ()).map_err(|e| e.to_string())
+    };
+    let _ = std::fs::remove_file(&part);
+    r
+}
+
 fn say(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
 }

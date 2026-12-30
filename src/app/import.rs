@@ -256,6 +256,9 @@ impl App {
         }
         let ti = self.project.tracks.iter().position(|t| t.id == pl.track_id).unwrap_or(0);
         let id = c.id;
+        if m.has_video() {
+            self.project.end_zoom_at(c.start);
+        }
         self.project.place_clip(c, ti);
         self.selected = Some(id);
     }

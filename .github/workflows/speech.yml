@@ -1,0 +1,57 @@
+name: Speech recognition
+
+# whisper.cpp (MIT) as one small program for each system, for auto captions.
+# CamTux downloads the right one from its own release. Built once: it is kept
+# until this file changes.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  TAG: v1.8.2
+  OPTS: -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DCMAKE_BUILD_TYPE=Release
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x86_64, more: '-DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"' }
+          - { os: windows-latest, name: windows-x64.exe, more: '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW' }
+          - { os: macos-15-intel, name: macos-x86_64, more: '-DGGML_METAL=OFF -DGGML_BLAS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0' }
+          - { os: macos-15-intel, name: macos-arm64, more: '-DGGML_METAL=OFF -DGGML_BLAS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_SYSTEM_NAME=Darwin' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: kept
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: speech-${{ matrix.name }}-${{ hashFiles('.github/workflows/speech.yml') }}
+      - if: steps.kept.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -e
+          git clone -q --depth 1 -b $TAG https://github.com/ggml-org/whisper.cpp w
+          cd w
+          eval cmake -B build $OPTS '${{ matrix.more }}'
+          cmake --build build --config Release --target whisper-cli -j 4
+          mkdir -p ../out
+          f=$(find build/bin -name 'whisper-cli*' -type f | head -1)
+          F=../out/speech-${{ matrix.name }}
+          cp "$f" "$F"
+          case "$F" in *linux*) strip "$F";; *macos*) strip "$F"; codesign --force --sign - "$F";; esac
+          # it writes down what is said (the one for Apple silicon can't run here)
+          if [ "${{ matrix.name }}" != macos-arm64 ]; then
+            curl -sL --fail -o m.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+            "$F" -m m.bin -f samples/jfk.wav -l auto -osrt -of said
+            grep -qi "what your country can do for you" said.srt
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speech-${{ matrix.name }}
+          path: out/*

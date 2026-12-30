@@ -274,13 +274,13 @@ fn several_clips_at_once() {
     click(&mut u, NONE, pa);
     assert_eq!(sorted(&u), [a]);
     assert!(u.a.project.text().unwrap().contains("\"version\": 2"));
-    // Shift+drag pushes what comes after along; the other track stays
+    // Shift+drag pushes all that comes after along, on every track
     let to = u.tl(3.0, 0);
     u.mods = SHIFT;
     u.drag(pa, to);
     u.mods = NONE;
     let now = starts(&u);
-    assert!((now[0].unwrap().0 - 2.0).abs() < 0.06 && (now[1].unwrap().0 - 5.0).abs() < 0.06 && now[2] == was[2], "{now:?}");
+    assert!((now[0].unwrap().0 - 2.0).abs() < 0.06 && (now[1].unwrap().0 - 5.0).abs() < 0.06 && (now[2].unwrap().0 - 3.0).abs() < 0.06 && (now[3].unwrap().0 - 9.0).abs() < 0.06, "{now:?}");
     u.key(Key::Z, CTRL);
     assert_eq!(starts(&u), was);
     // all that comes after: on its track, on all, and from the playhead
@@ -359,6 +359,85 @@ fn first_steps_of_a_new_user() {
     u.a.add_annotation(ClipContent::Text(TextAnn { text: "Easy apple pie for beginners".into(), size: 110.0, ..Default::default() }));
     let ClipContent::Text(t) = &u.a.project.tracks.iter().flat_map(|t| &t.clips).next().unwrap().content else { panic!() };
     assert!(t.wrap > 400.0 && t.wrap <= 1080.0 * 0.9);
+}
+
+/// A teacher's points: a recording is deleted as one piece, pushing it moves
+/// what is said about it, a zoom doesn't leak into the next recording, and an
+/// arrow is aimed by its ends.
+#[test]
+fn a_recording_and_what_is_about_it() {
+    let mut u = User::new();
+    u.a.snapping = false;
+    let p = &mut u.a.project;
+    *p = Project::default();
+    for (id, kind) in [(1, MediaKind::Video), (2, MediaKind::Audio)] {
+        p.media.push(MediaItem { id, path: format!("/r/{id}").into(), kind, duration: 60.0, width: 1920, height: 1080, has_audio: id == 2, cursor_log: None, cursor_layer: false });
+    }
+    while p.tracks.len() < 3 {
+        p.add_track();
+    }
+    let mut ids = vec![];
+    for (n, (at, dur)) in [(0.0, 4.0), (4.0, 3.0), (7.0, 3.0)].into_iter().enumerate() {
+        for m in [1, 2] {
+            let mut c = p.make_clip(ClipContent::Media { media_id: m }, at, dur);
+            (c.src_in, c.link) = (at, 1000 + n as u64);
+            ids.push(c.id);
+            p.tracks[m as usize - 1].clips.push(c);
+        }
+    }
+    let arrow = u.text("about the last", 2, 8.0, 1.0);
+    u.a.playhead = 8.0;
+    u.a.add_marker();
+    u.a.playhead = 0.0;
+    let zoom = |time, scale, id| ZoomKey { id, time, ramp: 0.5, scale, cx: 400.0, cy: 300.0, auto: false };
+    u.a.project.zooms = vec![zoom(7.5, 2.0, 900)];
+    let was = u.a.project.clone();
+    // pushed: the arrow, the marker and the zoom go along
+    let (from, to) = (u.tl(8.5, 0), u.tl(10.5, 0));
+    u.mods = Modifiers::SHIFT;
+    u.drag(from, to);
+    u.mods = NONE;
+    let near = |a: f64, b: f64| (a - b).abs() < 0.06;
+    assert!(near(u.clip(ids[4]).start, 9.0) && near(u.clip(ids[5]).start, 9.0) && near(u.clip(arrow).start, 10.0) && u.clip(ids[2]).start == 4.0);
+    assert!(near(u.a.project.zooms[0].time, 9.5) && near(u.a.project.markers[0].time, 10.0));
+    u.key(Key::Z, CTRL);
+    assert_eq!(u.a.project, was);
+    // Del takes picture and sound; with Alt only the one that was clicked
+    let at = u.tl(5.0, 0);
+    u.click(at);
+    u.key(Key::Delete, NONE);
+    assert!(u.a.project.clip(ids[2]).is_none() && u.a.project.clip(ids[3]).is_none() && u.a.project.clip(ids[4]).is_some());
+    u.key(Key::Z, CTRL);
+    u.mods = Modifiers::ALT;
+    u.click(at);
+    u.mods = NONE;
+    u.key(Key::Delete, NONE);
+    assert!(u.a.project.clip(ids[2]).is_none() && u.a.project.clip(ids[3]).is_some());
+    u.key(Key::Z, CTRL);
+    // Shift+Del: what is about the rest stays with it
+    u.click(at);
+    u.key(Key::Delete, Modifiers::SHIFT);
+    assert!(near(u.clip(ids[4]).start, 4.0) && near(u.clip(ids[5]).start, 4.0) && near(u.clip(arrow).start, 5.0) && near(u.a.project.zooms[0].time, 4.5));
+    u.key(Key::Z, CTRL);
+    // the zoom ends where something new begins
+    assert!(u.a.project.zoom_at(12.0).0 > 1.9);
+    u.a.project.end_zoom_at(10.0);
+    assert!(u.a.project.zoom_at(9.9).0 > 1.9 && u.a.project.zoom_at(10.1).0 == 1.0);
+    // an arrow is aimed by dragging its ends
+    u.a.project = Project::default();
+    u.a.add_annotation(ClipContent::Shape(ShapeAnn::new(ShapeKind::Arrow)));
+    u.wait(2);
+    let r = u.a.canvas_rect.unwrap();
+    let k = r.width() / 1920.0;
+    let on = |x: f32, y: f32| r.min + egui::vec2(x * k, y * k);
+    let c = u.a.project.tracks.iter().flat_map(|t| &t.clips).next().unwrap().clone();
+    let ClipContent::Shape(s) = &c.content else { panic!() };
+    let tip = on(c.xform.cx + s.w / 2.0, c.xform.cy);
+    let tail = (c.xform.cx - s.w / 2.0, c.xform.cy);
+    u.drag(tip, on(tail.0, tail.1 + 300.0));
+    let c = u.clip(c.id).clone();
+    let ClipContent::Shape(s) = &c.content else { panic!() };
+    assert!((c.xform.rotation - 90.0).abs() < 2.0 && (s.w - 300.0).abs() < 12.0 && (c.xform.cx - tail.0).abs() < 8.0 && (c.xform.cy - tail.1 - 150.0).abs() < 8.0, "{:?} {}", c.xform, s.w);
 }
 
 /// The size that was chosen stays; a second clip that is double-clicked goes
@@ -637,7 +716,7 @@ fn delete_means_what_was_just_picked() {
     let mut u = User::new();
     let a = u.text("A", 0, 0.0, 9.0);
     u.click(u.tl(3.0, 0));
-    u.a.left_tab = LeftTab::Effects;
+    u.a.left_tab = LeftTab::Zoom;
     let z = u.a.project.new_id();
     u.a.project.zooms.push(ZoomKey { id: z, time: 1.0, ramp: 1.0, scale: 2.0, cx: 900.0, cy: 500.0, auto: false });
     u.a.selected_zoom = Some(z);
@@ -646,7 +725,9 @@ fn delete_means_what_was_just_picked() {
     assert!(u.a.project.zooms.is_empty() && u.a.project.clip(a).is_some(), "the clip went instead of the zoom");
     // a range, then something new: the new one goes, not the range
     u.a.left_tab = LeftTab::Media;
+    u.mods = SHIFT;
     u.drag(u.tl(1.0, 2), u.tl(4.0, 2));
+    u.mods = NONE;
     assert!(u.a.range.is_some());
     u.a.add_annotation(ClipContent::Text(TextAnn::default()));
     u.wait(2);
@@ -654,7 +735,9 @@ fn delete_means_what_was_just_picked() {
     u.key(Key::Delete, NONE);
     assert!(u.a.project.clip(new).is_none() && (u.clip(a).duration - 9.0).abs() < 1e-6);
     // and a range with Shift+Del closes its gap
+    u.mods = SHIFT;
     u.drag(u.tl(1.0, 2), u.tl(4.0, 2));
+    u.mods = NONE;
     u.key(Key::Delete, SHIFT);
     assert!((u.a.project.duration() - 6.0).abs() < 0.3, "{}", u.a.project.duration());
 }
@@ -914,7 +997,7 @@ fn nothing_jumps_when_a_clip_is_selected() {
     u.wait(5);
     assert_eq!(u.a.canvas_rect, canvas);
     assert_eq!(u.tl(2.0, 0), clip, "the clip moved away from under the mouse");
-    for tab in [LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
+    for tab in [LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Zoom, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
         u.a.left_tab = tab;
         u.wait(4);
         assert_eq!(u.a.canvas_rect, canvas, "changed by a tab");
@@ -1050,7 +1133,7 @@ fn a_zoom_on_the_ruler_can_be_clicked() {
     let p = pos2(u.tl(3.5, 0).x, m.rect.top() + 23.0);
     u.click(p);
     assert_eq!(u.a.selected_zoom, Some(z));
-    assert!(u.a.left_tab == LeftTab::Effects);
+    assert!(u.a.left_tab == LeftTab::Zoom);
     assert!((u.a.playhead - 4.0).abs() < 1e-6, "{}", u.a.playhead);
 }
 
@@ -1085,8 +1168,8 @@ fn nothing_is_cut_off_in_the_panels() {
     }
     u.a.add_marker();
     let mut bad = std::collections::BTreeSet::new();
-    let names = ["Media", "Library", "Annotate", "Transitions", "Behaviors", "Animations", "Effects", "Cursor", "Audio", "Narration"];
-    for (ti, tab) in [LeftTab::Media, LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration].into_iter().enumerate() {
+    let names = ["Media", "Library", "Annotate", "Transitions", "Behaviors", "Animations", "Zoom", "Effects", "Cursor", "Audio", "Narration"];
+    for (ti, tab) in [LeftTab::Media, LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Zoom, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration].into_iter().enumerate() {
         for id in &ids {
             (u.a.left_tab, u.a.selected) = (tab, *id);
             u.wait(3);
@@ -1347,7 +1430,7 @@ fn every_help_mark_opens_its_page() {
         u.size = size;
         u.a.selected = Some(id);
         u.wait(4);
-        for tab in [LeftTab::Media, LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
+        for tab in [LeftTab::Media, LeftTab::Library, LeftTab::Annotations, LeftTab::Transitions, LeftTab::Behaviors, LeftTab::Animations, LeftTab::Zoom, LeftTab::Effects, LeftTab::Cursor, LeftTab::Audio, LeftTab::Narration] {
             u.a.left_tab = tab;
             u.a.guide = None;
             u.wait(3);

@@ -59,6 +59,7 @@ pub enum LeftTab {
     Transitions,
     Behaviors,
     Animations,
+    Zoom,
     Effects,
     Cursor,
     Audio,

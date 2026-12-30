@@ -301,12 +301,15 @@ jobs:
     uses: ./.github/workflows/mac-package.yml
     secrets: inherit
 
+  speech:
+    uses: ./.github/workflows/speech.yml
+
   # Linux and Windows don't wait for a Mac: when its package isn't there yet,
   # `mac-follows` adds it to the release later.
   publish:
     if: >-
       (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-    needs: [linux, windows, mac-ready]
+    needs: [linux, windows, speech, mac-ready]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -315,7 +318,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '{linux,windows}'
+          pattern: '{linux,windows,speech-*}'
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4
@@ -354,6 +357,8 @@ jobs:
             echo "| **Mac** (beta; Apple silicon and Intel, macOS 14.2+) | $MAC | |"
             echo
             echo "Linux needs ffmpeg (\`sudo pacman -S ffmpeg\`; Wayland recording also needs \`gstreamer gst-plugins-base gst-plugin-pipewire\`). The Windows packages include FFmpeg (GPL, BtbN builds), the Mac app too (GPL, built from source)."
+            echo
+            echo "The \`speech-\` files are for auto captions: CamTux downloads the right one itself (whisper.cpp, MIT licence)."
             echo
             echo "**Mac:** CamTux isn't registered with Apple, so macOS says it can't check it: click *Done*, then *Open Anyway* in System Settings > Privacy & Security."
             echo

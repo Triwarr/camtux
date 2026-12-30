@@ -56,7 +56,7 @@ Tick **Show keyboard shortcuts** in the recording window. What you type is never
 <details>
 <summary><b>How do I cut out a piece?</b></summary>
 
-Hold **Shift** and drag over it in the row of times above the tracks, then click **Ripple cut**. More: [Cut and trim](3-edit/cut.md)
+Hold **Shift** and drag over it in the row of times above the tracks, then click **Cut out**. More: [Cut and trim](3-edit/cut.md)
 
 </details>
 
@@ -105,7 +105,7 @@ Click **Annotate** on the left. More: [Texts](4-explain/text.md), [Arrows, highl
 <details>
 <summary><b>How do I hide a password or a name?</b></summary>
 
-**Annotate**, scroll down, **Blur region**. More: [Arrows, highlights and blur](4-explain/arrows-blur.md)
+**Annotate**, **Blur region**. More: [Arrows, highlights and blur](4-explain/arrows-blur.md)
 
 </details>
 
@@ -202,6 +202,7 @@ Texts, arrows, zooms, cursor effects and transitions.
 - [Texts and speech bubbles](4-explain/text.md)
 - [Arrows, highlights and blur](4-explain/arrows-blur.md)
 - [Zoom in on something](4-explain/zoom.md)
+- [Colours, frames and sound effects](4-explain/effects.md)
 - [Make the mouse easy to follow](4-explain/cursor.md)
 - [Transitions](4-explain/transitions.md)
 - [Let things move](4-explain/motion.md)

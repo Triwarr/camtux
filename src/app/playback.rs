@@ -165,7 +165,7 @@ impl App {
             self.start_playback();
             self.play_until = Some(b);
         } else {
-            self.status = "Drag over an empty part of the timeline to select what to play".into();
+            self.status = "Hold Shift and drag over the row of times to select what to play".into();
         }
     }
 
@@ -309,7 +309,7 @@ impl App {
             ctx.request_repaint();
         }
         if self.playing.is_none() {
-            let editing_zoom = self.selected_zoom.is_some() && self.left_tab == LeftTab::Effects;
+            let editing_zoom = self.selected_zoom.is_some() && self.left_tab == LeftTab::Zoom;
             // compare in place; only clone the project when it actually changed
             let stale = match &self.last_sent {
                 Some((p, t, w, z)) => *t != self.playhead || *w != self.preview_width || *z != editing_zoom || **p != self.project,

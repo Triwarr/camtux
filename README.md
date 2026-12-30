@@ -30,9 +30,9 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
   system audio and webcam. Choose the area on the screen itself, keep your settings as presets,
   pause whenever you like, and show the shortcuts you press. Each source gets its own track, ready to edit.
 - **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
-  markers, undo, autosave and crash recovery.
+  markers, undo, autosave and crash recovery. Drop a clip between two others, or change many at once.
 - **Make it clear**: callouts and speech bubbles, arrows and highlights, an animated
-  library, behaviors, cursor effects and click sounds, zoom-n-pan, and 87 transitions.
+  library, behaviors, cursor effects and click sounds, zoom-n-pan, 87 transitions, and effects to drag onto a clip.
 - **Sound right**: volume points, noise removal, levelling, auto-duck music under speech,
   and automatic silence removal.
 - **Caption it**: caption clips, SRT import and export, and local auto captions with Whisper.
@@ -121,6 +121,9 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 
 **Timeline editing**
 - Multi-track timeline: move clips between tracks, trim, split (`S`), duplicate, ripple delete, snapping toggle
+- **Several clips at once**: a box, Ctrl+click or groups; move, split, copy, delete or colour them together
+- Drop a clip where two others meet and they make room; push everything after a clip along (Shift+drag); close a gap with a right-click
+- Small pictures along every clip show what is in each piece
 - Drag files from your file manager straight into the media bin or the timeline; drag transitions onto a clip's start or end
 - Files that were moved are found again next to the project, or with *Locate…*
 - Copy and paste clips, also between projects (the media comes along)
@@ -137,6 +140,9 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Canvas: drag to move, drag a corner to scale; rotation and opacity
 - Start-to-end animation (Ken Burns presets: slow zoom in/out, pan) and **animation arrows** with easing, draggable right on the clip
 - **Behaviors**: In / During / Out motion presets, for whole clips or letter by letter for text
+- **Effects**: 18 colour styles, 6 frames and 6 sound effects as tiles, to drag onto a clip or to click
+- **Fill** or **Blur sides** on the picture itself, as long as a clip leaves black bars
+- Arrows and lines are aimed by dragging their two ends
 - Colour: brightness, contrast, saturation, temperature, vignette, filter presets (Vivid, Warm, Cool, Vintage, Noir, Faded)
 - Colour wheels (lift / gamma / gain per channel) and **.cube LUT** support with strength
 - Crop, rounded corners, border, drop shadow ("picture-in-picture look")
@@ -164,7 +170,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 
 **Captions**
 - Caption clips on a Captions track, SRT and VTT import, SRT export (burned into video exports too)
-- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper), in the language you choose; nothing leaves your computer
+- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper), in the language you choose; one button gets it ready, and nothing leaves your computer
 
 **Export**
 - **Ready-made**: YouTube 1080p and 4K, Discord under 10 or 25 MB, Vertical 9:16 with a choice of what is in the picture
@@ -184,8 +190,6 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 ```bash
 sudo pacman -S --needed rust ffmpeg gstreamer gst-plugins-base gst-plugin-pipewire \
                          xdg-desktop-portal libpulse curl
-# optional, for auto captions:
-paru -S whisper.cpp        # or: pipx install openai-whisper
 # plus the portal backend for your desktop, e.g. xdg-desktop-portal-kde or -gnome or -hyprland
 ./install.sh
 ```
@@ -297,7 +301,7 @@ Recordings are saved in `~/Videos/CamTux/recording-<timestamp>/` (your Videos fo
   positions), so cursor effects and click sounds only work on recordings made under X11,
   Windows or on a Mac. The editable cursor layer needs X11.
 - On Windows and the Mac the cursor is drawn into the video; effects and click sounds use the cursor log.
-- Auto captions need Whisper installed (see Install); everything runs locally.
+- Auto captions download what they need once (*Get auto captions*, 150 MB); after that everything runs locally.
 - Preview copies of videos (for quick jumping and playback) take some disk space: at most 10 GB
   in the cache folder. Until a new video's copy is ready, jumping in it is slower. Export always
   uses the originals at full resolution.

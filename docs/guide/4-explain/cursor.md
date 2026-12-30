@@ -18,4 +18,4 @@
 > This works with recordings made by CamTux on Windows, a Mac, or Linux with X11. Wayland doesn't tell programs where the pointer is.
 
 ---
-← [Zoom in on something](../4-explain/zoom.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Transitions](../4-explain/transitions.md) →
+← [Colours, frames and sound effects](../4-explain/effects.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Transitions](../4-explain/transitions.md) →

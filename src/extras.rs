@@ -78,9 +78,56 @@ pub fn whisper_model_path() -> PathBuf {
     dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("camtux").join("ggml-base.bin")
 }
 
+/// The speech recognition that CamTux gets by itself (whisper.cpp as one
+/// program), as it is called in its release. None: there is none for this
+/// kind of computer.
+const SPEECH: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some("speech-linux-x86_64")
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some("speech-windows-x64.exe")
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    Some("speech-macos-x86_64")
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Some("speech-macos-arm64")
+} else {
+    None
+};
+
+/// Where it is once it was downloaded.
+fn speech_path() -> PathBuf {
+    whisper_model_path().with_file_name(SPEECH.unwrap_or("speech"))
+}
+
+/// Can CamTux get everything for auto captions with one button?
+pub fn can_get_speech() -> bool {
+    SPEECH.is_some()
+}
+
+/// How much of a download is there, in MB.
+pub fn speech_so_far() -> u64 {
+    std::fs::metadata(whisper_model_path().with_extension("part")).map_or(0, |m| m.len() / 1_000_000)
+}
+
+/// Fetch a file, and keep it only if it is the right one.
+fn fetch(url: &str, sum: &str, to: &std::path::Path) -> Result<(), String> {
+    let tmp = to.with_extension("part");
+    let mut c = crate::proc::command("curl");
+    c.args(["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "-o"]).arg(&tmp).arg(url);
+    let r = match crate::system::run(c) {
+        Err(e) => Err(format!("could not run curl: {e}")),
+        Ok(o) if !o.status.success() => Err(format!("The download failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Ok(_) if crate::proc::sha256_file(&tmp).as_deref() != Some(sum) => Err("What was downloaded isn't what it should be, so it was thrown away. Please try again later.".to_string()),
+        Ok(_) => crate::proc::rename(&tmp, to).map(|_| ()).map_err(|e| e.to_string()),
+    };
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
 /// Which speech-to-text engine is installed, if any.
 pub fn whisper_engine() -> Option<&'static str> {
-    static C: Cached<Option<&'static str>> = Cached::new(|| ["whisper-cli", "whisper-cpp", "whisper"].into_iter().find(|b| export::which(b)));
+    static C: Cached<Option<&'static str>> = Cached::new(|| if speech_path().is_file() { return Some("whisper-cli") } else { ["whisper-cli", "whisper-cpp", "whisper"].into_iter().find(|b| export::which(b)) });
     C.get()
 }
 
@@ -437,32 +484,20 @@ impl App {
     /// Transcribe the timeline's sound with Whisper (whisper.cpp or openai-whisper).
     pub fn auto_captions(&mut self) {
         let Some(engine) = whisper_engine() else {
+            if can_get_speech() {
+                self.get_speech();
+                return;
+            }
             self.error = Some(
-                if cfg!(windows) {
-                    "Auto captions use Whisper speech recognition, which isn't here yet.\n\n\
-                     1. Download whisper-bin-x64.zip from github.com/ggml-org/whisper.cpp/releases\n\
-                     2. Unzip it, and put everything that is in it next to camtux.exe\n\
-                     3. Start CamTux again, and click \"Download speech model\" in the Annotations tab\n\n\
-                     After that everything happens on this computer; nothing is sent anywhere."
-                } else if cfg!(target_os = "macos") {
-                    "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
-                     1. In Terminal, with Homebrew:  brew install whisper-cpp\n\
-                        (Homebrew is free, from brew.sh)\n\
-                     2. Start CamTux again, and click \"Download speech model\" in the Annotations tab\n\n\
-                     After that everything happens on this computer; nothing is sent anywhere."
-                } else {
-                    "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
-                     Easiest on CachyOS/Arch:  paru -S whisper.cpp   (or yay)\n\
-                     Alternative:  pipx install openai-whisper\n\n\
-                     With whisper.cpp, CamTux also needs a model file; use \"Download speech model\" in the Annotations tab."
-                }
-                .into(),
+                "Auto captions use Whisper speech recognition, which isn't installed.\n\n\
+                 Install whisper.cpp with your system's software manager (or openai-whisper with pipx), and start CamTux again."
+                    .into(),
             );
             return;
         };
         let model = whisper_model_path();
         if engine != "whisper" && !model.exists() {
-            self.error = Some(format!("whisper.cpp needs a model file at\n{}\n\nClick \"Download speech model\" in the Annotations tab (about 150 MB).", model.display()));
+            self.get_speech();
             return;
         }
         let p = self.project.clone();
@@ -489,7 +524,8 @@ impl App {
                     dir.join("speech.srt")
                 } else {
                     let base = dir.join("speech");
-                    let mut c = crate::proc::command(engine);
+                    let own = speech_path();
+                    let mut c = if own.is_file() { crate::proc::command(&own) } else { crate::proc::command(engine) };
                     c.arg("-m").arg(&model).arg("-f").arg(&wav).args(["-l", &lang, "-osrt", "-of"]).arg(&base);
                     let out = crate::system::run(c)?;
                     if !out.status.success() {
@@ -507,35 +543,34 @@ impl App {
         self.status = "Transcribing… this can take a while for long recordings.".into();
     }
 
-    pub fn download_whisper_model(&mut self) {
-        let path = whisper_model_path();
+    /// Everything auto captions need, once: the program (unless there is
+    /// one) and what it knows about languages.
+    pub fn get_speech(&mut self) {
+        if self.jobs.model_dl.is_some() {
+            return;
+        }
+        let model = whisper_model_path();
+        let engine = whisper_engine();
         let (tx, rx) = channel();
         guarded(tx, move || {
-            let Some(dir) = path.parent() else { return Err("bad model path".into()) };
-            let _ = std::fs::create_dir_all(dir);
-            let tmp = path.with_extension("part");
-            let mut c = crate::proc::command("curl");
-            c.args(["-L", "--fail", "--silent", "--proto", "=https", "-o"]).arg(&tmp).arg(WHISPER_MODEL_URL);
-            let r = crate::system::run(c).map(|o| o.status);
-            let r = match r {
-                Ok(s) if s.success() => {
-                    let sum = crate::proc::sha256_file(&tmp);
-                    if sum.as_deref() == Some(WHISPER_MODEL_SHA256) {
-                        crate::proc::rename(&tmp, &path).map(|_| path.clone()).map_err(|e| e.to_string())
-                    } else {
-                        Err("the downloaded model doesn't match the expected checksum, so it was discarded.\nYou can download a whisper.cpp model yourself and point CAMTUX_WHISPER_MODEL at it.".to_string())
-                    }
+            let dir = model.parent().ok_or("There is no folder for it")?;
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let program = speech_path();
+            if let (Some(name), None) = (SPEECH, engine) {
+                crate::update::extra(name, &program)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
                 }
-                Ok(s) => Err(format!("download failed ({s})")),
-                Err(e) => Err(format!("could not run curl: {e}")),
-            };
-            if r.is_err() {
-                let _ = std::fs::remove_file(&tmp);
             }
-            r
+            if !model.exists() {
+                fetch(WHISPER_MODEL_URL, WHISPER_MODEL_SHA256, &model)?;
+            }
+            Ok(model)
         });
         self.jobs.model_dl = Some(rx);
-        self.status = "Downloading speech model (≈150 MB)…".into();
+        self.status = "Getting auto captions ready…".into();
     }
 
     // ------------------------------------------------------------ ducking
@@ -707,8 +742,8 @@ impl App {
     // ------------------------------------------------------------ clipboard
 
     pub fn copy_selected(&mut self, ctx: &eframe::egui::Context) {
-        if self.several() {
-            let ids = self.selection();
+        let ids = self.picked();
+        if ids.len() > 1 {
             let of: Vec<(Id, String, Clip)> = self.project.tracks.iter().flat_map(|t| t.clips.iter().filter(|c| ids.contains(&c.id)).map(|c| (t.id, t.name.clone(), c.clone()))).collect();
             let from = of.iter().map(|o| o.2.start).fold(f64::MAX, f64::min);
             self.clipboard_media = self.project.media.iter().filter(|m| of.iter().any(|o| o.2.media_id() == Some(m.id))).cloned().collect();

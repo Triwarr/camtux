@@ -544,8 +544,24 @@ fn new_dir(settings: &RecordSettings) -> Result<PathBuf> {
 
 /// Start the sources, on top of those that run already. The ones that can't
 /// start are left out, with a warning; the screen has to work.
-fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, plans: Vec<Plan>, mut warnings: Vec<String>, pace: Arc<Pace>) -> Result<Recording> {
+/// Until every microphone (or other sound) has begun, or doesn't seem to.
+fn wait_for_sound(procs: &mut [Proc]) {
+    let t0 = Instant::now();
+    let going = |p: &mut Proc| !p.source.is_some_and(Source::sound) || p.first().is_some() || p.child.try_wait().is_ok_and(|s| s.is_some());
+    while t0.elapsed() < Duration::from_secs(2) && !procs.iter_mut().all(going) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, mut plans: Vec<Plan>, mut warnings: Vec<String>, pace: Arc<Pace>) -> Result<Recording> {
+    // sound first: a microphone can take a second to wake up, and the first
+    // word would be lost. (What it hears before the picture is left out.)
+    plans.sort_by_key(|p| !p.source.sound());
+    let mut waited = !plans.iter().any(|p| p.source == Source::Screen);
     for p in plans {
+        if !p.source.sound() && !std::mem::replace(&mut waited, true) {
+            wait_for_sound(&mut procs);
+        }
         let (stem, ext) = p.source.file();
         let f = dir.join(format!("{stem}.{ext}"));
         match crate::system::spawn_tied((p.make)(&f, false)) {
@@ -1238,6 +1254,18 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
     let mut cursor = None;
     let fps = settings.fps.clamp(5, 120);
 
+    let sounds = || {
+        let mut v = vec![];
+        if let Some(src) = settings.mic.clone() {
+            v.push(Plan { source: Source::Microphone, make: Box::new(move |out: &Path, _| audio_cmd("mic", &src, out)) });
+        }
+        if settings.system_audio {
+            let dev = settings.system_device.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into());
+            v.push(Plan { source: Source::System, make: Box::new(move |out: &Path, _| audio_cmd("system", &dev, out)) });
+        }
+        v
+    };
+    let mut have_sound = false;
     if settings.record_screen {
         if is_wayland() {
             let screen = dir.join("screen.mp4");
@@ -1248,10 +1276,33 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
                     "Wayland recording needs GStreamer with the PipeWire plugin.\nOn CachyOS/Arch: sudo pacman -S gstreamer gst-plugins-base gst-plugin-pipewire"
                 );
             }
-            let made = Portal::open(fps, safe).and_then(|(p, fd)| Ok((p.record(&fd, &screen)?, p, fd)));
-            let (p, share, fd) = made.inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(&dir);
-            })?;
+            let mut early: Vec<Proc> = vec![];
+            let made = Portal::open(fps, safe).and_then(|(p, fd)| {
+                // (sound first, see `begin`; one that can't be started is
+                // tried again there, which says why)
+                for s in sounds() {
+                    let (stem, ext) = s.source.file();
+                    let f = dir.join(format!("{stem}.{ext}"));
+                    if let Ok(c) = crate::system::spawn_tied((s.make)(&f, false)) {
+                        early.push(Proc::new(Some(s.source), c, Stop::Quit, Some(f), Some(s.make)));
+                    }
+                }
+                wait_for_sound(&mut early);
+                Ok((p.record(&fd, &screen)?, p, fd))
+            });
+            let (p, share, fd) = match made {
+                Ok(m) => m,
+                Err(e) => {
+                    for p in &mut early {
+                        let _ = p.child.kill();
+                        let _ = p.child.wait();
+                    }
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(e);
+                }
+            };
+            have_sound = !early.is_empty();
+            procs.extend(early);
             procs.extend(p);
             portal = Some(share);
             keep_fd = Some(fd);
@@ -1289,12 +1340,8 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
             cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), layer, pace.clone()), pace.t0, cpath));
         }
     }
-    if let Some(src) = settings.mic.clone() {
-        plans.push(Plan { source: Source::Microphone, make: Box::new(move |out, _| audio_cmd("mic", &src, out)) });
-    }
-    if settings.system_audio {
-        let dev = settings.system_device.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into());
-        plans.push(Plan { source: Source::System, make: Box::new(move |out, _| audio_cmd("system", &dev, out)) });
+    if !have_sound {
+        plans.extend(sounds());
     }
     if let Some(dev) = settings.webcam.clone() {
         let make = move |out: &Path, _: bool| {

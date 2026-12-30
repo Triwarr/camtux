@@ -33,6 +33,13 @@ impl App {
         }
     }
 
+    /// The selected clips with what was recorded together with them: that is
+    /// one piece, unless one was picked with Alt.
+    pub fn picked(&self) -> Vec<Id> {
+        let ids = self.selection();
+        if ids.first().is_some_and(|id| self.moves_alone(*id)) { ids } else { self.project.company(&ids, false) }
+    }
+
     /// Does this clip move without the others of its group?
     pub fn moves_alone(&self, id: Id) -> bool {
         self.also.alone && self.also.main == Some(id) && self.selected == Some(id)
@@ -131,13 +138,12 @@ impl App {
     }
 
     /// The clips that go along when `id` is moved: what is selected with it,
-    /// or with `ripple` everything that comes after it on its track.
+    /// or with `ripple` everything that comes after it, on every track.
     pub fn moves_with(&self, id: Id, ripple: bool) -> Vec<Id> {
         let mut ids = if self.is_selected(id) { self.selection() } else { vec![id] };
         if ripple && let Some((ti, ci)) = self.project.find_clip(id) {
-            let t = &self.project.tracks[ti];
-            let from = t.clips[ci].start;
-            ids.extend(t.clips.iter().filter(|c| c.start >= from - 1e-9).map(|c| c.id));
+            let from = self.project.tracks[ti].clips[ci].start;
+            ids.extend(self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.start >= from - 1e-9).map(|c| c.id));
         }
         self.project.company(&ids, !self.moves_alone(id))
     }
@@ -165,7 +171,8 @@ impl App {
     /// Delete everything that is selected and not locked. `close`: what
     /// comes after moves up.
     pub(super) fn delete_several(&mut self, close: bool) {
-        let mut ids = self.selection();
+        let mut ids = self.picked();
+        let one = self.selection().len() == 1;
         let all = ids.len();
         ids.retain(|id| !self.project.is_locked(*id));
         let n = ids.len();
@@ -178,6 +185,7 @@ impl App {
         }
         self.select(None, vec![]);
         self.status = match all - n {
+            0 if one => crate::system::keys("Deleted, with what was recorded with it. (Alt+click picks only one of them.)").to_string(),
             0 => format!("{n} clips deleted"),
             k => format!("{n} clips deleted, {k} on locked tracks not"),
         };
@@ -205,7 +213,7 @@ impl App {
 
     /// The same clips once more, right behind the last of them.
     pub(super) fn duplicate_several(&mut self) {
-        let ids = self.selection();
+        let ids = self.picked();
         let clips: Vec<(usize, Clip)> = ids.iter().filter_map(|id| self.project.find_clip(*id)).map(|(ti, ci)| (ti, self.project.tracks[ti].clips[ci].clone())).collect();
         let from = clips.iter().map(|c| c.1.start).fold(f64::MAX, f64::min);
         let to = clips.iter().map(|c| c.1.end()).fold(0.0, f64::max);

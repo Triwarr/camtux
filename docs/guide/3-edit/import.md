@@ -6,7 +6,7 @@
 
 1. Click **Import media…** (1), or drag files from a folder onto the window.
 2. They appear under **Media** (2, 3).
-3. Drag one onto the timeline. Double-clicking puts it at the playhead.
+3. Drag one onto the timeline. Double-clicking puts it at the playhead, or behind the last clip when there is one already.
 
 CamTux reads nearly every kind of video, sound and picture, also from phones.
 

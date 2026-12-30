@@ -104,7 +104,7 @@ impl App {
 
     pub fn delete_selection(&mut self) {
         // what was picked last goes: a zoom or an arrow before the clip
-        if self.left_tab == LeftTab::Effects
+        if self.left_tab == LeftTab::Zoom
             && let Some(z) = self.selected_zoom.take()
         {
             self.project.zooms.retain(|k| k.id != z);
@@ -123,7 +123,7 @@ impl App {
             && self.selected.is_none()
         {
             self.status = "Nothing is selected".into();
-        } else if self.several() {
+        } else if self.picked().len() > 1 {
             self.delete_several(false);
         } else if !self.selection_locked()
             && let Some(id) = self.selected.take()
@@ -135,7 +135,7 @@ impl App {
     pub fn ripple_delete_selection(&mut self) {
         if self.range.is_some() {
             self.ripple_cut_range();
-        } else if self.several() {
+        } else if self.picked().len() > 1 {
             self.delete_several(true);
         } else if !self.selection_locked()
             && let Some(id) = self.selected.take()
@@ -163,7 +163,7 @@ impl App {
     }
 
     pub fn duplicate_selected(&mut self) {
-        if self.several() {
+        if self.picked().len() > 1 {
             return self.duplicate_several();
         }
         let Some(id) = self.selected else { return };

@@ -38,7 +38,7 @@ CamTux tries your graphics card out first and says what it found. If it fails on
 ## Several at once
 
 - While one is being made, click **Export** again: the next one waits for its turn. You can go on editing, or open another project.
-- **A file of its own for each part between the markers** makes a video of every part. Put markers on the timeline with **M**, and give them names in **Effects**: the files get those names.
+- **A file of its own for each part between the markers** makes a video of every part. Put markers on the timeline with **M**, and give them names under **Zoom**: the files get those names.
 - **Other projects too…** adds projects that aren't open, with the same settings.
 
 <img src="../images/queue.png" alt="Two exports: one is being made, one waits" width="400">
@@ -51,7 +51,7 @@ One picture instead of a video? **File › Export current frame as PNG…**
 
 ## Chapters on YouTube
 
-Press **M** at the beginning of each chapter and give it a name in **Effects**. Then click **Copy YouTube chapters** and paste them into the description of your video.
+Press **M** at the beginning of each chapter and give it a name under **Zoom**. Then click **Copy YouTube chapters** and paste them into the description of your video.
 
 ---
 ← [Add captions](../6-captions/captions.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Save your project, or take it with you](../7-export-save/save-project.md) →

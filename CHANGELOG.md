@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.18.0 — 2026-12-30
+
+**Many clips at once, and a lot that first-time users tripped over.** Two people who had never seen CamTux made a video
+with it, and a lead programmer read the code. Nearly everything they ran into is fixed here.
+
+**New**
+- **Drop a clip where two others meet**, and they make room. So clips change places by dragging
+- **Several clips at once:** drag a box around them, or use Ctrl+click, Shift+click or Ctrl+A. Then move, split, copy,
+  delete, colour or group them (Ctrl+G) together. Shift+drag pushes everything that comes after along, on every track
+- **Effects as tiles:** 18 colour styles, 6 frames and 6 sound effects, to drag onto a clip or to click
+- **Small pictures along the whole clip**, so every piece shows what is in it
+- **Auto captions with one button.** No more commands to type: *Get auto captions* downloads what is needed, once
+- **Fill** and **Blur sides** on the picture itself, as long as a clip leaves black bars
+- **Aim an arrow** by dragging its two ends
+- **Close this gap** when you right-click one, and a button *Delete + close gap*
+- Zoom has its own place on the left, and shapes are higher up in Annotate
+
+**Better**
+- A size you chose yourself (Vertical, say) stays when the first clip arrives
+- Long titles go on in a new line instead of running off the picture
+- A recording is deleted, copied and duplicated as one piece, picture and sound (Alt+click picks only one)
+- Closing the gap of a deleted video also moves the arrows, captions and zooms that belong to what comes after
+- A zoom no longer goes on in the next recording
+- **The first word is kept:** a recording waits for the microphone to wake up before the picture begins
+- Changing size or place in Properties does the same as dragging, also on a clip with animations
+- Messages appear where you see them, and Undo says what was undone
+- The volume slider has 100 % in the middle, a double click puts a clip behind the last one, "Start recording" always
+  stays in view, and a right-click in a selected range is about that range
+- Cursor effects go to all selected recordings
+- **Mac:** CamTux can be signed with a certificate of its own, so macOS keeps your permissions after an update
+
+**Fixed**
+- Cutting could leave an invisible sliver of a clip, which pushed its neighbour to another track after reopening
+- If an ffmpeg that was started in advance fails, the ordinary way takes over
+
 ## 0.17.5 — 2026-12-30
 
 **For computers where everything takes long to start.** A tester's log showed it: on his laptop every start of ffmpeg

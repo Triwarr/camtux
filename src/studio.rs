@@ -440,7 +440,7 @@ impl App {
         ui.label(RichText::new("Zoom in automatically wherever the cursor settles in a screen recording (X11 and Windows recordings carry a cursor log).").weak().small());
         if ui.add_enabled(cursor_clip, egui::Button::new("✨ Add smart focus to the selected recording")).clicked() {
             let n = self.smart_focus();
-            self.status = if n == 0 { "No spots to zoom into were found".into() } else { format!("Added {n} zoom{} (see Effects › Zoom-n-pan)", if n == 1 { "" } else { "s" }) };
+            self.status = if n == 0 { "No spots to zoom into were found".into() } else { format!("Added {n} zoom{} (see Zoom)", if n == 1 { "" } else { "s" }) };
         }
         // the selected clip's arrows
         let Some(c) = self.selected.and_then(|id| self.project.clip(id)).cloned() else {
@@ -723,10 +723,14 @@ impl App {
         if ui.link("Zoom in where you clicked: Smart focus, in Animations →").clicked() {
             self.left_tab = crate::app::LeftTab::Animations;
         }
-        if fx != before
-            && let Some(cm) = self.project.clip_mut(c.id)
-        {
-            cm.cursor = fx;
+        if fx != before {
+            // (several selected: all of them that are recordings)
+            for id in self.selection() {
+                let log = self.project.clip(id).and_then(|c| c.media_id()).and_then(|m| self.project.media(m)).is_some_and(|m| m.cursor_log.is_some());
+                if log && let Some(cm) = self.project.clip_mut(id) {
+                    cm.cursor = fx;
+                }
+            }
         }
     }
 

@@ -591,6 +591,9 @@ impl App {
                 self.project.fps = a.fps.clamp(5, 120);
             }
         }
+        if takes.iter().any(|(t, _)| matches!(t.source, Source::Screen | Source::Camera)) {
+            self.project.end_zoom_at(start);
+        }
         let link = self.project.new_id();
         let mut screen = None;
         let mut added = vec![];
@@ -822,8 +825,12 @@ impl App {
                 }
             });
         }
-        ui.add_space(4.0);
-        if ui.add(egui::Button::new(RichText::new("●  Start recording").color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
+    }
+
+    /// (Below the settings, where it stays in view however long those are.)
+    pub(super) fn record_button(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        if ui.add_sized([ui.available_width().min(360.0), 32.0], egui::Button::new(RichText::new("●  Start recording").color(Color32::WHITE).strong()).fill(REC_RED)).clicked() {
             self.begin_recording();
         }
     }

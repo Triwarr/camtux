@@ -26,7 +26,7 @@ GPL licensed, from the BtbN FFmpeg builds
 them as separate programs; CamTux itself is licensed under the GNU General Public
 License v3 or later (LICENSE.txt).
 
-Auto captions need whisper.cpp's whisper-cli.exe on the PATH or next to
-camtux.exe (https://github.com/ggml-org/whisper.cpp/releases).
+Auto captions: "Get auto captions" in Annotate downloads what they need, once
+(whisper.cpp, MIT licensed: https://github.com/ggml-org/whisper.cpp).
 
 Project page: https://github.com/Triwarr/camtux

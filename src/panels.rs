@@ -27,7 +27,7 @@ impl App {
             // (all of them fit where there is room for it: closer together in a
             // lower window)
             const GAP: f32 = 2.0;
-            let height = (room / 10.0 - GAP).floor().clamp(34.0, 44.0);
+            let height = (room / 11.0 - GAP).floor().clamp(34.0, 44.0);
             ui.spacing_mut().item_spacing.y = GAP;
             for (t, icon, name) in [
                 (LeftTab::Media, "🎞", "Media"),
@@ -36,6 +36,7 @@ impl App {
                 (LeftTab::Transitions, "◧", "Transitions"),
                 (LeftTab::Behaviors, "✦", "Behaviors"),
                 (LeftTab::Animations, "➚", "Animations"),
+                (LeftTab::Zoom, "🔍", "Zoom"),
                 (LeftTab::Effects, "✨", "Effects"),
                 (LeftTab::Cursor, "⌖", "Cursor"),
                 (LeftTab::Audio, "♫", "Audio"),
@@ -56,6 +57,7 @@ impl App {
             LeftTab::Transitions => "Transitions",
             LeftTab::Behaviors => "Behaviors",
             LeftTab::Animations => "Animations",
+            LeftTab::Zoom => "Zoom and markers",
             LeftTab::Effects => "Effects",
             LeftTab::Cursor => "Cursor Effects",
             LeftTab::Audio => "Audio",
@@ -74,7 +76,8 @@ impl App {
             LeftTab::Transitions => self.transitions_tab(ui),
             LeftTab::Behaviors => self.behaviors_tab(ui),
             LeftTab::Animations => self.animations_tab(ui),
-            LeftTab::Effects => self.effects_tab(ui),
+            LeftTab::Zoom => self.zoom_tab(ui),
+            LeftTab::Effects => self.picture_effects(ui),
             LeftTab::Cursor => self.cursor_tab(ui),
             LeftTab::Audio => self.audio_tab(ui),
             LeftTab::Narration => self.narration_tab(ui),
@@ -213,14 +216,31 @@ impl App {
                 (c.xform.cx, c.xform.cy) = ((w * 0.22).max(240.0 * k), h * 0.83);
             }
         }
+        section(ui, "Shapes");
+        for (k, icon) in [(ShapeKind::Arrow, "➜"), (ShapeKind::Line, "╱"), (ShapeKind::Rectangle, "▭"), (ShapeKind::Ellipse, "◯")] {
+            if once(&ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label())))) {
+                self.add_annotation(ClipContent::Shape(ShapeAnn::new(k)));
+            }
+        }
+        section(ui, "Focus & privacy");
+        for (k, icon) in [(ShapeKind::Highlight, "▮"), (ShapeKind::Spotlight, "◎"), (ShapeKind::Blur, "▒")] {
+            if once(&ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label())))) {
+                self.add_annotation(ClipContent::Shape(ShapeAnn::new(k)));
+            }
+        }
         section(ui, "Captions");
         let busy = self.jobs.captions.is_some();
+        let ready = match crate::extras::whisper_engine() {
+            None => false,
+            Some("whisper") => true,
+            Some(_) => crate::extras::whisper_model_path().exists(),
+        };
         ui.horizontal(|ui| {
             ui.label("Spoken language");
-            let name = |c: &Option<String>| c.as_ref().and_then(|c| crate::extras::SPOKEN.iter().find(|l| l.0 == c)).map_or("Find out", |l| l.1);
+            let name = |c: &Option<String>| c.as_ref().and_then(|c| crate::extras::SPOKEN.iter().find(|l| l.0 == c)).map_or("Detect automatically", |l| l.1);
             let was = self.caption_lang.clone();
             let r = egui::ComboBox::from_id_salt("caption-lang").selected_text(name(&was)).height(320.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.caption_lang, None, "Find out");
+                ui.selectable_value(&mut self.caption_lang, None, "Detect automatically");
                 for (code, name) in crate::extras::SPOKEN {
                     ui.selectable_value(&mut self.caption_lang, Some(code.to_string()), name);
                 }
@@ -234,7 +254,11 @@ impl App {
             if busy {
                 ui.spinner();
                 ui.label("Transcribing…");
-            } else if ui.button("✨ Auto captions").on_hover_text("Speech-to-text with Whisper (runs locally). Uses the selected range if there is one.").clicked() {
+            } else if !ready && self.jobs.model_dl.is_none() && crate::extras::can_get_speech() {
+                if ui.button("⬇ Get auto captions").on_hover_text("CamTux writes down what is said in your video").clicked() {
+                    self.get_speech();
+                }
+            } else if ui.add_enabled(self.jobs.model_dl.is_none(), egui::Button::new("✨ Auto captions")).on_hover_text("Speech-to-text with Whisper (runs locally). Uses the selected range if there is one.").clicked() {
                 self.auto_captions();
             }
             if ui.button("Import .srt").clicked() {
@@ -244,38 +268,15 @@ impl App {
                 self.export_srt();
             }
         });
-        match crate::extras::whisper_engine() {
-            None => {
-                ui.label(RichText::new(if cfg!(windows) { "Auto captions need Whisper: the button says how to get it." } else if cfg!(target_os = "macos") { "Auto captions need Whisper: brew install whisper-cpp" } else { "Auto captions need Whisper: paru -S whisper.cpp  (or pipx install openai-whisper)" }).small().weak());
-            }
-            Some("whisper") => {}
-            Some(_) => {
-                if !crate::extras::whisper_model_path().exists() {
-                    if self.jobs.model_dl.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Downloading speech model…");
-                        });
-                    } else if ui.button("Download speech model (≈150 MB)").clicked() {
-                        self.download_whisper_model();
-                    }
-                }
-            }
+        if self.jobs.model_dl.is_some() {
+            let mb = crate::extras::speech_so_far();
+            ui.add(egui::ProgressBar::new((mb as f32 / 148.0).min(1.0)).text(format!("Getting it ready: {mb} of 148 MB")));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        } else if !ready {
+            ui.label(RichText::new("Free, and once: about 150 MB is downloaded. After that it works without internet, and nothing you say leaves this computer.").small().weak());
         }
         self.callout_styles(ui);
         self.emoji_browser(ui);
-        section(ui, "Shapes");
-        for (k, icon) in [(ShapeKind::Arrow, "➜"), (ShapeKind::Line, "╱"), (ShapeKind::Rectangle, "▭"), (ShapeKind::Ellipse, "◯")] {
-            if once(&ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label())))) {
-                self.add_annotation(ClipContent::Shape(ShapeAnn::new(k)));
-            }
-        }
-        section(ui, "Focus & privacy");
-        for (k, icon) in [(ShapeKind::Highlight, "▮"), (ShapeKind::Spotlight, "◎"), (ShapeKind::Blur, "▒")] {
-            if once(&ui.add_sized(big, egui::Button::new(format!("{icon}   {}", k.label())))) {
-                self.add_annotation(ClipContent::Shape(ShapeAnn::new(k)));
-            }
-        }
     }
 
     /// Render one preview frame of `kind` at preview time `t`.
@@ -479,9 +480,7 @@ impl App {
         }
     }
 
-    fn effects_tab(&mut self, ui: &mut egui::Ui) {
-        self.picture_effects(ui);
-        section(ui, "Zoom-n-pan");
+    fn zoom_tab(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Zoom in on part of the screen at the playhead. While a zoom is selected, drag the yellow frame on the canvas to aim it; drag its corner to change the zoom.").weak().small());
         ui.horizontal(|ui| {
             if ui.button("+ Zoom in here").clicked() {
@@ -576,34 +575,6 @@ impl App {
         }
         if let Some(t) = go {
             self.seek(t);
-        }
-
-        section(ui, "Cursor");
-        if ui.link("Highlights, spotlight, magnifier and click effects: see Cursor →").clicked() {
-            self.left_tab = LeftTab::Cursor;
-        }
-
-        section(ui, "Clip");
-        let sounds: Vec<Id> = self.project.media.iter().filter(|m| m.kind == MediaKind::Audio).map(|m| m.id).collect();
-        if let Some(id) = self.selected {
-            if let Some(c) = self.project.clip_mut(id) {
-                // (half a blur would show what it hides)
-                let blur = matches!(&c.content, ClipContent::Shape(s) if s.kind == ShapeKind::Blur);
-                let sound = c.hide_video || c.media_id().is_some_and(|m| sounds.contains(&m));
-                if sound {
-                    ui.label(RichText::new("A sound has no picture: its volume, fades and effects are in Audio.").weak().small());
-                    return;
-                }
-                if blur {
-                    ui.label(RichText::new("A blur always covers completely; set how strong it is in Properties.").weak().small());
-                }
-                ui.add_enabled_ui(!blur, |ui| ui.horizontal(|ui| {
-                    ui.label("Opacity");
-                    ui.add(crate::theme::slider(&mut c.opacity, 0.0..=1.0));
-                }));
-            }
-        } else {
-            ui.label(RichText::new("Select a clip for clip effects.").weak().small());
         }
     }
 
@@ -948,12 +919,15 @@ impl App {
                 let which = if c.edits_end(tnow) { "END" } else { "START" };
                 ui.label(RichText::new(format!("Animated — editing the {which} position (move the playhead to the other half of the clip to edit the other end)")).small().color(ACCENT));
             }
+            // what is changed is what is seen now, as with dragging: the state
+            // after the last animation arrow, or one end of a movement
+            if !c.anims.is_empty() && c.anims.iter().any(|a| c.start + a.start < tnow) {
+                ui.label(RichText::new("After its animation: what you change here is where the last arrow ends").small().color(ACCENT));
+            }
+            let seen = c.xform_at(tnow);
+            let mut now = seen;
+            let x = &mut now;
             let opacity = &mut c.opacity;
-            let second_half = tnow >= c.start + c.duration / 2.0;
-            let x = match c.end_xform.as_mut() {
-                Some(e) if second_half => e,
-                _ => &mut c.xform,
-            };
             egui::Grid::new("xf").num_columns(2).show(ui, |ui| {
                 drag_f32(ui, "X", &mut x.cx, 1.0, -10000.0..=20000.0, " px");
                 drag_f32(ui, "Y", &mut x.cy, 1.0, -10000.0..=20000.0, " px");
@@ -985,6 +959,9 @@ impl App {
                     x.cy = ph as f32 / 2.0;
                 }
             });
+            if now != seen {
+                c.set_visible_xform(tnow, now);
+            }
 
             section(ui, "Animation");
             let mut anim = c.end_xform.is_some();

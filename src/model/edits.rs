@@ -666,6 +666,33 @@ impl Project {
         ok
     }
 
+    /// Everything from `from` on moves by `by`: these clips, and the zooms
+    /// and markers there.
+    pub fn push(&mut self, ids: &[Id], from: f64, by: f64) -> bool {
+        let (zooms, marks) = (self.zooms.clone(), self.markers.clone());
+        if !self.move_several(ids, by, 0) {
+            return false;
+        }
+        let later = |t: f64| if t >= from - 1e-6 { (t + by).max(0.0) } else { t };
+        self.zooms = zooms;
+        self.zooms.iter_mut().for_each(|z| z.time = later(z.time));
+        self.markers = marks;
+        self.markers.iter_mut().for_each(|m| m.time = later(m.time));
+        true
+    }
+
+    /// Something new at `t`, after all that was there: a zoom of before
+    /// doesn't go on in it.
+    pub fn end_zoom_at(&mut self, t: f64) {
+        let (scale, ..) = self.zoom_at(t + 1e-6);
+        let last = self.zooms.iter().map(|z| z.time).fold(f64::MIN, f64::max);
+        let before = self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_some()).all(|c| c.end() <= t + 0.1);
+        if scale > 1.001 && last < t && before {
+            let id = self.new_id();
+            self.zooms.push(ZoomKey { id, time: t, ramp: 0.0, scale: 1.0, cx: self.width as f32 / 2.0, cy: self.height as f32 / 2.0, auto: false });
+        }
+    }
+
     /// A group of which only one clip is left isn't one.
     pub fn tidy_groups(&mut self) {
         let mut n: HashMap<Id, usize> = HashMap::new();
@@ -837,8 +864,16 @@ impl Project {
         self.cut_on(&ours, a, b);
     }
 
-    /// Take a stretch of time out of these tracks; the others keep still.
+    /// Take a stretch of time out of these tracks. When there is video on
+    /// them, tracks with nothing but titles, arrows and captions go along:
+    /// those are about that video. The others keep still.
     fn cut_on(&mut self, ours: &HashSet<usize>, a: f64, b: f64) {
+        let video = ours.iter().flat_map(|t| &self.tracks[*t].clips).any(|c| c.media_id().and_then(|m| self.media(m)).is_some_and(|m| m.kind == MediaKind::Video));
+        let about = |t: &Track| !t.locked && !t.clips.is_empty() && t.clips.iter().all(|c| c.media_id().is_none());
+        let mut ours = ours.clone();
+        if video {
+            ours.extend(self.tracks.iter().enumerate().filter(|(_, t)| about(t)).map(|(i, _)| i));
+        }
         let was: Vec<bool> = self.tracks.iter().map(|t| t.locked).collect();
         let rest_empty = self.tracks.iter().enumerate().all(|(i, t)| ours.contains(&i) || t.clips.iter().all(|c| c.end() <= a + 1e-6));
         for (i, t) in self.tracks.iter_mut().enumerate() {
@@ -858,6 +893,11 @@ impl Project {
     /// Remove a clip and pull later clips on its track left to close the gap.
     pub fn ripple_delete(&mut self, id: Id) {
         let Some((ti, ci)) = self.find_clip(id) else { return };
+        let c = &self.tracks[ti].clips[ci];
+        if c.media_id().and_then(|m| self.media(m)).is_some_and(|m| m.kind == MediaKind::Video) {
+            let (a, b) = (c.start, c.end());
+            return self.cut_on(&HashSet::from([ti]), a, b);
+        }
         let c = self.tracks[ti].clips.remove(ci);
         for o in self.tracks[ti].clips.iter_mut().filter(|o| o.start >= c.end() - 1e-6) {
             o.start -= c.duration;
