@@ -9,7 +9,7 @@ Click **Annotate** on the left. The buttons are under **Captions**.
 CamTux can write down what you say with Whisper. It runs on your own computer, and nothing is sent anywhere.
 
 1. The first time, click **Get auto captions**. CamTux downloads what it needs: free, once, about 150 MB.
-2. Choose the **Spoken language**, then click **Auto captions**. It takes a while. (With **Detect automatically**, Whisper listens to the beginning. When it gets that wrong, the captions come out in English.)
+2. Choose the **Spoken language**, then click **Auto captions**. It takes a while. (With **Automatic**, Whisper listens to the beginning. When it gets that wrong, the captions come out in English.)
 3. Read them through, and correct them in **Properties**.
 
 Only a part? Select it first: hold **Shift** and drag in the row of times.

@@ -238,10 +238,10 @@ impl App {
         };
         ui.horizontal(|ui| {
             ui.label("Spoken language");
-            let name = |c: &Option<String>| c.as_ref().and_then(|c| crate::extras::SPOKEN.iter().find(|l| l.0 == c)).map_or("Detect automatically", |l| l.1);
+            let name = |c: &Option<String>| c.as_ref().and_then(|c| crate::extras::SPOKEN.iter().find(|l| l.0 == c)).map_or("Automatic", |l| l.1);
             let was = self.caption_lang.clone();
             let r = egui::ComboBox::from_id_salt("caption-lang").width(110.0).truncate().selected_text(name(&was)).height(320.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.caption_lang, None, "Detect automatically");
+                ui.selectable_value(&mut self.caption_lang, None, "Automatic");
                 for (code, name) in crate::extras::SPOKEN {
                     ui.selectable_value(&mut self.caption_lang, Some(code.to_string()), name);
                 }

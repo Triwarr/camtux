@@ -256,7 +256,7 @@ impl App {
         ui.horizontal(|ui| {
             let play = if self.playing.is_some() { "❚❚" } else { "▶" };
             // (as wide with either sign: what is beside it stays in its place)
-            if ui.add_sized([40.0, ui.spacing().interact_size.y], egui::Button::new(play)).clicked() {
+            if ui.add_sized([46.0, ui.spacing().interact_size.y], egui::Button::new(play)).clicked() {
                 self.toggle_play();
             }
             ui.separator();
