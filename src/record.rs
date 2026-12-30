@@ -1955,7 +1955,23 @@ mod sound_tests {
             let heard = gate.start().expect("it played") + Duration::from_secs(1);
             let o = crate::media::ffmpeg().arg("-i").arg(&out).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
             let s: Vec<f32> = o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-            let at = s.iter().position(|x| x.abs() > 0.05).map(|i| i as f64 / 48000.0);
+            // how much of a tone there is in a piece of 10 ms
+            let tone_in = |c: &[f32], hz: f64| {
+                let (a, b) = c.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, x)| {
+                    let w = std::f64::consts::TAU * hz * i as f64 / 48000.0;
+                    (a + *x as f64 * w.cos(), b + *x as f64 * w.sin())
+                });
+                (a * a + b * b).sqrt() * 2.0 / c.len() as f64
+            };
+            // (something else that is heard before it, like the rest of what
+            // was played last in the test machine's sound card, isn't the tone)
+            let begins = |i: &usize| (0..3).all(|k| s.get(i + k * 480..i + (k + 1) * 480).is_some_and(|c| tone_in(c, 880.0) > 0.1 && tone_in(c, 440.0) < tone_in(c, 880.0) / 3.0));
+            let at = (0..s.len()).filter(|i| s[*i].abs() > 0.05).find(begins).map(|i| i as f64 / 48000.0);
+            if let Some(i) = s.iter().position(|x| x.abs() > 0.05).filter(|i| at.is_none_or(|a| a - *i as f64 / 48000.0 > 0.02)) {
+                let loud = s[i..].iter().take(48000).rposition(|x| x.abs() > 0.05).unwrap_or(0);
+                let c = &s[i..(i + 480).min(s.len())];
+                eprintln!("SOUND {kind}: something else at {:.3}, within {:.3} s of it; 440 Hz: {:.3}, 880 Hz: {:.3}", i as f64 / 48000.0, loud as f64 / 48000.0, tone_in(c, 440.0), tone_in(c, 880.0));
+            }
             // (the test machine's sound card for Windows can't be listened along with)
             if cfg!(windows) && kind == "system" && at.is_none() {
                 eprintln!("SOUND system: {} samples, all silent", s.len());
