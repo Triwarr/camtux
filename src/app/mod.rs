@@ -370,6 +370,7 @@ pub struct App {
     pub trans_search: String,
     /// Preview tiles: renderer + sample cards, still thumbnails, and the
     /// animated tile under the pointer.
+    pub effect_tex: HashMap<&'static str, egui::TextureHandle>,
     pub trans_prev: Option<crate::render::Renderer>,
     /// Library, behavior and animation preview tiles.
     pub asset_thumbs: HashMap<String, egui::TextureHandle>,
@@ -657,6 +658,7 @@ impl App {
             trans_dur: 0.6,
             trans_cat: None,
             trans_search: String::new(),
+            effect_tex: Default::default(),
             trans_prev: None,
             trans_thumbs: HashMap::new(),
             trans_anim: None,

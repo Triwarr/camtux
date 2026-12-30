@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::timeline::DragMedia;
 use eframe::egui::{self, Color32, RichText, Sense, vec2};
 
-fn section(ui: &mut egui::Ui, title: &str) {
+pub fn section(ui: &mut egui::Ui, title: &str) {
     crate::theme::section(ui, title);
 }
 
@@ -471,6 +471,7 @@ impl App {
     }
 
     fn effects_tab(&mut self, ui: &mut egui::Ui) {
+        self.picture_effects(ui);
         section(ui, "Zoom-n-pan");
         ui.label(RichText::new("Zoom in on part of the screen at the playhead. While a zoom is selected, drag the yellow frame on the canvas to aim it; drag its corner to change the zoom.").weak().small());
         ui.horizontal(|ui| {
@@ -599,6 +600,7 @@ impl App {
 
     fn audio_tab(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Import MP3, WAV, FLAC, OGG, M4A… then cut, split and shape the sound. Export makes an MP3, M4A, OGG, FLAC or WAV of it.").weak());
+        self.sound_effects(ui);
         let sel = self.selected;
         let has_audio = sel
             .and_then(|id| self.project.clip(id))
@@ -1027,37 +1029,8 @@ impl App {
                     ui.add(crate::theme::slider(&mut l.vignette, 0.0..=1.0));
                     ui.end_row();
                 });
-                ui.label(RichText::new("Filters").small().weak());
-                ui.horizontal_wrapped(|ui| {
-                    let mut set = |b: f32, c: f32, s: f32, t: f32, v: f32| {
-                        l.brightness = b;
-                        l.contrast = c;
-                        l.saturation = s;
-                        l.temperature = t;
-                        l.vignette = v;
-                    };
-                    if ui.button("Original").clicked() {
-                        set(0.0, 1.0, 1.0, 0.0, 0.0);
-                    }
-                    if ui.button("Vivid").clicked() {
-                        set(0.02, 1.15, 1.35, 0.0, 0.0);
-                    }
-                    if ui.button("Warm").clicked() {
-                        set(0.02, 1.05, 1.1, 0.55, 0.0);
-                    }
-                    if ui.button("Cool").clicked() {
-                        set(0.0, 1.05, 0.95, -0.55, 0.0);
-                    }
-                    if ui.button("Vintage").clicked() {
-                        set(0.05, 0.85, 0.6, 0.45, 0.45);
-                    }
-                    if ui.button("Noir").clicked() {
-                        set(-0.03, 1.4, 0.0, 0.0, 0.5);
-                    }
-                    if ui.button("Faded").clicked() {
-                        set(0.08, 0.75, 0.8, 0.0, 0.0);
-                    }
-                });
+                ui.label(RichText::new("Styles").small().weak());
+                crate::effects::colour_buttons(ui, l);
                 egui::CollapsingHeader::new("Colour wheels (lift · gamma · gain)").show(ui, |ui| {
                     egui::Grid::new("wheels").num_columns(5).show(ui, |ui| {
                         ui.label("");

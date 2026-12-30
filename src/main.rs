@@ -8,6 +8,7 @@ mod canvas;
 mod choose;
 mod changelog;
 mod color;
+mod effects;
 mod emoji;
 mod export;
 mod extras;

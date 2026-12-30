@@ -13,6 +13,7 @@ pub struct DragMedia(pub Id);
 pub enum DragNew {
     Transition(crate::model::TransitionKind),
     Asset(Box<crate::library::Asset>),
+    Effect(crate::effects::Effect),
 }
 
 /// Make a panel's tile something that can be dragged; its name follows the
@@ -740,6 +741,10 @@ impl App {
                     }
                     None => (None, false),
                 },
+                DragNew::Effect(e) => match hit(self, p).and_then(|(ti, id, _)| Some((ti, id, self.project.clip(id)?))) {
+                    Some((ti, id, c)) => (Some((c.start, c.end(), ti)), self.effect_refused(*e, id).is_none()),
+                    None => (None, false),
+                },
                 DragNew::Asset(a) => {
                     let t = self.snap(x2t(p.x).max(0.0), &[], 0.0);
                     (Some((t, t + a.duration(), track_at(p.y).unwrap_or(0))), true)
@@ -767,6 +772,18 @@ impl App {
                     }
                     Some(_) => self.status = "That track is locked".into(),
                     None => self.status = "Drop a transition on a clip: near its start or its end".into(),
+                },
+                DragNew::Effect(e) => match hit(self, p) {
+                    // (one of several: all of them get it)
+                    Some((_, id, _)) => {
+                        let ids = if self.is_selected(id) { self.selection() } else { vec![id] };
+                        if ids.len() == 1 {
+                            self.select(Some(id), vec![]);
+                            self.shown_sel = Some(id);
+                        }
+                        self.apply_effect(*e, &ids);
+                    }
+                    None => self.status = "Drop the effect on a clip".into(),
                 },
                 DragNew::Asset(a) => {
                     let t = self.snap(x2t(p.x).max(0.0), &[], 0.0);

@@ -110,6 +110,17 @@ fn load_image(path: &Path, most: u32) -> Option<Pixmap> {
     Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h)?)
 }
 
+/// One picture with a look, for the tiles that show what it does. `framed`:
+/// with room around it.
+pub fn sample(pic: &Pixmap, look: &Look, framed: bool) -> Pixmap {
+    let (w, h) = (pic.width() as f32, pic.height() as f32);
+    let mut out = Pixmap::new(pic.width(), pic.height()).expect("as large as the other");
+    let k = if framed { 0.78 } else { 1.0 };
+    let ts = Transform::from_translate(w * (1.0 - k) / 2.0, h * (1.0 - k) / 2.0).pre_scale(k, k);
+    draw_media(&mut out, &mut None, pic, look, None, ts, (w, h), &PixmapPaint::default(), 1.0, k);
+    out
+}
+
 impl Renderer {
     pub fn new(realtime: bool) -> Self {
         Self { realtime, ..Default::default() }
