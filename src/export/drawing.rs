@@ -59,7 +59,7 @@ fn draw_with(hands: usize, p: &Project, from: f64, n: u64, w: u32, to: &mut dyn 
                     let Ok((i, given)) = next else { break };
                     let pm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         #[cfg(test)]
-                        assert!(p.markers.iter().all(|m| m.name != "break here" || at(i) < m.time), "made to break");
+                        assert!(p.markers.iter().all(|m| m.name != "break here" || (at(i) - m.time).abs() > 1e-3), "made to break");
                         r.draw_given(p, at(i), w, given)
                     })).map_err(|e| crate::log::said(&*e));
                     let bad = pm.is_err();
