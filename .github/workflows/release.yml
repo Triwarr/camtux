@@ -6,12 +6,19 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mac:
+        description: 'The Mac package: with the others, later (once its tests are done), or only that one, added to the release'
+        type: choice
+        options: [with, later, only]
+        default: with
 
 permissions:
   contents: read
 
 jobs:
   linux:
+    if: inputs.mac != 'only'
     # an older Ubuntu: the binary then runs on older and newer distributions
     runs-on: ubuntu-22.04
     steps:
@@ -95,6 +102,7 @@ jobs:
           path: dist/*
 
   windows:
+    if: inputs.mac != 'only'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -297,11 +305,12 @@ jobs:
 
   mac:
     needs: mac-ready
-    if: needs.mac-ready.outputs.run == ''
+    if: needs.mac-ready.outputs.run == '' && inputs.mac != 'later'
     uses: ./.github/workflows/mac-package.yml
     secrets: inherit
 
   speech:
+    if: inputs.mac != 'only'
     uses: ./.github/workflows/speech.yml
 
   # Linux and Windows don't wait for a Mac: when its package isn't there yet,
@@ -322,7 +331,7 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4
-        if: needs.mac-ready.outputs.run != ''
+        if: needs.mac-ready.outputs.run != '' && inputs.mac != 'later'
         with:
           name: mac
           path: dist
@@ -368,10 +377,14 @@ jobs:
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "CamTux $V" --notes-file notes.md
 
   mac-follows:
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.mac.result == 'success' }}
-    needs: [publish, mac]
+    if: >-
+      ${{ !cancelled() && (
+      (needs.publish.result == 'success' && needs.mac.result == 'success') ||
+      (inputs.mac == 'only' && (needs.mac-ready.outputs.run != '' || needs.mac.result == 'success'))) }}
+    needs: [publish, mac, mac-ready]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
@@ -379,6 +392,8 @@ jobs:
         with:
           name: mac
           path: dist
+          run-id: ${{ needs.mac-ready.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Add it to the release
         env:
           GH_TOKEN: ${{ github.token }}
