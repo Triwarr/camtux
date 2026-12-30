@@ -524,7 +524,7 @@ impl App {
                 g.start = to_start;
                 self.draw_clip(&body_painter, &g, cr, 0.85, false, false);
                 body_painter.rect_stroke(cr, 4.0, Stroke::new(2.0, if ok { ACCENT } else { Color32::RED }), StrokeKind::Inside);
-                if let Some((cut, _)) = between {
+                if let Some((cut, ..)) = between {
                     let x = t2x(cut);
                     body_painter.line_segment([pos2(x, lr.top()), pos2(x, lr.bottom())], Stroke::new(5.0, Color32::WHITE));
                     body_painter.line_segment([pos2(x, lr.top()), pos2(x, lr.bottom())], Stroke::new(3.0, ACCENT));
@@ -1091,9 +1091,9 @@ impl App {
                 && !self.project.move_linked(id, to_start, to_track)
             {
                 let between = self.drop_between(id, to_track, to_start);
-                self.status = if let Some((_, after)) = between {
+                self.status = if let Some((_, after, along)) = between {
                     self.project = after;
-                    "Put in between: what comes after it made room".into()
+                    if along { "Put in between: what comes after it made room" } else { "Put in between, but the titles above it stayed: they would have been on top of each other" }.into()
                 } else if self.project.tracks.get(to_track).is_some_and(|t| t.locked) {
                     "That track is locked".into()
                 } else if self.project.linked(id).is_empty() {
@@ -1272,7 +1272,7 @@ impl App {
 
     /// A clip that is dropped on others: in between which two? An edge of it
     /// that is on a cut counts most, else what is under the pointer.
-    fn drop_between(&self, id: Id, track: usize, start: f64) -> Option<(f64, Project)> {
+    fn drop_between(&self, id: Id, track: usize, start: f64) -> Option<(f64, Project, bool)> {
         let near = 10.0 / self.pps as f64;
         let dur = self.project.clip(id)?.duration;
         let cuts: Vec<f64> = self.project.tracks.get(track)?.clips.iter().filter(|c| c.id != id).flat_map(|c| [c.start, c.end()]).collect();

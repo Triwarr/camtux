@@ -147,9 +147,10 @@ impl App {
             self.delete_several(true);
         } else if !self.selection_locked()
             && let Some(id) = self.selected.take()
-            && !self.project.ripple_delete_several(&[id])
+            && let closed = self.project.ripple_delete_several(&[id])
+            && closed != Closed::All
         {
-            self.status = select::GAP_STAYS.into();
+            self.status = select::said(closed).into();
         }
     }
 

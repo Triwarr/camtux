@@ -19,6 +19,7 @@ pub use clip::*;
 #[allow(unused_imports)]
 pub use file::cut_text;
 use file::*;
+pub use edits::Closed;
 pub use history::*;
 pub use look::*;
 pub use transition::*;

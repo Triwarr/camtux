@@ -14,8 +14,15 @@ pub struct Also {
     alone: bool,
 }
 
-/// (Moving what comes after would put a sound and its picture out of step.)
-pub(super) const GAP_STAYS: &str = "Deleted. The gap stays: something on another track is in the way of what comes after";
+/// What to say when a gap wasn't closed as usual. (Moving what comes after
+/// would put a sound and its picture out of step.)
+pub(super) fn said(c: Closed) -> &'static str {
+    match c {
+        Closed::All => "",
+        Closed::TitlesStay => "Deleted, and the gap is closed. The titles stayed: some are about a video that stays where it is",
+        Closed::GapStays => "Deleted. The gap stays: something on another track is in the way of what comes after",
+    }
+}
 
 impl App {
     /// Every selected clip, the one whose properties are shown first.
@@ -179,12 +186,12 @@ impl App {
         let all = ids.len();
         ids.retain(|id| !self.project.is_locked(*id));
         let n = ids.len();
-        let mut stays = false;
+        let mut closed = Closed::All;
         let count = |a: &App| a.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_none()).count();
         let titles = ids.iter().filter(|id| self.project.clip(**id).is_some_and(|c| c.media_id().is_none())).count();
         let before = count(self);
         if close {
-            stays = !self.project.ripple_delete_several(&ids);
+            closed = self.project.ripple_delete_several(&ids);
         } else {
             for id in ids {
                 self.project.remove_clip(id);
@@ -192,7 +199,7 @@ impl App {
         }
         self.select(None, vec![]);
         self.status = match all - n {
-            _ if stays => GAP_STAYS.into(),
+            _ if closed != Closed::All => said(closed).into(),
             _ if before > count(self) + titles => match before - count(self) - titles {
                 1 => "Deleted, with 1 title or arrow that was about it".into(),
                 k => format!("Deleted, with {k} titles or arrows that were about it"),

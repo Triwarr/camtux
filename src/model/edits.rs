@@ -3,6 +3,17 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+/// How far closing the gaps after a deletion went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Closed {
+    All,
+    /// Closed, but the titles are where they were: some are about a video
+    /// that stays.
+    TitlesStay,
+    /// Something was in the way.
+    GapStays,
+}
+
 /// Where clips go: track and start.
 pub type Places = HashMap<Id, (usize, f64)>;
 
@@ -679,9 +690,9 @@ impl Project {
 
     /// A clip that is dropped on others goes in between them, at the cut
     /// nearest to `near`: what comes after makes room, and the place it came
-    /// from closes. The time of that cut, and the project after it. None: it
-    /// can't, or it is there already.
-    pub fn fit_between(&self, id: Id, track: usize, near: f64) -> Option<(f64, Project)> {
+    /// from closes. The time of that cut, the project after it, and whether
+    /// its titles went along. None: it can't, or it is there already.
+    pub fn fit_between(&self, id: Id, track: usize, near: f64) -> Option<(f64, Project, bool)> {
         let (from, ci) = self.find_clip(id)?;
         let going: HashSet<Id> = self.linked(id).into_iter().chain([id]).collect();
         let all = || self.tracks.iter().flat_map(|t| &t.clips).filter(|c| going.contains(&c.id));
@@ -717,12 +728,13 @@ impl Project {
         }
         let mut p = self.clone();
         p.put_at(&to);
+        let mut along = true;
         // what is said about a video goes with it
         if self.is_video(&self.tracks[from].clips[ci]) || others.iter().any(|c| self.is_video(c)) {
-            p.titles_along(self, &then, &to);
+            along = p.titles_along(self, &then, &to);
             p.marks_along(self, &then);
         }
-        Some((cut, p))
+        Some((cut, p, along))
     }
 
     /// The empty time at `t` on a track, with a clip after it.
@@ -804,9 +816,8 @@ impl Project {
 
     /// Delete these clips and close the gaps, from the last to the first.
     /// What comes after them stays in step, on every track that is tied to
-    /// theirs, and so do the titles about it. False: a gap had to stay, as
-    /// something was in the way.
-    pub fn ripple_delete_several(&mut self, ids: &[Id]) -> bool {
+    /// theirs, and so do the titles about it.
+    pub fn ripple_delete_several(&mut self, ids: &[Id]) -> Closed {
         let gone: HashSet<Id> = ids.iter().copied().collect();
         // tracks that are tied to each other by what is deleted
         let n = self.tracks.len();
@@ -833,7 +844,7 @@ impl Project {
         let titles: HashSet<usize> = before.about_video().into_iter().collect();
         let deleted = |c: &Clip| gone.contains(&c.id);
         let about = before.tracks.iter().flat_map(|t| &t.clips).any(|c| deleted(c) && before.is_video(c) && before.main_is(c.start, c.end(), &deleted));
-        let mut all = true;
+        let mut all = Closed::All;
         let mut left = vec![];
         for tie in 0..n {
             let ours: HashSet<usize> = (0..n).filter(|t| tied[*t] == tie).collect();
@@ -862,10 +873,11 @@ impl Project {
             }
             for (a, b) in gaps.into_iter().rev() {
                 let along = video && before.main_is(a, b, &deleted);
-                if !self.take_out(&ours, a, b, along) {
-                    all = false;
-                } else if along {
-                    left.push((a, b));
+                match self.take_out(&ours, a, b, along) {
+                    None => all = Closed::GapStays,
+                    Some(true) => left.push((a, b)),
+                    Some(false) if along && all == Closed::All => all = Closed::TitlesStay,
+                    Some(false) => {}
                 }
             }
         }
@@ -877,9 +889,10 @@ impl Project {
 
     /// Take a stretch of time out of these tracks. What was recorded with
     /// something after it moves up on other tracks, too. With `titles` tracks
-    /// that only have those lose the same stretch. False: it can't be done
-    /// without something getting out of step, so nothing was.
-    fn take_out(&mut self, ours: &HashSet<usize>, a: f64, b: f64, titles: bool) -> bool {
+    /// that only have those lose the same stretch, unless one of them is
+    /// about a video that stays (then all titles stay: false). None: it can't
+    /// be done without something getting out of step, so nothing was.
+    fn take_out(&mut self, ours: &HashSet<usize>, a: f64, b: f64, titles: bool) -> Option<bool> {
         let mut cut = ours.clone();
         if titles {
             cut.extend(self.about_video());
@@ -909,11 +922,19 @@ impl Project {
         });
         let room = tied.iter().all(|t| p.tracks[*t].clips.first().is_none_or(|c| c.start >= -1e-6) && p.tracks[*t].clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6) && !(p.tracks[*t].locked && p.tracks[*t].clips != self.tracks[*t].clips));
         if !in_step || !room {
-            return false;
+            return None;
+        }
+        // captions of a video that stays where it is stay with it
+        if titles {
+            let then = |t: f64| t - (b - a);
+            let on: Vec<&Clip> = self.about_video().into_iter().flat_map(|t| &self.tracks[t].clips).filter(|c| c.start >= b - 1e-6).collect();
+            if on.iter().any(|c| p.clip(c.id).is_some_and(|n| (n.start - p.follow(self, &then, c.start)).abs() > 1e-3)) {
+                return self.take_out(ours, a, b, false);
+            }
         }
         (p.markers, p.zooms) = (self.markers.clone(), self.zooms.clone());
         *self = p;
-        true
+        Some(titles)
     }
 
     /// Let the clips that belong with this one go their own way.

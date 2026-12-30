@@ -297,7 +297,7 @@ fn random_edits_keep_a_project_whole() {
                 }
                 8 => {
                     let ti = dice(p.tracks.len());
-                    if let Some((_, q)) = p.fit_between(some[0], ti, t) {
+                    if let Some((_, q, _)) = p.fit_between(some[0], ti, t) {
                         p = q;
                     }
                 }
@@ -396,7 +396,7 @@ fn what_comes_after_stays_in_step() {
     let s = put(&mut p, 1, 2, 10.0, 20.0, 0.0, 500);
     let title = texts(&mut p, &[(2, 12.0, 2.0)])[0];
     p.zooms = vec![zoom(900, 15.0)];
-    assert!(p.ripple_delete_several(&[intro]));
+    assert_eq!(p.ripple_delete_several(&[intro]), Closed::All);
     assert_eq!((at(&p, v), at(&p, s), at(&p, title), p.zooms[0].time), (0.0, 0.0, 2.0, 5.0));
     // (and when it can't, the gap stays and nothing else changes)
     let mut p = base();
@@ -404,7 +404,7 @@ fn what_comes_after_stays_in_step() {
     let v = put(&mut p, 0, 1, 10.0, 20.0, 0.0, 500);
     let s = put(&mut p, 1, 2, 10.0, 20.0, 0.0, 500);
     put(&mut p, 1, 2, 0.0, 9.0, 60.0, 0);
-    assert!(!p.ripple_delete_several(&[intro]) && p.clip(intro).is_none());
+    assert!(p.ripple_delete_several(&[intro]) == Closed::GapStays && p.clip(intro).is_none());
     assert_eq!((at(&p, v), at(&p, s)), (10.0, 10.0));
     // 4: pushing a title leaves the zooms of a recording that stays
     let mut p = base();
@@ -459,11 +459,31 @@ fn captions_belong_to_the_main_video() {
     let mut q = p.clone();
     assert!(q.close_gap(1, (15.0, 30.0)) == Some(true) && starts(&q, &t) == at && starts(&q, &[later]) == [Some(15.0)]);
     let mut q = p.clone();
-    assert!(q.ripple_delete_several(&[over]) && starts(&q, &t) == at && q.zooms == p.zooms && starts(&q, &[later]) == [Some(25.0)]);
+    assert!(q.ripple_delete_several(&[over]) == Closed::All && starts(&q, &t) == at && q.zooms == p.zooms && starts(&q, &[later]) == [Some(25.0)]);
     let mut q = p.clone();
     assert!(q.push(&[over, later], 10.0, 5.0) && q.zooms == p.zooms);
     let q = p.fit_between(later, 1, 10.0).unwrap().1;
     assert_eq!(starts(&q, &t), at);
+    // an intro on another track than the recording: that stays, and so do
+    // its captions; on the same track all of it moves up
+    for (track, by) in [(0, 0.0), (1, 10.0)] {
+        let mut p = Project::default();
+        media(&mut p);
+        let intro = put(&mut p, 1, 0.0, 10.0, 0.0);
+        let rec = put(&mut p, track, 10.0, 60.0, 0.0);
+        let t = texts(&mut p, &[(2, 12.0, 2.0), (2, 30.0, 2.0)]);
+        let closed = p.ripple_delete_several(&[intro]);
+        assert_eq!(closed, if by == 0.0 { Closed::TitlesStay } else { Closed::All });
+        assert_eq!(starts(&p, &[rec, t[0], t[1]]), [Some(10.0 - by), Some(12.0 - by), Some(30.0 - by)]);
+    }
+    // captions that would lie on top of each other stay, and it says so
+    let mut p = Project::default();
+    media(&mut p);
+    put(&mut p, 0, 0.0, 10.0, 0.0);
+    let b = put(&mut p, 0, 10.0, 10.0, 10.0);
+    let t = texts(&mut p, &[(2, 0.0, 2.0), (2, 19.5, 1.0)]);
+    let (_, q, along) = p.fit_between(b, 0, 0.0).unwrap();
+    assert!(!along && starts(&q, &t) == [Some(0.0), Some(19.5)] && starts(&q, &[b]) == [Some(0.0)]);
     // B: a video and a caption over its edge, both deleted
     for (video, title) in [(0, 1), (1, 0)] {
         let mut p = Project::default();
@@ -471,7 +491,7 @@ fn captions_belong_to_the_main_video() {
         let v = put(&mut p, video, 0.0, 10.0, 0.0);
         let w = put(&mut p, video, 10.0, 10.0, 10.0);
         let t = texts(&mut p, &[(title, 8.0, 4.0), (title, 15.0, 1.0)]);
-        assert!(p.ripple_delete_several(&[v, t[0]]));
+        assert_eq!(p.ripple_delete_several(&[v, t[0]]), Closed::All);
         assert_eq!(starts(&p, &[w, t[0], t[1]]), [Some(0.0), None, Some(5.0)]);
     }
 }
