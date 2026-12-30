@@ -139,7 +139,7 @@ impl App {
         {
             self.cache_left = Some(d);
         }
-        let elsewhere = self.cache_left.as_ref().is_some_and(|d| *d != now && Some(d) != chosen.as_ref());
+        let elsewhere = self.cache_left.as_ref().is_some_and(|d| *d != now && Some(d) != chosen.as_ref() && !d.is_dir());
         let left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
         // (one that is still to be emptied stays noted)
         if !elsewhere && self.cache_left != left && (left.is_some() || self.cache_left.as_ref() == Some(&now)) {

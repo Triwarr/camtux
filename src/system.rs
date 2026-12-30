@@ -412,19 +412,21 @@ struct Held {
     key: Option<u8>,
     /// Let go, at that moment (in milliseconds; it starts anew after 49 days).
     up: Option<u32>,
+    last: u32,
 }
 
 #[cfg(target_os = "linux")]
 impl Held {
     fn up(&mut self, key: u8, at: u32) {
         if self.key == Some(key) {
-            self.up = Some(at);
+            (self.up, self.last) = (Some(at), at);
         }
     }
     /// Is this a new press?
     fn down(&mut self, key: u8, at: u32) -> bool {
-        let again = self.key == Some(key) && self.up.is_none_or(|u| at.wrapping_sub(u) < 20);
-        (self.key, self.up) = (Some(key), None);
+        // (should a release ever get lost: a held key repeats much sooner)
+        let again = self.key == Some(key) && self.up.is_none_or(|u| at.wrapping_sub(u) < 20) && at.wrapping_sub(self.last) < 2000;
+        (self.key, self.up, self.last) = (Some(key), None, at);
         !again
     }
 }
@@ -543,6 +545,7 @@ mod tests {
         assert!(!h.down(76, 3));
         h.up(76, u32::MAX - 5);
         assert!(h.down(76, 300));
+        assert!(!h.down(76, 900) && h.down(76, 5000));
     }
 
     #[test]

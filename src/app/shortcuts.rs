@@ -153,8 +153,9 @@ impl App {
             return;
         }
         for f in file {
-            // (a menu's key that is held)
-            if f == "paste" && self.last_paste.replace(Instant::now()).is_some_and(|t| t.elapsed().as_millis() < 300) {
+            // (a menu's key that is held: the first repeat comes after half a
+            // second)
+            if f == "paste" && self.last_paste.replace(Instant::now()).is_some_and(|t| t.elapsed().as_millis() < 700) {
                 continue;
             }
             self.act(f, ctx);
@@ -169,6 +170,7 @@ impl App {
             }
         }
         let mut actions: Vec<&str> = vec![];
+        let reading = self.changelog.is_some();
         let arrow = |k: Key| matches!(k, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
         ctx.input_mut(|i| {
             let now = i.modifiers;
@@ -177,6 +179,13 @@ impl App {
                 if key == Key::Escape && !mods.command {
                     actions.push("esc");
                     return false;
+                }
+                // (a text on the screen can be selected and copied, too)
+                if matches!(e, egui::Event::Copy) {
+                    if !reading && let Some(a) = keymap::meant(mods, key) {
+                        actions.push(a.id);
+                    }
+                    return true;
                 }
                 match keymap::meant(mods, key) {
                     // (holding a key down repeats only what makes sense
