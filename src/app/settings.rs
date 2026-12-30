@@ -48,6 +48,9 @@ impl App {
             self.cache_size = Default::default();
             return;
         };
+        if page != Page::Keys {
+            self.choosing = None;
+        }
         let mut open = true;
         let mut next = page;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
@@ -56,6 +59,15 @@ impl App {
                 ui.selectable_value(&mut next, Page::General, "General");
                 ui.selectable_value(&mut next, Page::Keys, "Keyboard shortcuts");
                 self.help_mark(ui, "8-help/settings");
+                if page == Page::Keys {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(!keymap::chosen().is_empty(), egui::Button::new("All as they were")).clicked() {
+                            keymap::set(Default::default());
+                            self.choosing = None;
+                            self.keys_changed();
+                        }
+                    });
+                }
             });
             let room = (ctx.content_rect().height() - 170.0).clamp(200.0, 560.0);
             egui::ScrollArea::vertical().id_salt(page == Page::Keys).max_height(room).min_scrolled_height(room).show(ui, |ui| {
@@ -92,17 +104,18 @@ impl App {
         theme::section(ui, "Working files");
         small(ui, "Smaller copies of large videos, so that they play smoothly, and what an export needs meanwhile. They can take many gigabytes. CamTux makes them again when it needs them.");
         let usual = crate::media::system_cache_dir();
-        let chosen = self.cache_dir.as_ref().map(|d| d.join("camtux"));
+        let chosen = self.cache_dir.as_ref().map(|d| d.join(crate::media::WORK));
         let ask = self.plain_dialog("Where to keep working files");
         ui.horizontal(|ui| {
             if ui.button("Choose…").on_hover_text("On another disk, perhaps: a quick one with much room is best").clicked()
                 && let Some(d) = ask.pick_folder()
             {
-                if crate::media::can_write_in(&d) {
-                    self.cache_dir = Some(d);
-                    changed = true;
-                } else {
-                    self.add_error(format!("CamTux can't write in {}. Choose another folder.", d.display()));
+                match crate::media::work_folder(&d) {
+                    Ok(()) => {
+                        self.cache_dir = Some(d);
+                        changed = true;
+                    }
+                    Err(e) => self.add_error(format!("{e} Choose another folder.")),
                 }
             }
             if chosen.is_some() && ui.button("The usual place").clicked() {
@@ -113,7 +126,7 @@ impl App {
         });
         let now = crate::media::cache_dir();
         if chosen.as_ref().unwrap_or(&usual) != &now {
-            let text = if chosen.as_ref().is_some_and(|d| d.parent().is_some_and(|d| !d.is_dir())) { "That folder isn't there now (is its disk connected?): the usual place is used." } else { "From the next start of CamTux on. What is in the old folder is deleted then." };
+            let text = if chosen.as_ref().is_some_and(|d| d.parent().is_some_and(|d| !d.is_dir())) { "That folder isn't there now (is its disk connected?): the usual place is used." } else { "From the next start of CamTux on. Then the working files in the old folder are deleted, and nothing else." };
             ui.label(RichText::new(text).small().color(ACCENT));
         }
         self.cache_left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
@@ -184,16 +197,7 @@ impl App {
 
     fn shortcuts_ui(&mut self, ui: &mut egui::Ui) {
         let mut done = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Click a key, then press the new one.").weak());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!keymap::chosen().is_empty(), egui::Button::new("All as they were")).clicked() {
-                    keymap::set(Default::default());
-                    self.choosing = None;
-                    done = true;
-                }
-            });
-        });
+        ui.label(RichText::new("Click a key, then press the new one.").weak());
         for group in keymap::GROUPS {
             theme::section(ui, group);
             for a in keymap::ACTIONS.iter().filter(|a| a.group == group) {
@@ -282,7 +286,7 @@ impl App {
     }
 
     fn chose(&mut self, id: &'static str, b: Bind) {
-        if let Some(no) = keymap::refused(b) {
+        if let Some(no) = keymap::refused(id, b) {
             self.choosing = Some(Choosing { id, taken: None, no: Some(no) });
         } else if let Some(who) = keymap::used_by(b, id) {
             self.choosing = Some(Choosing { id, taken: Some((b, who)), no: None });

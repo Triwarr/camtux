@@ -148,11 +148,28 @@ impl App {
         }
     }
 
+    /// Who gets it when it is meant for this clip: that one, or, when it
+    /// can't take it, what was recorded with it. (The picture of a recording
+    /// has its sound on another track.)
+    pub fn effect_for(&self, e: Effect, id: Id) -> Vec<Id> {
+        if self.effect_refused(e, id).is_none() || self.moves_alone(id) {
+            return vec![id];
+        }
+        let with: Vec<Id> = self.project.linked(id).into_iter().filter(|o| self.effect_refused(e, *o).is_none()).collect();
+        if with.is_empty() { vec![id] } else { with }
+    }
+
     /// Give it to these clips, as far as they can take it.
     pub fn apply_effect(&mut self, e: Effect, ids: &[Id]) {
         let mut why = None;
         let mut n = 0;
-        for id in ids {
+        let mut all: Vec<Id> = vec![];
+        for id in ids.iter().flat_map(|id| self.effect_for(e, *id)) {
+            if !all.contains(&id) {
+                all.push(id);
+            }
+        }
+        for id in &all {
             match self.effect_refused(e, *id) {
                 Some(w) => why = Some(w),
                 None => {

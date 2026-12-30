@@ -20,7 +20,7 @@
 |---|---|
 | **YouTube 1080p**, **YouTube 4K** | High quality, as loud as YouTube plays it |
 | **Discord 10 MB**, **Discord 25 MB** | Always under that size. CamTux works out the best picture for the length of your video |
-| **Vertical 9:16** | Upright, for Shorts, Reels and TikTok |
+| **Vertical 9:16 (TikTok)** | Upright, for Shorts, Reels and TikTok |
 
 **Upright (9:16)** makes a tall video of any project. Choose **Fill the screen** and move the slider until the right part is in the picture, or **All of the picture** with a blurred copy above and below. The preview shows the moment where the playhead is.
 

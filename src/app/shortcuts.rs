@@ -36,7 +36,7 @@ impl App {
 
     /// A window that has to be answered first is open.
     pub(super) fn modal_open(&self) -> bool {
-        self.asking() || self.rec_dialog || self.export_dialog.is_some()
+        self.asking() || self.rec_dialog || self.export_dialog.is_some() || self.settings.is_some()
     }
 
     /// Esc closes the topmost window.
@@ -53,6 +53,7 @@ impl App {
         } else if std::mem::take(&mut self.quit_export) {
             // (it goes on exporting)
             self.updater.restart = false;
+        } else if self.settings.take().is_some() {
         } else if self.rec_dialog {
             self.rec_dialog = false;
         } else {
@@ -107,10 +108,6 @@ impl App {
         }
         if self.project_dialog && !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.project_dialog = false;
-            return;
-        }
-        if self.settings.is_some() && !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.settings = None;
             return;
         }
         if self.updater.shown() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {

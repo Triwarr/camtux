@@ -69,6 +69,9 @@ pub fn prune_clicks() {
         let partial = e.path().extension().is_some_and(|x| x == "part") && age.is_some_and(|a| a.as_secs() > 86_400);
         // 0.7.3: raw FLAC (not seekable); 0.7.4: one whole-recording track
         let name = e.file_name().to_string_lossy().into_owned();
+        if !media::is_work_file(&name) {
+            continue;
+        }
         let old_format = name.ends_with(".flac") || (name.ends_with(".mka") && !name.contains('-'));
         if stale || partial || old_format {
             let _ = std::fs::remove_file(e.path());

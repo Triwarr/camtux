@@ -135,7 +135,7 @@ pub fn system_cache_dir() -> PathBuf {
 /// files. They can have a folder of their own, on another disk.
 pub fn cache_dir() -> PathBuf {
     static CHOSEN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    let own = CHOSEN.get_or_init(|| crate::app::Settings::load().cache_dir.filter(|d| can_write_in(d)).map(|d| d.join("camtux")));
+    let own = CHOSEN.get_or_init(|| crate::app::Settings::load().cache_dir.filter(|d| work_folder(d).is_ok()).map(|d| d.join(WORK)));
     match own {
         // (a disk can be pulled out)
         Some(d) if std::fs::create_dir_all(d).is_ok() => d.clone(),
@@ -143,20 +143,62 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-/// Does this folder take files? (Its own "camtux" folder in it is made.)
-pub fn can_write_in(d: &Path) -> bool {
-    let probe = d.join("camtux").join(format!("try-{}", std::process::id()));
-    d.is_dir() && std::fs::create_dir_all(d.join("camtux")).is_ok() && std::fs::write(&probe, "").is_ok() && std::fs::remove_file(&probe).is_ok()
+/// The folder that CamTux makes in the one people choose. (Never simply
+/// "camtux": in the Videos folder of Windows and the Mac that is where the
+/// recordings are.)
+pub const WORK: &str = "CamTux working files";
+/// The file in it that says it is ours.
+const OURS: &str = ".made-by-camtux";
+
+/// Make the folder for working files in `d`, or say why not.
+pub fn work_folder(d: &Path) -> Result<(), String> {
+    let (own, sign) = (d.join(WORK), d.join(WORK).join(OURS));
+    if !d.is_dir() {
+        return Err(format!("{} isn't there.", d.display()));
+    }
+    // (what others put there must never be taken for ours)
+    if !sign.is_file() && std::fs::read_dir(&own).is_ok_and(|mut r| r.next().is_some()) {
+        return Err(format!("There is a folder \"{WORK}\" with other files in {} already.", d.display()));
+    }
+    let say = |e: std::io::Error| format!("CamTux can't write in {}: {e}", d.display());
+    std::fs::create_dir_all(&own).map_err(say)?;
+    std::fs::write(&sign, "The files here are CamTux's. It makes them again when it needs them, so they can be deleted.\n").map_err(say)
+}
+
+/// Is this a name that CamTux gives its working files? Only those are ever
+/// deleted. (`1f….v3.mp4`, `1f…-0.mka`, `work-812-3.wav` and the like.)
+pub fn is_work_file(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let hash = |s: &str| (8..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let p: Vec<&str> = name.split('.').collect();
+    let (Some(first), Some(end)) = (p.first(), p.last()) else { return false };
+    let middle = &p[1..p.len().max(2) - 1];
+    let version = |s: &&str| s.strip_prefix('v').is_some_and(digits);
+    if let Some(rest) = first.strip_prefix("work-").or(first.strip_prefix("graph-")) {
+        return p.len() == 2 && (first.starts_with('w') || *end == "txt") && rest.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b));
+    }
+    let (h, n) = first.split_once('-').map_or((*first, None), |(h, n)| (h, Some(n)));
+    if !hash(h) || n.is_some_and(|n| !digits(n)) {
+        return false;
+    }
+    match *end {
+        "mp4" => middle.len() == 1 && version(&middle[0]) || middle.is_empty() && h.len() > 14,
+        "peaks" => middle.is_empty() || middle.len() == 1 && version(&middle[0]),
+        "mka" | "flac" => middle.is_empty() && h.len() == 16,
+        "part" => !middle.is_empty() && middle.iter().all(|m| m.split('-').all(digits) || version(m) || ["mka", "mp4", "peaks", "flac"].contains(m)),
+        _ => false,
+    }
 }
 
 /// What can be made again in such a folder, and nothing else: preview copies,
 /// clicks and pictures of sounds.
 fn made_again(cache: &Path) -> Vec<PathBuf> {
-    let files = |d: PathBuf, ends: &[&str]| -> Vec<PathBuf> {
+    let files = |d: PathBuf| -> Vec<PathBuf> {
         let rd = std::fs::read_dir(d).into_iter().flatten().flatten();
-        rd.filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && ends.iter().any(|x| e.file_name().to_string_lossy().ends_with(x))).map(|e| e.path()).collect()
+        let ours = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file()) && Some(e.file_name().to_string_lossy()).is_some_and(|n| is_work_file(&n) && !n.starts_with("work-") && !n.starts_with("graph-"));
+        rd.filter(ours).map(|e| e.path()).collect()
     };
-    [files(cache.join("preview"), &[".mp4", ".part"]), files(cache.join("clicks"), &[".mka", ".part"]), files(cache.to_path_buf(), &[".peaks"])].concat()
+    [files(cache.join("preview")), files(cache.join("clicks")), files(cache.to_path_buf())].concat()
 }
 
 /// How much that is, in bytes.
@@ -175,7 +217,7 @@ pub fn prune_work_files() {
     let old = std::time::Duration::from_secs(24 * 3600);
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if (name.starts_with("work-") || name.starts_with("graph-")) && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > old) {
+        if is_work_file(&name) && (name.starts_with("work-") || name.starts_with("graph-")) && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > old) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -187,7 +229,7 @@ pub fn prune_peaks_cache() {
     let old = std::time::Duration::from_secs(90 * 24 * 3600);
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if !name.ends_with(".peaks") {
+        if !name.ends_with(".peaks") || !is_work_file(&name) {
             continue;
         }
         let stale = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|a| a > old).unwrap_or(false);
@@ -824,17 +866,26 @@ mod tests {
     #[test]
     fn only_working_files_are_deleted() {
         let d = std::env::temp_dir().join(format!("camtux-cache-{}", std::process::id()));
-        let c = d.join("camtux");
-        for f in ["preview/a.v3.mp4", "preview/b.12.part", "preview/holiday.mov", "clicks/1-0.mka", "x.v2.peaks", "my film.mp4", "notes.txt", "clicks/song.mp3"] {
+        let _ = std::fs::remove_dir_all(&d);
+        let c = d.join(WORK);
+        let ours = ["preview/1f2e3d4c5b6a7988.v3.mp4", "preview/1f2e3d4c5b6a7988.v3.12.part", "clicks/00aa11bb22cc33dd-0.mka", "00aa11bb22cc33dd.v2.peaks"];
+        let others = ["preview/holiday.mov", "preview/20261230.mp4", "my film.mp4", "notes.txt", "clicks/song.mp3", "clicks/song.flac", "work-meeting.mp4", "work-1.mp4", "graph-2026-12.png", "deadbeef.txt", "x.part"];
+        std::fs::create_dir_all(&d).unwrap();
+        work_folder(&d).unwrap();
+        for f in ours.iter().chain(&others) {
             std::fs::create_dir_all(c.join(f).parent().unwrap()).unwrap();
             std::fs::write(c.join(f), "12345").unwrap();
+            let name = f.rsplit('/').next().unwrap();
+            assert_eq!(is_work_file(name), ours.contains(f), "{f}");
         }
-        std::fs::write(d.join("other.mp4"), "12345").unwrap();
-        assert!(can_write_in(&d) && !can_write_in(&d.join("nowhere")));
+        for real in ["0123456789abcdef-0.812-3.part", "work-812-3.f32", "graph-812-0.txt", "0123456789abcdef.mka"] {
+            assert!(is_work_file(real), "{real}");
+        }
         assert_eq!((cache_size(&c), clear_cache(&c), cache_size(&c)), (20, 20, 0));
-        for f in ["preview/holiday.mov", "my film.mp4", "notes.txt", "clicks/song.mp3", "../other.mp4"] {
-            assert!(c.join(f).exists(), "{f}");
-        }
+        assert!(others.iter().all(|f| c.join(f).exists()) && work_folder(&d).is_ok());
+        // a folder of that name that somebody else made isn't taken
+        std::fs::remove_file(c.join(OURS)).unwrap();
+        assert!(work_folder(&d).is_err() && work_folder(&d.join("nowhere")).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

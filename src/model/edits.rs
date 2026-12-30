@@ -665,7 +665,7 @@ impl Project {
     pub fn cards(&self) -> HashSet<Id> {
         let mut cards = HashSet::new();
         for (ti, t) in self.tracks.iter().enumerate().filter(|(_, t)| t.clips.iter().any(|c| c.media_id().is_some())) {
-            let below = |c: &Clip| self.tracks[..ti].iter().flat_map(|x| &x.clips).any(|v| self.is_main(v) && c.start >= v.start - 1e-6 && c.start < v.end() - 1e-6);
+            let below = |c: &Clip| self.tracks[..ti].iter().flat_map(|x| &x.clips).any(|v| self.is_video(v) && c.start >= v.start - 1e-6 && c.start < v.end() - 1e-6);
             cards.extend(t.clips.iter().filter(|c| c.media_id().is_none() && !below(c)).map(|c| c.id));
         }
         cards

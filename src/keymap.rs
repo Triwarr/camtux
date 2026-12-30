@@ -219,8 +219,10 @@ fn only_with_another(k: Key) -> bool {
 }
 
 /// Why a key can't be chosen, if it can't.
-pub fn refused(b: Bind) -> Option<&'static str> {
+pub fn refused(id: &str, b: Bind) -> Option<&'static str> {
     match b.key {
+        // (the window says nothing at all when there is nothing to paste)
+        Key::V if id != "paste" && b.mods == Modifiers::COMMAND => Some("That key can only paste."),
         Key::Escape | Key::F1 | Key::Tab | Key::Enter => Some("CamTux needs that key itself."),
         Key::Copy | Key::Cut | Key::Paste => Some("That key belongs to the clipboard."),
         Key::W | Key::H if cfg!(target_os = "macos") && b.mods.command => Some("macOS needs that key itself."),
@@ -278,7 +280,7 @@ mod tests {
             assert!(GROUPS.contains(&a.group) && !usual(a.id).is_empty(), "{}", a.id);
             assert_eq!(usual(a.id).len(), a.keys.split(' ').count(), "{}", a.keys);
             for b in usual(a.id) {
-                assert!(refused(b).is_none() && parse(&b.written()) == Some(b), "{b:?}");
+                assert!(refused(a.id, b).is_none() && parse(&b.written()) == Some(b), "{b:?}");
                 assert!(!all.iter().any(|x| x.0 == b), "{b:?} twice");
                 all.push((b, a.id));
                 assert_eq!(meant(b.mods, b.key).map(|x| x.id), Some(a.id));

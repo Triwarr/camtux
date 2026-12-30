@@ -650,6 +650,18 @@ fn cards_and_zooms_after_a_deleted_section() {
     assert_eq!(at(&p, &[b, c, tb, tc]), [Some((0, 0.0)), Some((0, 5.0)), Some((2, 1.0)), Some((2, 6.0))]);
     let q = before.fit_between(c, 0, 0.0).unwrap().1;
     assert_eq!(at(&q, &[c, a, b, tc, ta, tb]), [Some((0, 0.0)), Some((0, 5.0)), Some((0, 10.0)), Some((2, 1.0)), Some((2, 6.0)), Some((2, 11.0))]);
+    // a card on a track with videos is no title of the background under it
+    let mut p = setup();
+    let back = put(&mut p, 2, 0.0, 60.0, 0.0);
+    let vids = [(0.0, 10.0), (13.0, 17.0)].map(|(t, d)| {
+        let mut c = p.make_clip(ClipContent::Media { media_id: 1 }, t, d);
+        c.src_in = t;
+        p.tracks[1].clips.push(c.clone());
+        c.id
+    });
+    let card = texts(&mut p, &[(1, 10.0, 3.0)])[0];
+    assert_eq!(p.ripple_delete_several(&vids[..1]), Closed::All);
+    assert_eq!(at(&p, &[back, card, vids[1]]), [Some((0, 0.0)), Some((1, 0.0)), Some((1, 3.0))]);
     // a card stays in its place between the clips
     let base = || {
         let mut p = setup();

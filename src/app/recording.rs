@@ -146,6 +146,7 @@ impl App {
         let s = self.rec_settings.clone();
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record::start(&s).map_err(|e| format!("{e:#}")))).unwrap_or_else(|_| Err("internal error".into()));
+            record::rest();
             let _ = tx.send(r);
         });
         self.rec_rx = Some(rx);
@@ -589,8 +590,11 @@ impl App {
         if empty {
             self.project.tracks.clear();
             if let Some((_, m)) = takes.iter().find(|(t, _)| t.source == Source::Screen).or(takes.iter().find(|(t, _)| t.source == Source::Camera)) {
-                self.project.width = m.width.clamp(16, 7680) & !1;
-                self.project.height = m.height.clamp(16, 4320) & !1;
+                // (a size people chose themselves stays)
+                if !self.own_size {
+                    self.project.width = m.width.clamp(16, 7680) & !1;
+                    self.project.height = m.height.clamp(16, 4320) & !1;
+                }
                 self.project.fps = a.fps.clamp(5, 120);
             }
         }

@@ -124,7 +124,7 @@ impl App {
                 if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text(crate::keymap::shown("paste"))).clicked() {
                     self.paste();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text(crate::keymap::shown("rippledel"))).clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Delete and close the gap").shortcut_text(crate::keymap::shown("rippledel"))).clicked() {
                     self.ripple_delete_selection();
                 }
                 if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text(crate::keymap::shown("freeze"))).clicked() {

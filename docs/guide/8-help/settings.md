@@ -11,7 +11,7 @@ Open them with **File › Settings…** (on a Mac: **CamTux › Settings…**).
 - **Recordings** (1): the folder for new recordings. The ones you have stay where they are.
 - **Working files** (2): smaller copies of large videos, so that they play smoothly, and what an export needs meanwhile. They can take many gigabytes. Put them on another disk if yours is nearly full. A quick disk with much room is best.
 
-CamTux uses a new folder for working files from its next start on, and empties the old one then. Is that disk not connected? Then CamTux uses the usual place until it is back.
+CamTux makes a folder **CamTux working files** in the one you choose. It uses that from its next start on, and empties the old one then. Is that disk not connected? Then CamTux uses the usual place until it is back.
 
 **Delete them now** (3) makes room at once. Your recordings and projects aren't touched. CamTux makes the copies again when it needs them.
 

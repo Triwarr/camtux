@@ -68,7 +68,9 @@ impl Dialog {
         for (n, e) in &self.filters {
             d = d.add_filter(n, e);
         }
-        if let Some(p) = &self.dir {
+        // (some desktops show no name when they don't know the folder)
+        let videos = || dirs::video_dir().or_else(dirs::home_dir).filter(|d| what == What::Save && self.name.is_some() && d.is_dir());
+        if let Some(p) = self.dir.clone().or_else(videos) {
             d = d.set_directory(p);
         }
         if let Some(n) = &self.name {

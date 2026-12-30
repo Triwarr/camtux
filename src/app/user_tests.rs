@@ -1684,6 +1684,27 @@ fn keys_are_chosen_by_pressing_them() {
     assert!(u.a.playing.is_some());
     u.key(Key::K, NONE);
     assert!(u.a.playing.is_none());
+    // the editor behind the settings doesn't get them (Lisa lost a clip)
+    u.a.click_clip(id, Default::default());
+    for page in [settings::Page::General, settings::Page::Keys] {
+        u.a.settings = Some(page);
+        u.wait(3);
+        u.key(Key::Delete, NONE);
+        u.key(Key::S, NONE);
+        assert!(u.a.project.clip(id).is_some() && u.a.settings.is_some());
+    }
+    // while a key is being chosen, another page: it is over
+    u.a.settings = Some(settings::Page::Keys);
+    u.wait(4);
+    let p = row(&u, "Stop", "K");
+    u.click(p);
+    u.a.settings = Some(settings::Page::General);
+    u.wait(3);
+    u.key(Key::B, NONE);
+    assert!(crate::keymap::shown("kstop") == "K" && u.a.choosing.is_none());
+    u.a.settings = None;
+    u.wait(2);
+    assert!(crate::keymap::refused("split", crate::keymap::parse("Ctrl+V").unwrap()).is_some());
     // a key of the clipboard for something else, and copying on another one
     crate::keymap::choose("split", crate::keymap::parse("Ctrl+C"));
     crate::keymap::choose("copy", crate::keymap::parse("Ctrl+K"));
@@ -1789,4 +1810,55 @@ fn export_presets_of_ones_own() {
         assert_eq!(format!("{:?}", old.kind()), format!("{kind:?}"), "{p:?}");
         assert!(old.fit_mb > 0 || (old.size(&new) - scale).abs() < 1e-4, "{p:?}");
     }
+}
+
+/// A sound effect for a recording whose picture is selected goes to its
+/// sound; only the picked one is asked when it was picked with Alt.
+#[test]
+fn a_sound_effect_finds_the_sound() {
+    let mut u = User::new();
+    u.a.project.add_track();
+    for (id, kind, sound) in [(1, MediaKind::Video, false), (2, MediaKind::Audio, true), (3, MediaKind::Audio, true)] {
+        u.a.project.media.push(MediaItem { id, path: format!("/r/{id}.mp4").into(), kind, duration: 9.0, width: 640, height: 360, has_audio: sound, cursor_log: None, cursor_layer: false });
+    }
+    let ids: Vec<Id> = (0..3)
+        .map(|i| {
+            let mut c = u.a.project.make_clip(ClipContent::Media { media_id: i as Id + 1 }, 0.0, 9.0);
+            c.link = 77;
+            let id = c.id;
+            u.a.project.tracks[i].clips.push(c);
+            id
+        })
+        .collect();
+    let fx = |u: &User| ids.iter().map(|i| u.clip(*i).audio_fx != AudioFx::default()).collect::<Vec<_>>();
+    u.a.click_clip(ids[0], Default::default());
+    let sel = u.a.selection();
+    u.a.apply_effect(crate::effects::Effect::Sound(0), &sel);
+    assert_eq!(fx(&u), [false, true, true]);
+    // one of the sounds: only that one
+    u.a.project.clip_mut(ids[2]).unwrap().audio_fx = Default::default();
+    u.a.project.clip_mut(ids[1]).unwrap().audio_fx = Default::default();
+    u.a.apply_effect(crate::effects::Effect::Sound(0), &ids[1..2]);
+    assert_eq!(fx(&u), [false, true, false]);
+}
+
+/// Closing the window during the countdown calls the recording off, and a
+/// size that people chose stays with their first recording.
+#[test]
+fn a_first_recording_in_a_size_of_ones_own() {
+    let dir = std::env::temp_dir().join(format!("camtux-ownsize-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = dir.join("screen.mp4");
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=red:s=640x360:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+    let mut u = User::new();
+    for own in [true, false] {
+        u.a.project = Project::default();
+        u.a.project.resize_canvas(1080, 1920);
+        u.a.own_size = own;
+        let take = record::Take { source: record::Source::Screen, file: v.clone(), offset: 0.0, speed: 1.0 };
+        u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take, media::probe(&v, 1).map_err(|e| e.to_string()))], fps: 30 });
+        assert_eq!((u.a.project.width, u.a.project.height), if own { (1080, 1920) } else { (640, 360) });
+        assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 1);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -63,7 +63,7 @@ fn make(path: &Path, secs: f64, w: u32) -> Option<Made> {
 
 impl App {
     /// Once a frame: take what is ready, begin with the next file. Not while
-    /// it plays: that needs the computer more.
+    /// it plays, records or exports: that needs the computer more.
     pub fn poll_strips(&mut self, ctx: &egui::Context) {
         if let Some((id, path, rx)) = &self.strips.making {
             let made = match rx.try_recv() {
@@ -90,7 +90,7 @@ impl App {
             self.strips.done.insert(*id, (path.clone(), strip));
             self.strips.making = None;
         }
-        if self.playing.is_some() || self.importing > 0 {
+        if self.playing.is_some() || self.importing > 0 || self.recording_busy() || self.exporting() {
             return;
         }
         let done = &self.strips.done;

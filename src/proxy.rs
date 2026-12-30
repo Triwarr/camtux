@@ -335,6 +335,9 @@ fn prune_dir(d: &Path, max_age: Duration, max_bytes: u64) {
     let Ok(rd) = std::fs::read_dir(d) else { return };
     let mut keep: Vec<(SystemTime, u64, PathBuf)> = vec![];
     for e in rd.flatten() {
+        if !media::is_work_file(&e.file_name().to_string_lossy()) {
+            continue;
+        }
         let Ok(m) = e.metadata() else { continue };
         let t = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let age = t.elapsed().unwrap_or_default();
@@ -442,16 +445,19 @@ mod tests {
             let f = std::fs::File::options().write(true).open(d.join(n)).unwrap();
             f.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
         };
-        mk("new.mp4", 10);
-        mk("mid.mp4", 100);
-        mk("older.mp4", 200);
-        mk("ancient.mp4", 5000);
-        mk("dead.1.part", 4000);
-        mk("live.2.part", 5);
+        mk("a1b2c3d4e5f60001.v3.mp4", 10);
+        mk("a1b2c3d4e5f60002.v3.mp4", 100);
+        mk("a1b2c3d4e5f60003.v3.mp4", 200);
+        mk("a1b2c3d4e5f60004.v3.mp4", 5000);
+        mk("a1b2c3d4e5f60005.v3.1.part", 4000);
+        mk("a1b2c3d4e5f60006.v3.2.part", 5);
+        // (somebody else's: it stays, however old)
+        mk("preview.mov", 9000);
         prune_dir(&d, Duration::from_secs(4500), 2500);
         let left = |n: &str| d.join(n).exists();
-        assert!(left("new.mp4") && left("mid.mp4") && left("live.2.part"));
-        assert!(!left("older.mp4") && !left("ancient.mp4") && !left("dead.1.part"));
+        assert!(left("a1b2c3d4e5f60001.v3.mp4") && left("a1b2c3d4e5f60002.v3.mp4") && left("a1b2c3d4e5f60006.v3.2.part"));
+        assert!(!left("a1b2c3d4e5f60003.v3.mp4") && !left("a1b2c3d4e5f60004.v3.mp4") && !left("a1b2c3d4e5f60005.v3.1.part"));
+        assert!(left("preview.mov"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

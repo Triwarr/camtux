@@ -49,7 +49,17 @@ fn tidy(name: &str) -> String {
 impl<T: Keep> Presets<T> {
     pub(super) fn load() -> Self {
         let f = file(T::FILE).filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() < 1 << 20));
-        let mut p: Self = f.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let text = f.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+        let all: Option<serde_json::Value> = text.as_ref().and_then(|s| serde_json::from_str(s).ok());
+        // (one that can't be read doesn't take the others with it)
+        let list = all.as_ref().and_then(|v| v["list"].as_array());
+        let good: Vec<Preset<T>> = list.into_iter().flatten().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
+        if let (Some(f), Some(_)) = (&f, &text)
+            && list.is_none_or(|l| l.len() != good.len())
+        {
+            let _ = std::fs::copy(f, f.with_extension("json.unreadable"));
+        }
+        let mut p = Self { list: good, last: all.as_ref().and_then(|v| v["last"].as_str()).map(str::to_string) };
         p.list.truncate(200);
         p.list.iter_mut().for_each(|x| x.settings.tidy());
         p
@@ -234,9 +244,12 @@ pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, n
                         *naming = Some(Naming { of: Some(n.clone()), name: n.clone(), fresh: true });
                     }
                     ui.separator();
-                    if ui.button(RichText::new(format!("Delete \"{n}\"")).color(REC_RED)).clicked() {
-                        row.said = told(kept.remove(&n), format!("Deleted the preset \"{n}\""));
-                    }
+                    // (there is no way back: a second click)
+                    ui.menu_button(RichText::new(format!("Delete \"{n}\"")).color(REC_RED), |ui| {
+                        if ui.button("Yes, delete it").clicked() {
+                            row.said = told(kept.remove(&n), format!("Deleted the preset \"{n}\""));
+                        }
+                    });
                 })
                 .response
                 .on_hover_text("Update, rename or delete this preset, or save a new one");
@@ -356,6 +369,13 @@ mod tests {
         p.remove("Full HD").unwrap();
         assert_eq!(Presets::<RecordSettings>::load().list.len(), 1);
         assert_eq!(p.now(&s), None);
+        // one damaged entry: the others stay, and the file is kept aside
+        let f = d.join("recording-presets.json");
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        v["list"].as_array_mut().unwrap().insert(0, serde_json::json!({ "name": "bad", "settings": { "fps": "many" } }));
+        std::fs::write(&f, v.to_string()).unwrap();
+        assert_eq!(Presets::<RecordSettings>::load().list.len(), 1);
+        assert!(std::fs::read_to_string(d.join("recording-presets.json.unreadable")).unwrap().contains("many"));
         std::fs::write(d.join("recording-presets.json"), "not json").unwrap();
         assert!(Presets::<RecordSettings>::load().list.is_empty());
         crate::extras::STATE_OVERRIDE.with(|o| *o.borrow_mut() = None);

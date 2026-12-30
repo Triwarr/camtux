@@ -573,6 +573,11 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, mut plan
         match crate::system::spawn_tied((p.make)(&f, false)) {
             Ok(c) => procs.push(Proc::new(Some(p.source), c, Stop::Quit, Some(f), Some(p.make))),
             Err(e) if p.source == Source::Screen => {
+                // (the sound runs already)
+                for p in &mut procs {
+                    let _ = p.child.kill();
+                    let _ = p.child.wait();
+                }
                 let _ = std::fs::remove_dir_all(&dir);
                 anyhow::bail!("ffmpeg could not be started: {e}");
             }

@@ -776,7 +776,7 @@ impl App {
                     None => (None, false),
                 },
                 DragNew::Effect(e) => match hit(self, p).and_then(|(ti, id, _)| Some((ti, id, self.project.clip(id)?))) {
-                    Some((ti, id, c)) => (Some((c.start, c.end(), ti)), self.effect_refused(*e, id).is_none()),
+                    Some((ti, id, c)) => (Some((c.start, c.end(), ti)), self.effect_for(*e, id).iter().any(|i| self.effect_refused(*e, *i).is_none())),
                     None => (None, false),
                 },
                 DragNew::Asset(a) => {
@@ -1443,10 +1443,12 @@ impl App {
                 let h = body.height() - 4.0;
                 let sz = tex.resolution_vec2();
                 let w = h * sz.x / sz.y.max(1.0);
-                if cr.width() > w + 30.0 {
-                    let r = Rect::from_min_size(pos2(cr.left() + 2.0, body.top() + 2.0), vec2(w, h));
-                    thumb = w + 2.0;
-                    inner.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.linear_multiply(alpha));
+                // (its middle, when there is less room)
+                let part = ((cr.width() - 4.0) / w).min(1.0);
+                if w * part > 12.0 {
+                    let r = Rect::from_min_size(pos2(cr.left() + 2.0, body.top() + 2.0), vec2(w * part, h));
+                    thumb = w * part + 2.0;
+                    inner.image(tex.id(), r, Rect::from_min_max(pos2(0.5 - part / 2.0, 0.0), pos2(0.5 + part / 2.0, 1.0)), Color32::WHITE.linear_multiply(alpha));
                 }
             }
         // waveform

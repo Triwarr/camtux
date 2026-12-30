@@ -140,7 +140,7 @@ They were moved or renamed. Right-click the file under **Media** and choose **Lo
 <details>
 <summary><b>Can I make an upright video for TikTok or Shorts?</b></summary>
 
-Yes: **Export**, then **Vertical 9:16** at the top, makes one of the video you have. To edit upright from the start, click the size at the top right and choose **Vertical**. More: [Export a video](7-export-save/export.md), [Upright, square or 4K](3-edit/project-size.md)
+Yes: **Export**, then **Vertical 9:16 (TikTok)** at the top, makes one of the video you have. To edit upright from the start, click the size at the top right and choose **Vertical**. More: [Export a video](7-export-save/export.md), [Upright, square or 4K](3-edit/project-size.md)
 
 </details>
 

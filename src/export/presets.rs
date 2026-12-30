@@ -36,7 +36,7 @@ impl Preset {
             Preset::YouTube4K => "YouTube 4K",
             Preset::Discord10 => "Discord 10 MB",
             Preset::Discord25 => "Discord 25 MB",
-            Preset::Vertical => "Vertical 9:16",
+            Preset::Vertical => "Vertical 9:16 (TikTok)",
         }
     }
     /// The most it may be, in bytes.

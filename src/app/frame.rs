@@ -76,6 +76,7 @@ impl eframe::App for App {
                 self.status = "Finishing the recording before closing…".into();
                 match self.rec_state {
                     RecState::Countdown(_) => {
+                        record::rest();
                         self.rec_state = RecState::Idle;
                     }
                     RecState::Recording(_) => self.stop_recording(),
@@ -124,7 +125,7 @@ impl eframe::App for App {
                     "settings" => self.settings = Some(settings::Page::General),
                     // (a number still being typed counts first; a window that
                     // has to be answered comes first, too)
-                    id if !self.modal_open() => {
+                    id if !self.modal_open() && self.guide.is_none() => {
                         if let Some(f) = ctx.memory(|m| m.focused()) {
                             ctx.memory_mut(|m| m.surrender_focus(f));
                         }

@@ -26,6 +26,13 @@
   show. Before, they only followed videos
 - The Zoom panel says when the last zoom stays until the end of the video
 
+**Fixed**
+- The first recording changed a project size you had chosen yourself, Vertical for example
+- A sound effect you click while a recording's picture is selected goes to its sound, instead of being refused
+- The small pictures along the clips are made when CamTux has nothing better to do: never during a recording or an export
+- If the screen can't be recorded, the microphone is let go at once
+- One damaged preset no longer takes the others with it
+
 ## 0.18.0 — 2026-12-30
 
 **Many clips at once, and a lot that first-time users tripped over.** Two people who had never seen CamTux made a video
