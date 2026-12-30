@@ -199,16 +199,11 @@ impl App {
                 let (pw, ph) = (self.project.width as f32, self.project.height as f32);
                 let slot = self.project.slot().is_some();
                 let picture = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| self.has_picture(c));
+                if picture {
+                    self.export_presets_ui(ui);
+                    ui.separator();
+                }
                 let d = self.export_dialog.as_mut().unwrap();
-                ui.label(RichText::new("Ready-made").weak().small());
-                ui.add_enabled_ui(picture, |ui| ui.horizontal_wrapped(|ui| {
-                    ui.set_max_width(430.0);
-                    ui.selectable_value(&mut d.preset, None, "My own settings");
-                    for p in export::Preset::ALL {
-                        ui.selectable_value(&mut d.preset, Some(p), p.label());
-                    }
-                }));
-                ui.separator();
                 let ready = d.preset;
                 if let Some(p) = ready {
                     self.preset_ui(ui, p);
@@ -229,6 +224,7 @@ impl App {
                 });
                 ui.separator();
                 match d.kind {
+                    0 if d.fit_mb > 0 => {}
                     0 | 1 => {
                         ui.horizontal(|ui| {
                             ui.label("Better picture");
@@ -255,7 +251,11 @@ impl App {
                         ui.label(RichText::new("16-bit PCM, 48 kHz stereo").weak());
                     }
                 }
-                if d.kind <= 2 {
+                if d.kind == 0 {
+                    self.fit_ui(ui);
+                }
+                let d = self.export_dialog.as_mut().unwrap();
+                if d.kind <= 2 && !(d.kind == 0 && d.fit_mb > 0) {
                     ui.horizontal(|ui| {
                         ui.label("Size");
                         // (a GIF of a whole big picture would be enormous)
@@ -268,9 +268,27 @@ impl App {
                         if !sizes.iter().any(|s| s.0 == *scale) {
                             *scale = if d.kind == 2 { 0.5 } else { 1.0 };
                         }
+                        let mut part = false;
                         for (f, l) in sizes {
-                            ui.selectable_value(scale, *f, *l);
+                            if ui.selectable_label(*scale == *f && (d.kind == 2 || d.short.is_none()), *l).clicked() {
+                                *scale = *f;
+                                part = true;
+                            }
                         }
+                        if part {
+                            d.short = None;
+                        }
+                        if d.kind != 2 {
+                            // (for every project the same, so good for a preset)
+                            let name = |s: Option<u32>| s.map_or("other…".to_string(), |s| if s == 2160 { "4K".into() } else { format!("{s}p") });
+                            let r = egui::ComboBox::from_id_salt("short").width(74.0).selected_text(name(d.short)).show_ui(ui, |ui| {
+                                for s in [2160, 1440, 1080, 720, 480, 360] {
+                                    ui.selectable_value(&mut d.short, Some(s), name(Some(s)));
+                                }
+                            });
+                            r.response.on_hover_text("The same height whatever size your project has. Handy in a preset.");
+                        }
+                        let scale = &d.size(&self.project);
                         // (as run_export works it out: only videos need even sizes)
                         let w = (pw * *scale).round().max(16.0);
                         let (w, h) = (w, (w as f64 * ph as f64 / pw as f64).round().max(2.0) as f32);
@@ -289,9 +307,9 @@ impl App {
                     });
                 }
                 }
-                let h264 = match d.preset {
-                    Some(p) => p.limit().is_none(),
-                    None => d.kind == 0,
+                let h264 = match self.export_dialog.as_ref().unwrap() {
+                    d if d.preset.is_none() => d.kind == 0 && d.fit_mb == 0,
+                    d => d.preset.is_some_and(|p| p.limit().is_none()),
                 };
                 if h264 {
                     self.engine_ui(ui);
@@ -327,6 +345,7 @@ impl App {
                 self.export_dialog = None;
             }
         }
+        self.settings_window(ctx);
         self.exports_window(ctx);
         // closing while an export is being made
         if self.quit_export {

@@ -266,14 +266,14 @@ impl App {
             // them, just their icons)
             let words = ui.available_width() > if self.range.is_some() { 1420.0 } else { 800.0 };
             let there = self.project.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).any(|c| c.start < self.playhead - 1e-6 && c.end() > self.playhead + 1e-6);
-            if ui.add_enabled(there, egui::Button::new(if words { "✂ Split" } else { "✂" })).on_hover_text(crate::system::keys("Split the selected clip at the playhead; without one, every clip there (S)")).on_disabled_hover_text("Put the playhead on a clip first").clicked() {
+            if ui.add_enabled(there, egui::Button::new(if words { "✂ Split" } else { "✂" })).on_hover_text(crate::keymap::hint("Split the selected clip at the playhead; without one, every clip there ({split})")).on_disabled_hover_text("Put the playhead on a clip first").clicked() {
                 self.split_at_playhead();
             }
             let chosen = self.selected.is_some() || self.range.is_some() || self.selected_zoom.is_some();
-            if ui.add_enabled(chosen, egui::Button::new(if words { "🗑 Delete" } else { "🗑" })).on_hover_text(crate::system::keys("Delete what is selected (Del). Shift+Del closes the gap as well.")).on_disabled_hover_text("Select a clip or a range first").clicked() {
+            if ui.add_enabled(chosen, egui::Button::new(if words { "🗑 Delete" } else { "🗑" })).on_hover_text(crate::keymap::hint("Delete what is selected ({delete}). {rippledel} closes the gap as well.")).on_disabled_hover_text("Select a clip or a range first").clicked() {
                 self.delete_selection();
             }
-            if ui.add_enabled(chosen, egui::Button::new(if words { "⇤ Delete + close gap" } else { "⇤" })).on_hover_text(crate::system::keys("Delete what is selected, and what comes after moves up (Shift+Del)")).on_disabled_hover_text("Select a clip or a range first").clicked() {
+            if ui.add_enabled(chosen, egui::Button::new(if words { "⇤ Delete + close gap" } else { "⇤" })).on_hover_text(crate::keymap::hint("Delete what is selected, and what comes after moves up ({rippledel})")).on_disabled_hover_text("Select a clip or a range first").clicked() {
                 self.ripple_delete_selection();
             }
             ui.separator();
@@ -303,20 +303,20 @@ impl App {
                 self.project.add_track();
             }
             ui.toggle_value(&mut self.snapping, "🧲 Snap").on_hover_text("Clips snap to each other and to the playhead");
-            if ui.button("⚑ Marker").on_hover_text("Add a marker at the playhead (M)").clicked() {
+            if ui.button("⚑ Marker").on_hover_text(crate::keymap::hint("Add a marker at the playhead ({marker})")).clicked() {
                 self.add_marker();
             }
             self.help_mark(ui, "3-edit/cut");
             ui.separator();
             if let Some((a, b)) = self.range {
                 ui.label(RichText::new(format!("Selection {} – {}  ({})", fmt_time(a), fmt_time(b), fmt_time(b - a))).color(ACCENT));
-                if ui.button("✂ Cut out").on_hover_text(crate::system::keys("Remove the selection and close the gap (Ctrl+X)")).clicked() {
+                if ui.button("✂ Cut out").on_hover_text(crate::keymap::hint("Remove the selection and close the gap ({cut})")).clicked() {
                     self.ripple_cut_range();
                 }
                 if ui.button("Delete (keep gap)").clicked() {
                     self.delete_selection();
                 }
-                if ui.button("▶ Play").on_hover_text(crate::system::keys("Play the selection (Shift+Space)")).clicked() {
+                if ui.button("▶ Play").on_hover_text(crate::keymap::hint("Play the selection ({playsel})")).clicked() {
                     self.play_selection();
                 }
                 if ui.button("🔇 Silence").on_hover_text("Mute the sound in the selection, keep the picture").clicked() {
@@ -1186,24 +1186,24 @@ impl App {
             let gap = self.tl_menu.and_then(|(ti, t)| Some((ti, self.project.gap_at(ti, t)?)));
             let mut act: Option<&str> = None;
             let mut item = |ui: &mut egui::Ui, text: &str, key: &str, name: &'static str, on: bool| {
-                if ui.add_enabled(on, egui::Button::new(text).shortcut_text(crate::system::keys(key))).clicked() {
+                if ui.add_enabled(on, egui::Button::new(text).shortcut_text(if crate::keymap::action(key).is_some() { crate::keymap::shown(key) } else { crate::system::keys(key) })).clicked() {
                     act = Some(name);
                     ui.close();
                 }
             };
             let locked = self.selected.is_some_and(|id| self.project.is_locked(id));
             if self.range.is_some() {
-                item(ui, "Cut out and close the gap", "Ctrl+X", "cut", true);
-                item(ui, "Delete, leave a gap", "Del", "delrange", true);
+                item(ui, "Cut out and close the gap", "cut", "cut", true);
+                item(ui, "Delete, leave a gap", "delete", "delrange", true);
                 item(ui, "Silence", "", "silence", true);
-                item(ui, "Play", "Shift+Space", "play", true);
+                item(ui, "Play", "playsel", "play", true);
                 item(ui, "Let go of the selection", "Esc", "norange", true);
             } else if self.selected.is_some() {
-                item(ui, "Split at playhead", "S", "split", !locked);
-                item(ui, "Cut", "Ctrl+X", "cut", !locked);
-                item(ui, "Copy", "Ctrl+C", "copy", true);
-                item(ui, "Paste at playhead", "Ctrl+V", "paste", !self.clipboard.is_empty());
-                item(ui, "Duplicate", "Ctrl+D", "dup", true);
+                item(ui, "Split at playhead", "split", "split", !locked);
+                item(ui, "Cut", "cut", "cut", !locked);
+                item(ui, "Copy", "copy", "copy", true);
+                item(ui, "Paste at playhead", "paste", "paste", !self.clipboard.is_empty());
+                item(ui, "Duplicate", "dup", "dup", true);
                 let both = self.selected.and_then(|id| self.project.clip(id)).is_some_and(|c| !c.mute_audio && !c.hide_video && c.media_id().and_then(|m| self.project.media(m)).is_some_and(|m| m.has_audio && m.kind == MediaKind::Video));
                 item(ui, "Separate video and audio", "", "separate", !locked && both);
                 if self.selected.is_some_and(|id| !self.project.linked(id).is_empty()) {
@@ -1212,25 +1212,25 @@ impl App {
                 if self.selected.is_some_and(|id| !self.moves_alone(id) && (!self.project.linked(id).is_empty() || !self.project.grouped(id).is_empty())) {
                     item(ui, "Select only this one", "Alt+click", "alone", true);
                 }
-                item(ui, "Group", "Ctrl+G", "group", self.several());
+                item(ui, "Group", "group", "group", self.several());
                 if self.selection().iter().any(|id| self.project.clip(*id).is_some_and(|c| c.group != 0)) {
-                    item(ui, "Ungroup", "Ctrl+Shift+G", "ungroup", true);
+                    item(ui, "Ungroup", "ungroup", "ungroup", true);
                 }
-                item(ui, "Select what comes after on this track", "Shift+→", "after", true);
-                item(ui, "Select what comes after on all tracks", "Ctrl+Shift+→", "after-all", true);
+                item(ui, "Select what comes after on this track", "after", "after", true);
+                item(ui, "Select what comes after on all tracks", "after-all", "after-all", true);
                 ui.separator();
-                item(ui, "Delete", "Del", "delete", !locked);
-                item(ui, "Delete and close the gap", "Shift+Del", "rippledel", !locked);
+                item(ui, "Delete", "delete", "delete", !locked);
+                item(ui, "Delete and close the gap", "rippledel", "rippledel", !locked);
             } else {
                 if gap.is_some_and(|(ti, _)| !self.project.tracks[ti].locked) {
                     item(ui, "Close this gap", "", "gap", true);
                     ui.separator();
                 }
-                item(ui, "Paste at playhead", "Ctrl+V", "paste", !self.clipboard.is_empty());
-                item(ui, "Split everything at playhead", "S", "split", true);
-                item(ui, "Select everything", "Ctrl+A", "all", true);
-                item(ui, "Select what comes after the playhead", "Ctrl+Shift+→", "after-all", true);
-                item(ui, "Add marker at playhead", "M", "marker", true);
+                item(ui, "Paste at playhead", "paste", "paste", !self.clipboard.is_empty());
+                item(ui, "Split everything at playhead", "split", "split", true);
+                item(ui, "Select everything", "all", "all", true);
+                item(ui, "Select what comes after the playhead", "after-all", "after-all", true);
+                item(ui, "Add marker at playhead", "marker", "marker", true);
             }
             let ctx = ui.ctx().clone();
             match act {

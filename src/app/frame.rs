@@ -107,6 +107,9 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         {
             for w in std::mem::take(&mut self.mac_menu) {
+                if self.chose_in_menu(w) {
+                    continue;
+                }
                 match w {
                     "toggle" => self.toggle_recording(),
                     "shortcuts" => self.show_shortcuts = true,
@@ -118,6 +121,15 @@ impl eframe::App for App {
                     "report" => crate::links::report(false),
                     "log" => self.save_log(),
                     "pack" => self.pack_dialog(),
+                    "settings" => self.settings = Some(settings::Page::General),
+                    // (a number still being typed counts first; a window that
+                    // has to be answered comes first, too)
+                    id if !self.modal_open() => {
+                        if let Some(f) = ctx.memory(|m| m.focused()) {
+                            ctx.memory_mut(|m| m.surrender_focus(f));
+                        }
+                        self.after_typing = Some(id);
+                    }
                     _ => {}
                 }
             }
@@ -161,7 +173,7 @@ impl eframe::App for App {
         self.autosave_tick();
         if self.dirty() {
             // (also when nothing moves: the last change must be saved too)
-            ctx.request_repaint_after(std::time::Duration::from_secs(crate::extras::AUTOSAVE_SECS + 1).saturating_sub(self.last_autosave.elapsed()).max(std::time::Duration::from_secs(1)));
+            ctx.request_repaint_after(std::time::Duration::from_secs(self.autosave_secs() + 1).saturating_sub(self.last_autosave.elapsed()).max(std::time::Duration::from_secs(1)));
         }
         if self.jobs.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));

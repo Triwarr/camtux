@@ -816,7 +816,7 @@ impl App {
             let pause = if crate::system::pause_key_works() { format!(" {} pauses.", crate::system::keys(crate::system::PAUSE_KEY)) } else { String::new() };
             ui.label(RichText::new(format!("Stop with the red button, or with {} in any program.{pause}", crate::system::keys(crate::system::HOTKEY))).small().weak());
         } else {
-            ui.label(RichText::new("Stop with the red button or Ctrl+R in CamTux. To stop from any program, bind this command to a key in your desktop's settings:").small().weak());
+            ui.label(RichText::new(crate::keymap::hint("Stop with the red button or {record} in CamTux. To stop from any program, bind this command to a key in your desktop's settings:")).small().weak());
             ui.horizontal(|ui| {
                 let c = toggle_command();
                 ui.label(RichText::new(&c).small().monospace());

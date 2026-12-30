@@ -11,6 +11,13 @@ pub struct ExportDialog {
     pub scale: f32,
     #[serde(default = "half")]
     pub gif_scale: f32,
+    /// A video this high (or wide, for a tall one), whatever the project is;
+    /// instead of `scale`.
+    #[serde(default)]
+    pub short: Option<u32>,
+    /// MP4: no larger than this many megabytes. 0: as large as it gets.
+    #[serde(default)]
+    pub fit_mb: u32,
     pub only_range: bool,
     pub normalize: bool,
     pub lufs: f32,
@@ -37,8 +44,16 @@ pub const EXPORT_KINDS: [&str; 8] = ["MP4", "WebM", "GIF", "MP3", "M4A", "OGG", 
 pub const EXPORT_MP3: usize = 3;
 
 impl ExportDialog {
+    /// How large a video of this project gets (1: as it is).
+    pub fn size(&self, p: &Project) -> f32 {
+        match self.kind {
+            2 => self.gif_scale,
+            _ => self.short.map_or(self.scale, |s| s as f32 / p.width.min(p.height).max(1) as f32),
+        }
+    }
     pub fn kind(&self) -> ExportKind {
         match self.kind {
+            0 if self.fit_mb > 0 => ExportKind::Fit { bytes: self.fit_mb as u64 * 1_000_000 },
             0 => ExportKind::Mp4 { crf: self.crf },
             1 => ExportKind::WebM { crf: self.crf + 12 },
             2 => ExportKind::Gif { fps: self.gif_fps },
@@ -60,7 +75,63 @@ pub struct TallShot {
     tex: Option<egui::TextureHandle>,
 }
 
+/// What comes of a video that has to stay under so many bytes.
+fn fits(ui: &mut egui::Ui, p: &Project, secs: f64, bytes: u64) {
+    let weak = |ui: &mut egui::Ui, s: String| {
+        ui.label(RichText::new(s).weak());
+    };
+    match export::squeeze(p, secs, bytes) {
+        Some(s) => {
+            ui.label(format!("{} × {}, {} frames per second, {} kbit/s", s.w, s.h, s.fps, s.video_kbps + s.audio_kbps));
+            weak(ui, format!("Worked out for {}, so that it stays under {} MB. It is encoded twice to look its best, which takes a little longer.", fmt_time(secs), bytes / 1_000_000));
+            if s.video_kbps < 350 {
+                weak(ui, "That is little for so long a video: small letters may be hard to read. A shorter part looks better.".into());
+            }
+        }
+        None => {
+            ui.label(RichText::new(format!("{} is too long for {} MB: at most about {:.0} minutes fit.", fmt_time(secs), bytes / 1_000_000, (export::longest(bytes) / 60.0).floor())).color(REC_RED));
+            weak(ui, "Select a part on the timeline and export only that, or choose another size.".into());
+        }
+    }
+}
+
 impl App {
+    /// The first row of the export window: what CamTux brings, and people's
+    /// own.
+    pub(super) fn export_presets_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &self.export_dialog else { return };
+        let mut others = vec![("My own settings", d.preset.is_none())];
+        others.extend(export::Preset::ALL.map(|p| (p.label(), d.preset == Some(p))));
+        let r = presets::row(ui, "export-preset", &mut self.export_presets, &mut self.export_naming, d, &others, "For the school website");
+        self.presets_said(r.said);
+        let Some(d) = &mut self.export_dialog else { return };
+        if let Some(i) = r.other {
+            d.preset = i.checked_sub(1).map(|i| export::Preset::ALL[i]);
+            self.export_presets.leave();
+        } else if let Some(n) = r.wear {
+            self.export_presets.apply(&n, d);
+        }
+    }
+
+    /// No larger than…
+    pub(super) fn fit_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &mut self.export_dialog else { return };
+        ui.horizontal(|ui| {
+            let mut on = d.fit_mb > 0;
+            if ui.checkbox(&mut on, "No larger than").on_hover_text("For places that refuse larger files: mail, a school's website, a chat").changed() {
+                d.fit_mb = if on { 25 } else { 0 };
+            }
+            if on {
+                ui.add(theme::num(&mut d.fit_mb).range(1..=100_000).suffix(" MB").update_while_editing(false));
+            }
+        });
+        if d.fit_mb > 0 {
+            let p = &self.project;
+            let secs = if d.only_range { self.range.map_or(p.duration(), |r| r.1 - r.0) } else { p.duration() };
+            fits(ui, p, secs, d.fit_mb as u64 * 1_000_000);
+        }
+    }
+
     /// How the video looks as a tall one, at the playhead.
     fn tall_shot(&mut self, ui: &mut egui::Ui, f: export::Framing) {
         const SIZE: egui::Vec2 = egui::vec2(135.0, 240.0);
@@ -122,22 +193,7 @@ impl App {
                     weak(ui, format!("Your project is {} × {}: texts and shapes get sharper, recordings only larger. (YouTube shows 4K videos in better quality.)", p.width, p.height));
                 }
             }
-            export::Preset::Discord10 | export::Preset::Discord25 => {
-                let bytes = ready.limit().unwrap_or(0);
-                match export::squeeze(p, secs, bytes) {
-                    Some(s) => {
-                        ui.label(format!("{} × {}, {} frames per second, {} kbit/s", s.w, s.h, s.fps, s.video_kbps + s.audio_kbps));
-                        weak(ui, format!("Worked out for {}, so that it stays under {} MB. It is encoded twice to look its best, which takes a little longer.", fmt_time(secs), bytes / 1_000_000));
-                        if s.video_kbps < 350 {
-                            weak(ui, "That is little for so long a video: small letters may be hard to read. A shorter part looks better.".into());
-                        }
-                    }
-                    None => {
-                        ui.label(RichText::new(format!("{} is too long for {} MB: at most about {:.0} minutes fit.", fmt_time(secs), bytes / 1_000_000, (export::longest(bytes) / 60.0).floor())).color(REC_RED));
-                        weak(ui, "Select a part on the timeline and export only that, or choose another size.".into());
-                    }
-                }
-            }
+            export::Preset::Discord10 | export::Preset::Discord25 => fits(ui, p, secs, ready.limit().unwrap_or(0)),
             export::Preset::Vertical => {
                 let tall = p.width as f32 / p.height as f32 <= 0.57;
                 ui.horizontal_top(|ui| {
@@ -205,6 +261,8 @@ impl App {
             gif_fps: 12,
             scale: 1.0,
             gif_scale: 0.5,
+            short: None,
+            fit_mb: 0,
             only_range: false,
             normalize: false,
             lufs: -14.0,

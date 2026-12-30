@@ -14,6 +14,7 @@ mod export;
 mod extras;
 mod guide;
 mod help;
+mod keymap;
 mod keys;
 mod library;
 mod links;
@@ -91,7 +92,7 @@ fn keep_crash_notes() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         use std::io::Write;
-        let f = media::cache_dir().join("crash.log");
+        let f = media::system_cache_dir().join("crash.log");
         let big = std::fs::metadata(&f).is_ok_and(|m| m.len() > 1 << 20);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(f) {
             let _ = writeln!(f, "{} CamTux {}: {i}\n{}", system::stamp(), env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
@@ -215,7 +216,17 @@ fn main() -> eframe::Result {
         unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
     }
 
+    let mut settings = app::Settings::load();
+    keymap::set(std::mem::take(&mut settings.keys));
+    // (the working files have another folder now: nobody needs the old ones)
+    let old = settings.cache_left.take_if(|d| *d != media::cache_dir());
+    if old.is_some() {
+        app::Settings { keys: keymap::chosen(), ..settings }.save();
+    }
     std::thread::spawn(|| {
+        if let Some(d) = old {
+            media::clear_cache(&d);
+        }
         media::prune_peaks_cache();
         media::prune_work_files();
     });

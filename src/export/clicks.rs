@@ -48,12 +48,8 @@ pub fn clicks_dir() -> std::path::PathBuf {
     if let Some(d) = CACHE_OVERRIDE.with(|c| c.borrow().clone()) {
         return d.join("camtux").join("clicks");
     }
-    std::env::var_os("CAMTUX_CACHE_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(dirs::cache_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("camtux")
-        .join("clicks")
+    let cache = std::env::var_os("CAMTUX_CACHE_DIR").map_or_else(media::cache_dir, |d| std::path::PathBuf::from(d).join("camtux"));
+    cache.join("clicks")
 }
 
 /// Is this one of the click sounds CamTux has made?

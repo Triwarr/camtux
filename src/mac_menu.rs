@@ -33,26 +33,71 @@ fn choose(c: Chosen) {
 
 const SHIFT: u64 = 1 << 17;
 const CONTROL: u64 = 1 << 18;
+const OPTION: u64 = 1 << 19;
 const COMMAND: u64 = 1 << 20;
 
 /// The editor's own entries: label, key, with Shift, what it does.
 type Entry = (&'static str, &'static str, bool, Chosen);
 const LINE: Entry = ("", "", false, Chosen::Do(""));
 
+// (their keys are the ones of `keymap`, which people can change)
 const FILE: &[Entry] = &[
-    ("New Project", "n", false, Chosen::Press(Key::N, false)),
-    ("Open Project…", "o", false, Chosen::Press(Key::O, false)),
+    ("New Project", "", false, Chosen::Do("new")),
+    ("Open Project…", "", false, Chosen::Do("open")),
     LINE,
-    ("Save", "s", false, Chosen::Press(Key::S, false)),
-    ("Save As…", "s", true, Chosen::Press(Key::S, true)),
+    ("Save", "", false, Chosen::Do("save")),
+    ("Save As…", "", false, Chosen::Do("saveas")),
     ("Save a Copy with All Media…", "", false, Chosen::Do("pack")),
     LINE,
-    ("Import Media…", "i", false, Chosen::Press(Key::I, false)),
-    ("Export…", "e", false, Chosen::Press(Key::E, false)),
+    ("Import Media…", "", false, Chosen::Do("import")),
+    ("Export…", "", false, Chosen::Do("export")),
 ];
-const RECORD: &[Entry] = &[("New Recording…", "r", false, Chosen::Press(Key::R, false)), ("Start or Stop Recording", "2", true, Chosen::Do("toggle"))];
+const RECORD: &[Entry] = &[("New Recording…", "", false, Chosen::Do("record")), ("Start or Stop Recording", "2", true, Chosen::Do("toggle"))];
+const APP: &[Entry] = &[("Settings…", ",", false, Chosen::Do("settings"))];
 const HELP: &[Entry] = &[("Keyboard Shortcuts", "", false, Chosen::Do("shortcuts")), ("User Guide", "", false, Chosen::Do("guide")), ("Enable or Disable Tutorial", "", false, Chosen::Do("tutorial")), ("Report a Problem or Idea…", "", false, Chosen::Do("report")), ("Save Log for a Report…", "", false, Chosen::Do("log")), LINE, ("What’s New", "", false, Chosen::Do("changelog")), ("Check for Updates…", "", false, Chosen::Do("update")), LINE, ("About CamTux", "", false, Chosen::Do("about"))];
-const OWN: [&[Entry]; 3] = [FILE, RECORD, HELP];
+const OWN: [&[Entry]; 4] = [FILE, RECORD, HELP, APP];
+
+/// The key of an entry and what goes with it. (Only letters and digits: for
+/// the others the menu shows none, and the editor gets the key itself.)
+fn key_of(e: &Entry) -> (String, u64) {
+    let Chosen::Do(id) = e.3 else { return (e.1.into(), COMMAND) };
+    if crate::keymap::action(id).is_none() {
+        return (e.1.into(), COMMAND | if e.2 { SHIFT } else { 0 });
+    }
+    let b = crate::keymap::of(id).into_iter().find(|b| b.mods.command && b.key.name().len() == 1);
+    b.map_or((String::new(), 0), |b| (b.key.name().to_lowercase(), COMMAND | if b.mods.shift { SHIFT } else { 0 } | if b.mods.alt { OPTION } else { 0 }))
+}
+
+/// Other keys were chosen: the menus show them.
+pub fn show_keys() {
+    // SAFETY: on the main thread; documented queries, and only the entries
+    // made below have these numbers together with that action.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let bar: Option<Retained<AnyObject>> = msg_send![&*app, mainMenu];
+        let Some(bar) = bar else { return };
+        let menus: isize = msg_send![&*bar, numberOfItems];
+        for i in 0..menus {
+            let top: Retained<AnyObject> = msg_send![&*bar, itemAtIndex: i];
+            let sub: Option<Retained<AnyObject>> = msg_send![&*top, submenu];
+            let Some(sub) = sub else { continue };
+            let n: isize = msg_send![&*sub, numberOfItems];
+            for k in 0..n {
+                let it: Retained<AnyObject> = msg_send![&*sub, itemAtIndex: k];
+                let action: Option<Sel> = msg_send![&*it, action];
+                if action != Some(sel!(chosen:)) {
+                    continue;
+                }
+                let tag: isize = msg_send![&*it, tag];
+                let Some(e) = OWN.get(tag as usize / 100).and_then(|m| m.get(tag as usize % 100)) else { continue };
+                let (key, mods) = key_of(e);
+                let key = NSString::from_str(&key);
+                let _: () = msg_send![&*it, setKeyEquivalent: &*key];
+                let _: () = msg_send![&*it, setKeyEquivalentModifierMask: mods];
+            }
+        }
+    }
+}
 
 /// Is one of the Mac's own dialogs open? The editor waits for it.
 pub fn dialog() -> Option<Retained<AnyObject>> {
@@ -155,12 +200,14 @@ pub fn build() {
         let Some(bar) = bar else { return };
         let target: Retained<Menu> = msg_send![<Menu as objc2::ClassType>::class(), new];
         let own = |m: &AnyObject, n: usize| {
-            for (i, (label, key, shift, _)) in OWN[n].iter().enumerate() {
+            for (i, e) in OWN[n].iter().enumerate() {
+                let label = e.0;
                 if label.is_empty() {
                     line(m);
                     continue;
                 }
-                let it = add(m, label, Some(sel!(chosen:)), key, COMMAND | if *shift { SHIFT } else { 0 });
+                let (key, mods) = key_of(e);
+                let it = add(m, label, Some(sel!(chosen:)), &key, mods);
                 let _: () = msg_send![&*it, setTarget: &*target];
                 let _: () = msg_send![&*it, setTag: (n * 100 + i) as isize];
             }
@@ -175,6 +222,15 @@ pub fn build() {
                 let _: () = msg_send![&*i, setAction: sel!(chosen:)];
                 let _: () = msg_send![&*i, setTag: (2 * 100 + HELP.len() - 1) as isize];
             }
+            // "Settings…" right below it, as every Mac program has it
+            let it: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+            let (title, key) = (NSString::from_str(APP[0].0), NSString::from_str(APP[0].1));
+            let _: () = msg_send![&*it, setTitle: &*title];
+            let _: () = msg_send![&*it, setAction: sel!(chosen:)];
+            let _: () = msg_send![&*it, setTarget: &*target];
+            let _: () = msg_send![&*it, setTag: 300isize];
+            let _: () = msg_send![&*it, setKeyEquivalent: &*key];
+            let _: () = msg_send![&*sub, insertItem: &*it, atIndex: (n + 1).max(0)];
         }
         let put = |m: &AnyObject| {
             let i: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];

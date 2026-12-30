@@ -10,42 +10,43 @@ const REPO: &str = "https://github.com/Triwarr/camtux";
 /// "+", alternatives separated by a space; words after `~` are not keys.
 type Group = (&'static str, &'static [(&'static str, &'static str)]);
 
+/// `@split` is the key that does that now (see `keymap`).
 const LEFT: &[Group] = &[
     ("Playback", &[
-        ("Space", "Play / pause"),
-        ("Shift+Space", "Play the selection"),
-        ("J K L", "Back 5 s / stop / play"),
-        ("← →", "One frame back / forward"),
-        ("Home End", "Start / end"),
+        ("@play", "Play / pause"),
+        ("@playsel", "Play the selection"),
+        ("@jback @kstop @lplay", "Back 5 s / stop / play"),
+        ("@left @right", "One frame back / forward"),
+        ("@home @end", "Start / end"),
     ]),
     ("Recording", &[
-        ("Ctrl+R", "New recording, or stop"),
+        ("@record", "New recording, or stop"),
         (crate::system::HOTKEY, "Start / stop from any program"),
         (crate::system::PAUSE_KEY, "Pause, from any program"),
         ("Esc", "Cancel the countdown"),
     ]),
     ("Project", &[
-        ("Ctrl+N", "New"),
-        ("Ctrl+O", "Open"),
-        ("Ctrl+S", "Save"),
-        ("Ctrl+Shift+S", "Save as"),
-        ("Ctrl+I", "Import media"),
-        ("Ctrl+E", "Export"),
-        ("Ctrl+Q", "Quit"),
+        ("@new", "New"),
+        ("@open", "Open"),
+        ("@save", "Save"),
+        ("@saveas", "Save as"),
+        ("@import", "Import media"),
+        ("@export", "Export"),
+        ("@quit", "Quit"),
     ]),
 ];
 
 const RIGHT: &[Group] = &[
     ("Editing", &[
-        ("S", "Split at the playhead"),
-        ("Del", "Delete, leave a gap"),
-        ("Shift+Del", "Delete and close the gap"),
-        ("Ctrl+X", "Cut (a range: closes the gap)"),
-        ("Ctrl+C Ctrl+V", "Copy / paste"),
-        ("Ctrl+D", "Duplicate"),
-        ("Ctrl+G", "Group (with Shift: ungroup)"),
-        ("F", "Freeze the frame for 3 s"),
-        ("Ctrl+Z Ctrl+Y", "Undo / redo"),
+        ("@split", "Split at the playhead"),
+        ("@delete", "Delete, leave a gap"),
+        ("@rippledel", "Delete and close the gap"),
+        ("@cut", "Cut (a range: closes the gap)"),
+        ("@copy @paste", "Copy / paste"),
+        ("@dup", "Duplicate"),
+        ("@group @ungroup", "Group / ungroup"),
+        ("@freeze", "Freeze the frame for 3 s"),
+        ("@undo @redo", "Undo / redo"),
         ("Esc", "Deselect"),
     ]),
     ("Selecting clips", &[
@@ -53,17 +54,17 @@ const RIGHT: &[Group] = &[
         ("Shift+~click", "Everything up to there"),
         ("Alt+~click", "Only this one of a group"),
         ("~Drag an empty lane", "What is in the box"),
-        ("Ctrl+A", "Everything"),
-        ("Shift+→", "All after it on its track"),
-        ("Ctrl+Shift+→", "All after it, all tracks"),
+        ("@all", "Everything"),
+        ("@after", "All after it on its track"),
+        ("@after-all", "All after it, all tracks"),
         ("Shift+~drag a clip", "Push all that comes after along"),
     ]),
     ("Timeline", &[
         ("Ctrl+~wheel", "Zoom at the pointer"),
         ("~Wheel", "Move through time"),
         ("Shift+~drag the ruler", "Select a range"),
-        ("M", "Add a marker"),
-        ("[ ]", "Previous / next marker"),
+        ("@marker", "Add a marker"),
+        ("@prevmarker @nextmarker", "Previous / next marker"),
         ("~Double-click its line", "Volume point: add, remove"),
     ]),
 ];
@@ -83,8 +84,13 @@ fn key_cap(ui: &mut egui::Ui, key: &str) {
 
 /// Splits "Ctrl+Shift+S" and "Shift+~drag the ruler" into caps and words.
 fn parts(keys: &str) -> Vec<Vec<(String, bool)>> {
-    let mut v = split_keys(if cfg!(target_os = "macos") && keys == "Ctrl+Z Ctrl+Y" { "Ctrl+Z Shift+Ctrl+Z" } else if cfg!(target_os = "macos") && keys == "Ctrl+Shift+S" { "Shift+Ctrl+S" } else { keys });
+    let now: Vec<String> = keys.split(' ').map(|k| k.strip_prefix('@').map_or_else(|| k.to_string(), |id| crate::keymap::of(id).first().map_or("–".into(), |b| b.plain()))).collect();
+    let mut v = split_keys(&now.join(" "));
     if cfg!(target_os = "macos") {
+        // (there it is ⇧⌘S)
+        for k in v.iter_mut().filter(|k| k.len() > 2 && k[0].0 == "Ctrl" && k[1].0 == "Shift") {
+            k.swap(0, 1);
+        }
         for (k, _) in v.iter_mut().flatten().filter(|k| k.1) {
             *k = match k.as_str() {
                 "Ctrl" | "Cmd" => "⌘".into(),
@@ -110,7 +116,7 @@ fn split_keys(keys: &str) -> Vec<Vec<(String, bool)>> {
 }
 
 /// (Inside a layout that runs from right to left: the last key first.)
-fn keys(ui: &mut egui::Ui, text: &str) {
+pub fn keys(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, alt) in parts(text).into_iter().rev().enumerate() {
@@ -247,8 +253,12 @@ impl App {
         self.cut_off_window(ctx);
         if self.show_shortcuts {
             let mut open = true;
-            let room = ctx.content_rect().height() - 120.0;
+            let room = ctx.content_rect().height() - 150.0;
             egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                if ui.button("Choose other keys…").clicked() {
+                    self.settings = Some(crate::app::settings::Page::Keys);
+                    self.show_shortcuts = false;
+                }
                 egui::ScrollArea::vertical().max_height(room.max(200.0)).min_scrolled_height(room.max(200.0)).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         column(ui, LEFT);
@@ -257,7 +267,7 @@ impl App {
                     });
                 });
             });
-            self.show_shortcuts = open;
+            self.show_shortcuts &= open;
         }
         if self.show_about {
             let mut open = true;

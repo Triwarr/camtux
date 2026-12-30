@@ -373,7 +373,7 @@ impl App {
                     self.project.cut_range(*a, *b, true);
                 }
                 self.range = None;
-                self.status = format!("Removed {} silence{} ({:.1} s). Undo with {}.", v.len(), if v.len() == 1 { "" } else { "s" }, total, crate::system::keys("Ctrl+Z"));
+                self.status = format!("Removed {} silence{} ({:.1} s). {}", v.len(), if v.len() == 1 { "" } else { "s" }, total, crate::keymap::hint("Undo ({undo}) brings them back."));
             }
             Err(e) => self.error = Some(format!("Silence detection failed: {e}")),
         }

@@ -13,10 +13,10 @@ impl App {
             ui.menu_button("File", |ui| {
                 ui.set_min_width(230.0);
                 let busy = self.recording_busy();
-                if ui.add_enabled(!busy, egui::Button::new("New project").shortcut_text(crate::system::keys("Ctrl+N"))).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("New project").shortcut_text(crate::keymap::shown("new"))).clicked() {
                     self.request(Pending::New, &ctx);
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text(crate::system::keys("Ctrl+O"))).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Open project…").shortcut_text(crate::keymap::shown("open"))).clicked() {
                     self.request(Pending::Open, &ctx);
                 }
                 ui.add_enabled_ui(!busy, |ui| ui.menu_button("New from template", |ui| self.template_menu(ui, &ctx)));
@@ -35,10 +35,10 @@ impl App {
                         }
                     });
                 });
-                if ui.add(egui::Button::new("Save").shortcut_text(crate::system::keys("Ctrl+S"))).clicked() {
+                if ui.add(egui::Button::new("Save").shortcut_text(crate::keymap::shown("save"))).clicked() {
                     self.save(false);
                 }
-                if ui.add(egui::Button::new("Save as…").shortcut_text(crate::system::keys("Ctrl+Shift+S"))).clicked() {
+                if ui.add(egui::Button::new("Save as…").shortcut_text(crate::keymap::shown("saveas"))).clicked() {
                     self.save(true);
                 }
                 if ui.add_enabled(!busy, egui::Button::new("Save a copy with all media…")).on_hover_text("One file with the project and every video, sound and picture in it: as a backup, or to take to another computer").clicked() {
@@ -50,14 +50,17 @@ impl App {
                     self.template_dialog();
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Import media…").shortcut_text(crate::system::keys("Ctrl+I"))).clicked() {
+                if ui.add(egui::Button::new("Import media…").shortcut_text(crate::keymap::shown("import"))).clicked() {
                     self.import_dialog();
                 }
                 if ui.button("Project settings…").clicked() {
                     self.project_dialog = true;
                 }
+                if ui.button("Settings…").on_hover_text("Where files go, autosave, and the keyboard shortcuts").clicked() {
+                    self.settings = Some(settings::Page::General);
+                }
                 ui.separator();
-                if ui.add(egui::Button::new("Export…").shortcut_text(crate::system::keys("Ctrl+E"))).clicked() {
+                if ui.add(egui::Button::new("Export…").shortcut_text(crate::keymap::shown("export"))).clicked() {
                     self.open_export_dialog();
                 }
                 if ui.button("Export current frame as PNG…").clicked() {
@@ -70,65 +73,65 @@ impl App {
                     self.import_srt();
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Quit").shortcut_text(crate::system::keys("Ctrl+Q"))).clicked() {
+                if ui.add(egui::Button::new("Quit").shortcut_text(crate::keymap::shown("quit"))).clicked() {
                     self.request(Pending::Quit, &ctx);
                 }
             });
             ui.menu_button("Edit", |ui| {
                 ui.set_min_width(230.0);
-                if ui.add(egui::Button::new("Undo").shortcut_text(crate::system::keys("Ctrl+Z"))).clicked() {
+                if ui.add(egui::Button::new("Undo").shortcut_text(crate::keymap::shown("undo"))).clicked() {
                     self.undo();
                 }
-                if ui.add(egui::Button::new("Redo").shortcut_text(crate::system::keys("Ctrl+Y"))).clicked() {
+                if ui.add(egui::Button::new("Redo").shortcut_text(crate::keymap::shown("redo"))).clicked() {
                     self.redo();
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Split at playhead").shortcut_text(crate::system::keys("S"))).clicked() {
+                if ui.add(egui::Button::new("Split at playhead").shortcut_text(crate::keymap::shown("split"))).clicked() {
                     self.split_at_playhead();
                 }
-                if ui.add(egui::Button::new("Delete").shortcut_text(crate::system::keys("Del"))).clicked() {
+                if ui.add(egui::Button::new("Delete").shortcut_text(crate::keymap::shown("delete"))).clicked() {
                     self.delete_selection();
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text(crate::system::keys("Ctrl+D"))).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text(crate::keymap::shown("dup"))).clicked() {
                     self.duplicate_selected();
                 }
-                if ui.add_enabled(self.several(), egui::Button::new("Group").shortcut_text(crate::system::keys("Ctrl+G"))).clicked() {
+                if ui.add_enabled(self.several(), egui::Button::new("Group").shortcut_text(crate::keymap::shown("group"))).clicked() {
                     self.group_selection();
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Ungroup").shortcut_text(crate::system::keys("Ctrl+Shift+G"))).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Ungroup").shortcut_text(crate::keymap::shown("ungroup"))).clicked() {
                     self.ungroup_selection();
                 }
-                if ui.add(egui::Button::new("Select everything").shortcut_text(crate::system::keys("Ctrl+A"))).clicked() {
+                if ui.add(egui::Button::new("Select everything").shortcut_text(crate::keymap::shown("all"))).clicked() {
                     self.select_everything();
                 }
-                if ui.add(egui::Button::new("Select what comes after").shortcut_text(crate::system::keys("Shift+→"))).on_hover_text("From the selected clip on, on its track. Drag one of them, and all move.").clicked() {
+                if ui.add(egui::Button::new("Select what comes after").shortcut_text(crate::keymap::shown("after"))).on_hover_text("From the selected clip on, on its track. Drag one of them, and all move.").clicked() {
                     self.select_after(false);
                 }
-                if ui.add(egui::Button::new("…on all tracks").shortcut_text(crate::system::keys("Ctrl+Shift+→"))).on_hover_text("From the selected clip on, or from the playhead on if none is selected").clicked() {
+                if ui.add(egui::Button::new("…on all tracks").shortcut_text(crate::keymap::shown("after-all"))).on_hover_text("From the selected clip on, or from the playhead on if none is selected").clicked() {
                     self.select_after(true);
                 }
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Separate video and audio")).clicked() {
                     self.separate_audio();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Cut").shortcut_text(crate::system::keys("Ctrl+X"))).on_hover_text("With a range selected: that part of every track, and what comes after closes up").clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Cut").shortcut_text(crate::keymap::shown("cut"))).on_hover_text("With a range selected: that part of every track, and what comes after closes up").clicked() {
                     let ctx = ui.ctx().clone();
                     self.cut(&ctx);
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text(crate::system::keys("Ctrl+C"))).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text(crate::keymap::shown("copy"))).clicked() {
                     let ctx = ui.ctx().clone();
                     self.copy_selected(&ctx);
                 }
-                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text(crate::system::keys("Ctrl+V"))).clicked() {
+                if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste at playhead").shortcut_text(crate::keymap::shown("paste"))).clicked() {
                     self.paste();
                 }
-                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text(crate::system::keys("Shift+Del"))).clicked() {
+                if ui.add_enabled(self.selected.is_some() || self.range.is_some(), egui::Button::new("Ripple delete").shortcut_text(crate::keymap::shown("rippledel"))).clicked() {
                     self.ripple_delete_selection();
                 }
-                if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text(crate::system::keys("F"))).clicked() {
+                if ui.add_enabled(self.project.duration() > 0.0, egui::Button::new("Freeze frame (3 s)").shortcut_text(crate::keymap::shown("freeze"))).clicked() {
                     self.freeze_frame(3.0);
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Add marker").shortcut_text(crate::system::keys("M"))).clicked() {
+                if ui.add(egui::Button::new("Add marker").shortcut_text(crate::keymap::shown("marker"))).clicked() {
                     self.add_marker();
                 }
                 ui.separator();
@@ -138,7 +141,7 @@ impl App {
             });
             ui.menu_button("Record", |ui| {
                 ui.set_min_width(200.0);
-                if ui.add(egui::Button::new("New recording…").shortcut_text(crate::system::keys("Ctrl+R"))).clicked() {
+                if ui.add(egui::Button::new("New recording…").shortcut_text(crate::keymap::shown("record"))).clicked() {
                     self.open_record_dialog();
                 }
                 self.presets_menu(ui);
@@ -179,7 +182,7 @@ impl App {
                     }
                 }
                 RecState::Idle => {
-                    if ui.add(theme::record("⏺  Record".into())).on_hover_text(crate::system::keys("New recording (Ctrl+R)")).clicked() {
+                    if ui.add(theme::record("⏺  Record".into())).on_hover_text(crate::keymap::hint("New recording ({record})")).clicked() {
                         self.open_record_dialog();
                     }
                 }
@@ -224,7 +227,7 @@ impl App {
                 let b = egui::Button::new(RichText::new(icon).size(17.0).strong().color(if on { Color32::WHITE } else { theme::MUTED })).fill(theme::BG3).min_size(egui::vec2(34.0, 28.0));
                 ui.scope(|ui| {
                     ui.spacing_mut().button_padding.x = 6.0;
-                    ui.add_enabled(on, b).on_hover_text(crate::system::keys(tip)).on_disabled_hover_text(none)
+                    ui.add_enabled(on, b).on_hover_text(crate::keymap::hint(tip)).on_disabled_hover_text(none)
                 })
                 .inner
             };
@@ -233,15 +236,15 @@ impl App {
             }
             ui.add_space(4.0);
             let (back, forth) = (self.edit_base.is_some() || self.history.can_undo(), self.history.can_redo());
-            if tool(ui, back, "⟲", "Undo (Ctrl+Z)", "Nothing to undo").clicked() {
+            if tool(ui, back, "⟲", "Undo ({undo})", "Nothing to undo").clicked() {
                 self.undo();
             }
-            if tool(ui, forth, "⟳", "Redo (Ctrl+Y)", "Nothing to redo").clicked() {
+            if tool(ui, forth, "⟳", "Redo ({redo})", "Nothing to redo").clicked() {
                 self.redo();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(16.0, 6.0);
-                if ui.add(theme::primary("Export  ⮕")).on_hover_text(crate::system::keys("Export video or audio (Ctrl+E)")).clicked() {
+                if ui.add(theme::primary("Export  ⮕")).on_hover_text(crate::keymap::hint("Export video or audio ({export})")).clicked() {
                     self.open_export_dialog();
                 }
                 let chip = egui::Button::new(

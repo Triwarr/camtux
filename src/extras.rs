@@ -278,7 +278,8 @@ thread_local! {
     pub static STATE_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Seconds between autosaves: that much work a crash can take at most.
+/// Seconds between autosaves, unless people choose something else: that much
+/// work a crash can take at most.
 pub const AUTOSAVE_SECS: u64 = 15;
 
 /// What Whisper can be told is spoken, the most asked for first.
@@ -1088,7 +1089,7 @@ impl App {
             self.status = format!("Autosave failed ({e}): save the project yourself, perhaps on another disk.");
         }
         // (see AUTOSAVE_TURN for what stops one that is on its way)
-        if self.recover.is_some() || self.last_autosave.elapsed().as_secs() < AUTOSAVE_SECS {
+        if self.recover.is_some() || self.last_autosave.elapsed().as_secs() < self.autosave_secs() {
             return; // never touch autosaves while a recovery is being offered
         }
         self.last_autosave = std::time::Instant::now();

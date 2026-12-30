@@ -68,7 +68,7 @@ impl App {
             _ => b.to_string(),
         };
         let order = |p: &Project, range: Option<(f64, f64)>| {
-            let (kind, scale) = (d.kind(), if d.kind == 2 { d.gif_scale } else { d.scale });
+            let (kind, scale) = (d.kind(), d.size(p));
             let o = Order { project: Project::default(), out: PathBuf::new(), kind, range, scale, loud, engines: d.engines };
             match d.preset {
                 // (as loud as those places play everything)
@@ -215,7 +215,7 @@ impl App {
             d.by_markers = false;
         }
         if ui.add_enabled(n > 1, egui::Checkbox::new(&mut d.by_markers, if n > 1 { format!("A file of its own for each part between the markers ({n})") } else { "A file of its own for each part between the markers".into() }))
-            .on_disabled_hover_text(crate::system::keys("Put markers on the timeline first, with M"))
+            .on_disabled_hover_text(crate::keymap::hint("Put markers on the timeline first ({marker})"))
             .clicked()
             && d.by_markers
         {

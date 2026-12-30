@@ -123,10 +123,50 @@ pub fn tool_available(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn cache_dir() -> PathBuf {
+/// Where the system wants such files: what CamTux itself needs (updates, the
+/// notes about a crash).
+pub fn system_cache_dir() -> PathBuf {
     let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("camtux");
     let _ = std::fs::create_dir_all(&d);
     d
+}
+
+/// Preview copies, pictures of sounds and what an export works with: large
+/// files. They can have a folder of their own, on another disk.
+pub fn cache_dir() -> PathBuf {
+    static CHOSEN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let own = CHOSEN.get_or_init(|| crate::app::Settings::load().cache_dir.filter(|d| can_write_in(d)).map(|d| d.join("camtux")));
+    match own {
+        // (a disk can be pulled out)
+        Some(d) if std::fs::create_dir_all(d).is_ok() => d.clone(),
+        _ => system_cache_dir(),
+    }
+}
+
+/// Does this folder take files? (Its own "camtux" folder in it is made.)
+pub fn can_write_in(d: &Path) -> bool {
+    let probe = d.join("camtux").join(format!("try-{}", std::process::id()));
+    d.is_dir() && std::fs::create_dir_all(d.join("camtux")).is_ok() && std::fs::write(&probe, "").is_ok() && std::fs::remove_file(&probe).is_ok()
+}
+
+/// What can be made again in such a folder, and nothing else: preview copies,
+/// clicks and pictures of sounds.
+fn made_again(cache: &Path) -> Vec<PathBuf> {
+    let files = |d: PathBuf, ends: &[&str]| -> Vec<PathBuf> {
+        let rd = std::fs::read_dir(d).into_iter().flatten().flatten();
+        rd.filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && ends.iter().any(|x| e.file_name().to_string_lossy().ends_with(x))).map(|e| e.path()).collect()
+    };
+    [files(cache.join("preview"), &[".mp4", ".part"]), files(cache.join("clicks"), &[".mka", ".part"]), files(cache.to_path_buf(), &[".peaks"])].concat()
+}
+
+/// How much that is, in bytes.
+pub fn cache_size(cache: &Path) -> u64 {
+    made_again(cache).iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
+}
+
+/// Delete it. How much there is room for now, in bytes.
+pub fn clear_cache(cache: &Path) -> u64 {
+    made_again(cache).iter().filter_map(|f| std::fs::metadata(f).ok().filter(|_| std::fs::remove_file(f).is_ok())).map(|m| m.len()).sum()
 }
 
 /// Remove what a crashed export left behind (a mix can be big).
@@ -779,6 +819,25 @@ mod tests {
 
     /// B1 from re-review #9: logs in the old form get the same clean-up, and
     /// a project whose log is too big says so when opened.
+    /// Emptying the folder of the working files takes what can be made
+    /// again, and nothing that somebody else put there.
+    #[test]
+    fn only_working_files_are_deleted() {
+        let d = std::env::temp_dir().join(format!("camtux-cache-{}", std::process::id()));
+        let c = d.join("camtux");
+        for f in ["preview/a.v3.mp4", "preview/b.12.part", "preview/holiday.mov", "clicks/1-0.mka", "x.v2.peaks", "my film.mp4", "notes.txt", "clicks/song.mp3"] {
+            std::fs::create_dir_all(c.join(f).parent().unwrap()).unwrap();
+            std::fs::write(c.join(f), "12345").unwrap();
+        }
+        std::fs::write(d.join("other.mp4"), "12345").unwrap();
+        assert!(can_write_in(&d) && !can_write_in(&d.join("nowhere")));
+        assert_eq!((cache_size(&c), clear_cache(&c), cache_size(&c)), (20, 20, 0));
+        for f in ["preview/holiday.mov", "my film.mp4", "notes.txt", "clicks/song.mp3", "../other.mp4"] {
+            assert!(c.join(f).exists(), "{f}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// A file that can't be looked into isn't remembered as one without
     /// anything special.
     #[test]

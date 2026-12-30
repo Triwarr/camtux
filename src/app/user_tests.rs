@@ -1639,3 +1639,126 @@ fn exports_wait_for_their_turn() {
     assert!(!d.join("g.mp4").exists() && std::fs::read_dir(&d).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().contains("part")));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// Other keys: chosen in the settings by pressing them, and then they work,
+/// also in the menus and in the F1 window.
+#[test]
+fn keys_are_chosen_by_pressing_them() {
+    let mut u = User::new();
+    let id = u.text("One", 0, 0.0, 4.0);
+    u.a.settings = Some(settings::Page::Keys);
+    u.wait(4);
+    let row = |u: &User, label: &str, key: &str| {
+        let l = u.seen.iter().find(|s| s.0 == label).unwrap_or_else(|| panic!("no {label} in {:?}", u.seen.iter().map(|s| &s.0).collect::<Vec<_>>())).1;
+        u.seen.iter().find(|s| s.0 == key && (s.1.center().y - l.center().y).abs() < 6.0).unwrap_or_else(|| panic!("no {key} beside {label}")).1.center()
+    };
+    let p = row(&u, "Play / pause", "Space");
+    u.click(p);
+    u.wait(2);
+    assert!(u.sees("Press a key…"));
+    // one that something else has: asked first
+    u.key(Key::K, NONE);
+    u.wait(2);
+    assert!(u.sees("K is “Stop” already.") && crate::keymap::shown("play") == "Space" && u.a.playing.is_none());
+    // one that is free
+    u.key(Key::P, SHIFT);
+    u.wait(2);
+    assert_eq!(crate::keymap::of("play").iter().map(|b| b.plain()).collect::<Vec<_>>(), ["Shift+P"]);
+    assert!(u.a.playing.is_none() && !u.sees("Press a key…"));
+    // Esc while choosing changes nothing, and the window stays
+    let p = row(&u, "Stop", "K");
+    u.click(p);
+    u.key(Key::Escape, NONE);
+    u.wait(2);
+    assert!(u.a.settings.is_some() && crate::keymap::shown("kstop") == "K");
+    u.key(Key::Escape, NONE);
+    u.wait(2);
+    assert!(u.a.settings.is_none());
+    // the old key does nothing now, the new one plays
+    u.key(Key::Space, NONE);
+    assert!(u.a.playing.is_none());
+    u.key(Key::P, SHIFT);
+    assert!(u.a.playing.is_some());
+    u.key(Key::K, NONE);
+    assert!(u.a.playing.is_none());
+    // a key of the clipboard for something else, and copying on another one
+    crate::keymap::choose("split", crate::keymap::parse("Ctrl+C"));
+    crate::keymap::choose("copy", crate::keymap::parse("Ctrl+K"));
+    u.a.click_clip(id, Default::default());
+    u.a.playhead = 2.0;
+    u.step(vec![Event::Copy]);
+    assert_eq!(u.a.project.tracks[0].clips.len(), 2);
+    assert!(u.a.clipboard.is_empty());
+    u.key(Key::K, CTRL);
+    assert_eq!(u.a.clipboard.len(), 1);
+    // saving works while typing, on a letter it wouldn't
+    u.key(Key::F1, NONE);
+    u.wait(3);
+    assert!(u.a.show_shortcuts && u.sees("Choose other keys…"));
+}
+
+/// The settings window: everything in it is there, and stays on the screen.
+#[test]
+fn the_settings_window() {
+    let mut u = User::new();
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(1000.0, 620.0)] {
+        u.size = size;
+        for page in [settings::Page::General, settings::Page::Keys] {
+            u.a.settings = Some(page);
+            u.wait(6);
+            let title = u.seen.iter().find(|s| s.0 == "Settings").expect("its title").1;
+            assert!(title.top() >= 0.0 && title.right() <= size.x, "{title:?}");
+            assert!(u.sees(if page == settings::Page::Keys { "Click a key, then press the new one." } else { "Where they" }) || page == settings::Page::General);
+        }
+    }
+    assert_eq!(u.a.autosave_secs(), 15);
+    u.a.autosave_every = 100_000;
+    assert_eq!(u.a.autosave_secs(), 300);
+}
+
+/// Export presets: made, changed, found again, and right for other projects.
+#[test]
+fn export_presets_of_ones_own() {
+    let mut u = User::new();
+    u.text("One", 0, 0.0, 4.0);
+    u.a.open_export_dialog();
+    u.wait(4);
+    assert!(u.sees("My own settings"), "{:?}", u.seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+    {
+        let d = u.a.export_dialog.as_mut().unwrap();
+        (d.short, d.crf) = (Some(720), 26);
+    }
+    let p = u.find("Save…");
+    u.click(p);
+    u.wait(3);
+    u.type_text("School");
+    u.key(Key::Enter, NONE);
+    u.wait(3);
+    assert!(u.a.export_presets.list.iter().any(|p| p.name == "School") && u.sees("School"));
+    // changed: it says so
+    u.a.export_dialog.as_mut().unwrap().fit_mb = 16;
+    u.wait(3);
+    assert!(u.sees("School (changed)"));
+    // one of CamTux's own, then back
+    let p = u.find("School (changed)");
+    u.click(p);
+    u.wait(3);
+    let p = u.find("YouTube 4K");
+    u.click(p);
+    u.wait(4);
+    assert_eq!(u.a.export_dialog.as_ref().unwrap().preset, Some(export::Preset::YouTube4K));
+    assert!(u.sees("YouTube 4K") && !u.sees("School (changed)"));
+    let p = u.find("YouTube 4K");
+    u.click(p);
+    u.wait(3);
+    let p = u.find("School");
+    u.click(p);
+    u.wait(3);
+    let d = u.a.export_dialog.clone().unwrap();
+    assert_eq!((d.preset, d.short, d.crf, d.fit_mb), (None, Some(720), 26, 0));
+    // the same height for every project
+    let tall = Project { width: 1080, height: 1920, ..Default::default() };
+    assert!((d.size(&tall) - 720.0 / 1080.0).abs() < 1e-6 && (d.size(&Project { width: 3840, height: 2160, ..Default::default() }) - 1.0 / 3.0).abs() < 1e-6);
+    assert!(matches!(ExportDialog { fit_mb: 16, ..d }.kind(), ExportKind::Fit { bytes: 16_000_000 }));
+    let _ = u.a.export_presets.remove("School");
+}

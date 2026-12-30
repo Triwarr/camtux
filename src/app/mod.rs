@@ -8,7 +8,8 @@ mod files;
 mod frame;
 mod area;
 mod guard;
-mod rec_presets;
+mod presets;
+pub mod settings;
 mod queue;
 mod import;
 mod playback;
@@ -141,6 +142,15 @@ pub struct Settings {
     /// What is spoken, for automatic captions ("fr"). None: Whisper finds out.
     #[serde(default)]
     pub caption_lang: Option<String>,
+    /// Where the working files go (a folder "camtux" in it). None: where the
+    /// system wants them.
+    pub cache_dir: Option<PathBuf>,
+    /// Where they were before: emptied at the next start.
+    pub cache_left: Option<PathBuf>,
+    /// Seconds between autosaves; 0: as CamTux comes.
+    pub autosave_secs: u64,
+    /// Keys people chose (see `keymap`).
+    pub keys: crate::keymap::Own,
 }
 
 impl Settings {
@@ -274,8 +284,10 @@ pub struct App {
     area_shot: Option<(egui::TextureHandle, (i32, i32, u32, u32))>,
     area_rx: Option<Receiver<Result<area::Pictures, String>>>,
     area_pick: Option<area::Pick>,
-    rec_presets: rec_presets::RecPresets,
-    rec_naming: Option<rec_presets::Naming>,
+    rec_presets: presets::Presets<RecordSettings>,
+    rec_naming: Option<presets::Naming>,
+    export_presets: presets::Presets<ExportDialog>,
+    export_naming: Option<presets::Naming>,
     /// What was chosen for the last export, and when it began.
     last_export: Option<ExportDialog>,
     export_began: Option<Instant>,
@@ -407,6 +419,13 @@ pub struct App {
     logo_tex: Option<egui::TextureHandle>,
     pub about_tex: Option<egui::TextureHandle>,
     pub show_shortcuts: bool,
+    /// The settings, and which page of them.
+    pub settings: Option<settings::Page>,
+    choosing: Option<settings::Choosing>,
+    cache_size: settings::CacheSize,
+    pub cache_dir: Option<PathBuf>,
+    cache_left: Option<PathBuf>,
+    pub autosave_every: u64,
     pub show_about: bool,
     pub changelog: Option<crate::changelog::Changelog>,
     pub guide: Option<crate::guide::Guide>,
@@ -597,8 +616,10 @@ impl App {
             area_shot: None,
             area_rx: None,
             area_pick: None,
-            rec_presets: rec_presets::RecPresets::load(),
+            rec_presets: presets::Presets::load(),
             rec_naming: None,
+            export_presets: presets::Presets::load(),
+            export_naming: None,
             last_export: Settings::load().export,
             export_began: None,
             after_typing: None,
@@ -697,6 +718,12 @@ impl App {
             logo_tex: None,
             about_tex: None,
             show_shortcuts: false,
+            settings: None,
+            choosing: None,
+            cache_size: Default::default(),
+            cache_dir: Settings::load().cache_dir,
+            cache_left: Settings::load().cache_left,
+            autosave_every: Settings::load().autosave_secs,
             show_about: false,
             changelog: None,
             guide: None,

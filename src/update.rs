@@ -308,7 +308,7 @@ fn get(rel: &Release, k: &Kind, pr: &Progress) -> Result<Ready, String> {
         Kind::AppImage(p) => p.parent().map(Path::to_path_buf).unwrap_or_default(),
         Kind::WinPortable(d) => d.clone(),
         Kind::Other => dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir),
-        _ => crate::media::cache_dir(),
+        _ => crate::media::system_cache_dir(),
     };
     let part = dir.join(format!(".{name}.{}.part", std::process::id()));
     let r = download(asset, &part, pr).and_then(|()| {
@@ -362,7 +362,7 @@ fn install(k: &Kind, part: &Path, named: &Path) -> Result<Ready, String> {
             Ok(Ready::Restart(p.clone()))
         }
         Kind::LinuxUser(exe) => {
-            let tmp = unpack(part, &crate::media::cache_dir())?;
+            let tmp = unpack(part, &crate::media::system_cache_dir())?;
             let script = only_dir(&tmp).map(|d| d.join("install.sh")).filter(|s| s.is_file());
             let r = match script {
                 Some(s) => match crate::proc::command("bash").arg(s).stdin(Stdio::null()).output() {
@@ -511,7 +511,7 @@ pub fn clean_up() {
         clean_dir(&d, |n| n.ends_with(&format!(".{OLD}")));
     }
     // (one for a newer version may be waiting for its turn)
-    clean_dir(&crate::media::cache_dir(), |n| n.strip_prefix("CamTux-").and_then(|n| n.strip_suffix("-windows-x64-setup.exe")).is_some_and(|v| !newer(v, CURRENT)));
+    clean_dir(&crate::media::system_cache_dir(), |n| n.strip_prefix("CamTux-").and_then(|n| n.strip_suffix("-windows-x64-setup.exe")).is_some_and(|v| !newer(v, CURRENT)));
 }
 
 fn clean_dir(d: &Path, which: impl Fn(&str) -> bool) {
@@ -604,7 +604,7 @@ impl Prefs {
     fn load() -> Self {
         std::fs::read_to_string(prefs_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
-    fn save(&self) {
+    pub fn save(&self) {
         let _ = std::fs::write(prefs_file(), serde_json::to_string(self).unwrap_or_default());
     }
 }
