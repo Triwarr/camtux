@@ -142,6 +142,9 @@ impl App {
     /// The countdown is called off.
     fn call_off(&mut self) {
         self.rec_at = None;
+        if self.error.as_ref().is_some_and(|e| e.starts_with("CamTux is recording")) {
+            self.error = None;
+        }
         if let RecState::Recording(r) = std::mem::replace(&mut self.rec_state, RecState::Idle) {
             self.discard(*r);
         } else if let Some(r) = self.rec_ready.take() {
@@ -220,9 +223,14 @@ impl App {
     }
 
     pub fn stop_recording(&mut self) {
+        if matches!(&self.rec_state, RecState::Recording(r) if r.waits()) {
+            return self.call_off();
+        }
+        self.end_recording();
+    }
+
+    fn end_recording(&mut self) {
         match &self.rec_state {
-            // (its first moment is still to come)
-            RecState::Recording(r) if r.waits() => self.call_off(),
             RecState::Recording(_) => {
                 // (what was said at its start is over)
                 if self.error.as_ref().is_some_and(|e| e.starts_with("CamTux is recording")) {
@@ -258,7 +266,7 @@ impl App {
         let RecState::Recording(mut r) = std::mem::replace(&mut self.rec_state, RecState::Resuming) else { unreachable!() };
         crate::log::note("recording goes on");
         // the window goes first, so that it isn't in the recording
-        let goes = self.rec_settings.minimize;
+        let goes = self.rec_settings.minimize && self.rec_settings.record_screen;
         if goes {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -312,7 +320,7 @@ impl App {
     pub(super) fn poll_recording(&mut self, ctx: &egui::Context) {
         while let Ok(k) = self.hotkey_rx.try_recv() {
             // (a key is being chosen: that one is taken)
-            if self.choosing_no("That key starts, stops or pauses a recording, in every program.") {
+            if matches!(self.rec_state, RecState::Idle) && ctx.input(|i| i.viewport().focused != Some(false)) && self.choosing_no("That key starts, stops or pauses a recording, in every program.") {
                 continue;
             }
             match k {
@@ -485,7 +493,8 @@ impl App {
                 let news = rec.watch();
                 // (what is missing is shown next to Stop, and told afterwards)
                 if news.over {
-                    self.stop_recording();
+                    // (by itself: that is always told)
+                    self.end_recording();
                 }
             }
             if let Some(n) = &mut self.narration

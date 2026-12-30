@@ -157,7 +157,7 @@ impl App {
             && let closed = self.project.ripple_delete_several(&[id])
             && closed != Closed::All
         {
-            self.status = select::said(closed).into();
+            self.status = select::said(closed, self.project.tracks.iter().any(|t| t.locked)).into();
         }
     }
 

@@ -493,6 +493,12 @@ fn a_pause_in_a_recording_makes_two() {
     let after: Vec<&Clip> = p.tracks.iter().map(|t| &t.clips[1]).collect();
     assert!(after.iter().all(|c| c.link == after[0].link && c.link != 0 && (c.start - 8.0).abs() < 0.03));
     assert!([v, a, s].iter().all(|i| p.clip(*i).unwrap().link != after[0].link) && p.linked(v).len() == 2);
+    // a group on both sides, of which nothing is cut, stays one
+    let mut q = Project::default();
+    let ids = texts(&mut q, &[(0, 0.0, 2.0), (0, 10.0, 2.0)]);
+    q.group(&ids);
+    q.insert_gap(5.0, 3.0);
+    assert_eq!(q.grouped(ids[0]), [ids[1]]);
     // a piece of the picture goes, but its sound is locked
     let (mut p, [v, a, _]) = recording();
     let mid = p.split_linked(v, 5.0).unwrap();

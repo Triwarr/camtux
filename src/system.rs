@@ -404,6 +404,31 @@ pub fn hotkey(pressed: impl Fn() + Send + Sync + 'static) -> Receiver<Hot> {
     rx
 }
 
+/// Tells a new press from a key that is held: that comes again and again,
+/// each time as if it had been let go for no time at all.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Held {
+    key: Option<u8>,
+    /// Let go, at that moment (in milliseconds; it starts anew after 49 days).
+    up: Option<u32>,
+}
+
+#[cfg(target_os = "linux")]
+impl Held {
+    fn up(&mut self, key: u8, at: u32) {
+        if self.key == Some(key) {
+            self.up = Some(at);
+        }
+    }
+    /// Is this a new press?
+    fn down(&mut self, key: u8, at: u32) -> bool {
+        let again = self.key == Some(key) && self.up.is_none_or(|u| at.wrapping_sub(u) < 20);
+        (self.key, self.up) = (Some(key), None);
+        !again
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn hotkey_loop(tx: Sender<Hot>, pressed: impl Fn()) -> Option<()> {
     use x11rb::connection::Connection;
@@ -433,8 +458,16 @@ fn hotkey_loop(tx: Sender<Hot>, pressed: impl Fn()) -> Option<()> {
     conn.flush().ok()?;
     HOTKEY_WORKS.store(true, Ordering::Relaxed);
     PAUSE_WORKS.store(pause.is_some(), Ordering::Relaxed);
+    let mut held = Held::default();
     loop {
-        if let Event::KeyPress(e) = conn.wait_for_event().ok()? {
+        let e = conn.wait_for_event().ok()?;
+        if let Event::KeyRelease(e) = &e {
+            held.up(e.detail, e.time);
+        }
+        if let Event::KeyPress(e) = e {
+            if !held.down(e.detail, e.time) {
+                continue;
+            }
             let what = if e.detail == record { Hot::Record } else if Some(e.detail) == pause { Hot::Pause } else { continue };
             tx.send(what).ok()?;
             pressed();
@@ -490,6 +523,26 @@ mod tests {
         for (a, b) in [("Ctrl+Z", "⌘Z"), ("Ctrl+Shift+S", "⇧⌘S"), ("Shift+Cmd+2", "⇧⌘2"), ("Undo (Ctrl+Z)", "Undo (⌘Z)"), ("Shift+Del", "⇧⌫"), ("Delete (Del)", "Delete (⌫)"), ("S", "S"), ("Del", "⌫"), ("Redo (Ctrl+Y)", "Redo (⇧⌘Z)")] {
             assert_eq!(mac_keys(a), b);
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_held_key_is_one_press() {
+        let mut h = Held::default();
+        assert!(h.down(75, 1000));
+        // held: up and down again at the same moment, or only down
+        for t in [1500, 1533, 1566] {
+            h.up(75, t);
+            assert!(!h.down(75, t));
+        }
+        assert!(!h.down(75, 1600));
+        // let go and pressed once more, quickly; another key; after 49 days
+        h.up(75, 1700);
+        assert!(h.down(75, 1790) && h.down(76, 1800));
+        h.up(76, u32::MAX - 5);
+        assert!(!h.down(76, 3));
+        h.up(76, u32::MAX - 5);
+        assert!(h.down(76, 300));
     }
 
     #[test]

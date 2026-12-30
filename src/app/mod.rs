@@ -293,11 +293,13 @@ pub struct App {
     /// What was chosen for the last export, and when it began.
     last_export: Option<ExportDialog>,
     export_own: Option<ExportDialog>,
+    /// As it was when the window was opened.
+    export_was: Option<ExportDialog>,
     export_began: Option<Instant>,
     /// The text box of several lines (a double-click in it is about a word).
     pub long_text: Option<egui::Id>,
     /// A file command given while typing: done once what was typed counts.
-    after_typing: Option<&'static str>,
+    after_typing: Vec<&'static str>,
     /// Not before the next picture: the number that was typed is taken over
     /// while this one is drawn.
     typing_first: bool,
@@ -634,8 +636,9 @@ impl App {
             export_naming: None,
             last_export: Settings::load().export,
             export_own: Settings::load().export_own,
+            export_was: None,
             export_began: None,
-            after_typing: None,
+            after_typing: vec![],
             typing_first: false,
             close_again: false,
             type_into: None,

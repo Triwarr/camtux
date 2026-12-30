@@ -290,15 +290,17 @@ fn clipboard() -> Option<String> {
     }
 }
 
-/// What was chosen: the names of it. In the middle of typing the Edit menu is
-/// about that text, and egui wants to hear of it as events.
-pub fn events(typing: bool) -> (Vec<Event>, Vec<&'static str>) {
+/// What was chosen: as the key presses egui and the editor know, and the names
+/// of the rest. (The Edit menu is about a text that is being typed or a
+/// selected one, or about the project. That depends on what is open; only with
+/// keys of people's own it has to be the name.)
+pub fn events(reading: bool) -> (Vec<Event>, Vec<&'static str>) {
     let v = CHOSEN.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
     let (mut out, mut names) = (vec![], vec![]);
     for c in v {
         match c {
             Chosen::Do(n) => names.push(n),
-            Chosen::Edit(n) if !typing => names.push(n),
+            Chosen::Edit(n) if !reading && crate::keymap::is_own(n) => names.push(n),
             Chosen::Edit("cut") => out.push(Event::Cut),
             Chosen::Edit("copy") => out.push(Event::Copy),
             Chosen::Edit("paste") => out.extend(clipboard().map(Event::Paste)),

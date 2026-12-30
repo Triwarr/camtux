@@ -138,7 +138,7 @@ impl eframe::App for App {
                         if let Some(f) = ctx.memory(|m| m.focused()) {
                             ctx.memory_mut(|m| m.surrender_focus(f));
                         }
-                        self.after_typing = Some(id);
+                        self.after_typing.push(id);
                     }
                     _ => {}
                 }
@@ -196,7 +196,7 @@ impl eframe::App for App {
     /// A Mac's menu bar, and its Control-click, as what the editor knows.
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        let (events, names) = crate::mac_menu::events(ctx.text_edit_focused());
+        let (events, names) = crate::mac_menu::events(ctx.text_edit_focused() || self.guide.is_some() || self.changelog.is_some() || self.modal_open() && self.choosing.is_none());
         input.events.extend(events);
         self.mac_menu.extend(names);
         for e in &mut input.events {

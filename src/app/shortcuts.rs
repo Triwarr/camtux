@@ -32,6 +32,11 @@ pub fn set_input_options(ctx: &egui::Context) {
 }
 
 impl App {
+    /// What is said next is shown, also when it was said just now.
+    pub fn say_again(&mut self) {
+        self.status_was.0.clear();
+    }
+
     // ------------------------------------------------------------ shortcuts
 
     /// A window that has to be answered first is open.
@@ -73,6 +78,8 @@ impl App {
         }
         // an open menu has the keyboard: Esc closes it
         if egui::Popup::is_any_open(ctx) {
+            // (nor does the menu bar do something behind it, later)
+            self.after_typing.clear();
             return;
         }
         if self.modal_open() {
@@ -118,7 +125,7 @@ impl App {
             return;
         }
         // these work while typing too (Ctrl+S above all)
-        let mut file: Vec<&'static str> = self.after_typing.take().into_iter().collect();
+        let mut file = std::mem::take(&mut self.after_typing);
         let waiting = !file.is_empty();
         let writing = ctx.text_edit_focused();
         ctx.input_mut(|i| {
@@ -141,11 +148,15 @@ impl App {
             && let Some(id) = ctx.memory(|m| m.focused())
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
-            self.after_typing = Some(f);
+            self.after_typing = vec![*f];
             ctx.request_repaint();
             return;
         }
         for f in file {
+            // (a menu's key that is held)
+            if f == "paste" && self.last_paste.replace(Instant::now()).is_some_and(|t| t.elapsed().as_millis() < 300) {
+                continue;
+            }
             self.act(f, ctx);
         }
         if ctx.egui_wants_keyboard_input() {

@@ -44,7 +44,8 @@
 - An effect for a clip on a locked track isn't given to another clip of that recording instead
 - The export window remembers your choices, also when you close it without exporting. *Only the selected range* switches
   itself off when there is no range any more
-- Holding Ctrl+R (or Ctrl+S, Ctrl+E…) does it once, not again and again
+- Holding Ctrl+R (or Ctrl+S, Ctrl+E…) does it once, not again and again. The same goes for **Ctrl+Shift+F9** on Linux:
+  held a little long to stop a recording, it could start a new one
 - A cancelled recording is gone at once, also when you close CamTux right after
 
 ## 0.18.0 — 2026-12-30

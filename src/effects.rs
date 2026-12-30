@@ -188,6 +188,7 @@ impl App {
                 }
             }
         }
+        self.say_again();
         self.status = match (n, why) {
             (0, Some(w)) => w.into(),
             (0, None) => "Select a clip first, or drag the effect onto one".into(),

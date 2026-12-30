@@ -223,7 +223,7 @@ fn main() -> eframe::Result {
     let old = if second { None } else { settings.cache_left.take_if(|d| *d != media::cache_dir()) };
     // (what a crashed export left there is deleted when it is a day old: until
     // then the folder stays noted. So it does while its disk isn't there)
-    if old.as_ref().is_some_and(|d| !d.is_dir() || media::has_export_files(d)) {
+    if old.as_ref().is_some_and(|d| !d.is_dir() && !d.parent().is_some_and(|p| p.is_dir()) || media::has_export_files(d)) {
         settings.cache_left.clone_from(&old);
     } else if old.is_some() {
         app::Settings { keys: keymap::chosen(), ..settings }.save();

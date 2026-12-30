@@ -16,11 +16,12 @@ pub struct Also {
 
 /// What to say when a gap wasn't closed as usual. (Moving what comes after
 /// would put a sound and its picture out of step.)
-pub(super) fn said(c: Closed) -> &'static str {
+pub(super) fn said(c: Closed, locked: bool) -> &'static str {
     match c {
         Closed::All => "",
         Closed::TitlesStay => "Deleted, and the gap is closed. Titles stayed where they were: they would have been on top of each other",
-        Closed::GapStays => "Deleted. The gap stays: a locked track, or something on another one, is in the way of what comes after",
+        Closed::GapStays if locked => "Deleted. The gap stays: a locked track, or something on another one, is in the way of what comes after",
+        Closed::GapStays => "Deleted. The gap stays: something on another track is in the way of what comes after",
     }
 }
 
@@ -214,7 +215,7 @@ impl App {
         }
         self.select(None, vec![]);
         self.status = match all - n {
-            _ if closed != Closed::All => said(closed).into(),
+            _ if closed != Closed::All => said(closed, self.project.tracks.iter().any(|t| t.locked)).into(),
             _ if before > count(self) + titles => match before - count(self) - titles {
                 1 => "Deleted, with 1 title or arrow that was about it".into(),
                 k => format!("Deleted, with {k} titles or arrows that were about it"),

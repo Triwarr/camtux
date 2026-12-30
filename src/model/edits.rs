@@ -287,6 +287,8 @@ impl Project {
         let spanning: Vec<Id> = self.tracks.iter().filter(|tr| !tr.locked).flat_map(|tr| &tr.clips).filter(|c| c.start < t - 1e-6 && c.end() > t + 1e-6).map(|c| c.id).collect();
         let mut moved = std::collections::HashSet::new();
         let mut after = std::collections::HashSet::new();
+        // (a group in which nothing is cut stays one)
+        let cut: HashSet<Id> = spanning.iter().filter_map(|id| self.clip(*id)).map(|c| c.group).collect();
         for id in spanning {
             let timed = self.clip(id).and_then(|c| c.media_id()).and_then(|m| self.media(m)).is_some_and(|m| m.kind != MediaKind::Image);
             if !timed {
@@ -316,7 +318,7 @@ impl Project {
             let n = self.new_id();
             for c in self.tracks.iter_mut().flat_map(|tr| &mut tr.clips).filter(|c| after.contains(&c.id)) {
                 c.link = if c.link == l { n } else { c.link };
-                c.group = if c.group == l { n } else { c.group };
+                c.group = if c.group == l && cut.contains(&l) { n } else { c.group };
             }
         }
         for z in &mut self.zooms {

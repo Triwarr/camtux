@@ -99,6 +99,8 @@ impl App {
         self.stop_playback();
         self.not_ready();
         self.preview.close();
+        // (a picture that was on its way is asked for again)
+        self.last_sent = None;
     }
 
     // ------------------------------------------------------------ playback

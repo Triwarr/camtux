@@ -1562,9 +1562,10 @@ impl Recording {
         self.procs.iter().zip(ended).all(|(p, ended)| ended || on(p) || waited_enough(p.source, p.started.elapsed()))
     }
 
-    /// The countdown has gone, but what people see is still to begin.
+    /// The countdown has gone, but there is nothing to keep yet: who stops
+    /// now rather didn't want to record.
     pub fn waits(&self) -> bool {
-        self.go.is_some_and(|g| Instant::now() < g)
+        self.go.is_some_and(|g| Instant::now() < g + Duration::from_millis(500))
     }
 
     /// The countdown is over: what people see begins at this moment.
@@ -1903,8 +1904,6 @@ pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
 
 #[cfg(test)]
 mod tests {
-    /// N7: offsets come from the first sample, not from process spawn.
-    #[cfg(unix)]
     #[test]
     fn the_countdown_waits_for_each() {
         use super::{Duration, Source, waited_enough};
@@ -1914,6 +1913,8 @@ mod tests {
         assert!(waited_enough(Some(Source::Microphone), s(7)) && !waited_enough(Some(Source::Screen), s(7)) && !waited_enough(Some(Source::Camera), s(1)) && waited_enough(Some(Source::Screen), s(11)));
     }
 
+    /// N7: offsets come from the first sample, not from process spawn.
+    #[cfg(unix)]
     #[test]
     fn first_sample_is_measured() {
         if !crate::media::tool_available("ffmpeg") {

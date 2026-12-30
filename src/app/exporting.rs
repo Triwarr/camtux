@@ -293,12 +293,21 @@ impl App {
 
     /// The window goes; what was chosen in it is there the next time.
     pub(super) fn close_export(&mut self) {
-        if let Some(d) = self.export_dialog.take() {
+        // (only when something was chosen: a look at a project with nothing but
+        // sound doesn't make everything an MP3)
+        if let Some(d) = self.export_dialog.take()
+            && self.export_was.take().is_some_and(|w| w != d)
+        {
             self.last_export = Some(d);
         }
     }
 
     pub fn open_export_dialog(&mut self) {
+        self.new_export_dialog();
+        self.export_was.clone_from(&self.export_dialog);
+    }
+
+    fn new_export_dialog(&mut self) {
         // (while others are being made, this one waits for its turn)
         if !self.exporting() {
             self.forget_exports();
