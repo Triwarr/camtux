@@ -1081,8 +1081,8 @@ impl App {
                 && !self.project.move_linked(id, to_start, to_track)
             {
                 let between = self.project.fit_between(id, to_track, self.tl.at);
-                self.status = if let Some((_, to)) = between {
-                    self.project.put_at(&to);
+                self.status = if let Some((_, after)) = between {
+                    self.project = after;
                     "Put in between: what comes after it made room".into()
                 } else if self.project.tracks.get(to_track).is_some_and(|t| t.locked) {
                     "That track is locked".into()
@@ -1186,7 +1186,7 @@ impl App {
                 item(ui, "Select what comes after on all tracks", "Ctrl+Shift+→", "after-all", true);
                 ui.separator();
                 item(ui, "Delete", "Del", "delete", !locked);
-                item(ui, "Delete and close the gap on this track", "Shift+Del", "rippledel", !locked);
+                item(ui, "Delete and close the gap", "Shift+Del", "rippledel", !locked);
             } else {
                 if gap.is_some_and(|(ti, _)| !self.project.tracks[ti].locked) {
                     item(ui, "Close this gap", "", "gap", true);

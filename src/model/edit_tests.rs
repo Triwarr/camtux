@@ -270,14 +270,14 @@ fn random_edits_keep_a_project_whole() {
                 break;
             }
             let some: Vec<Id> = (0..1 + dice(4)).map(|_| all[dice(all.len())]).collect();
-            let what = dice(8);
+            let what = dice(13);
+            let before = p.clone();
             let t = dice(300) as f64 / 10.0;
             match what {
                 0 => p.group(&some),
                 1 => p.ungroup(&some),
                 2 | 3 => {
                     let ids = p.company(&some, true);
-                    let before = p.clone();
                     if !p.move_several(&ids, t - 15.0, dice(3) as isize - 1) {
                         assert_eq!(p, before);
                     }
@@ -286,12 +286,50 @@ fn random_edits_keep_a_project_whole() {
                     p.split_linked(some[0], t);
                 }
                 5 => p.cut_range(t, t + 1.5, true),
-                6 if dice(3) == 0 => p.ripple_delete_several(&some),
+                6 if dice(3) == 0 => {
+                    p.ripple_delete_several(&some);
+                }
+                7 => {
+                    let ti = dice(p.tracks.len());
+                    if let Some(g) = p.gap_at(ti, t) {
+                        p.close_gap(ti, g);
+                    }
+                }
+                8 => {
+                    let ti = dice(p.tracks.len());
+                    if let Some((_, q)) = p.fit_between(some[0], ti, t) {
+                        p = q;
+                    }
+                }
+                9 => {
+                    let from = p.clip(some[0]).unwrap().start;
+                    let after: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.start >= from).map(|c| c.id).collect();
+                    let ids = p.company(&after, true);
+                    p.push(&ids, from, dice(5) as f64);
+                }
+                10 => {
+                    // only the picture (or the sound) begins later
+                    let c = p.clip_mut(some[0]).unwrap();
+                    if c.duration > 4.0 {
+                        c.start += 1.5;
+                        c.src_in += 1.5 * c.speed;
+                        c.duration -= 1.5;
+                    }
+                }
                 _ => {
                     p.move_linked(some[0], t, 0);
                 }
             }
             p.tidy_groups();
+            // what was recorded together is still in step
+            let zero = |c: &Clip| c.start - c.src_in / c.speed;
+            for (link, x, y) in pairs(&p) {
+                let (Some(a), Some(b)) = (before.clip(x), before.clip(y)) else { continue };
+                if a.link == b.link && a.link != 0 {
+                    let (was, is) = (zero(a) - zero(b), zero(p.clip(x).unwrap()) - zero(p.clip(y).unwrap()));
+                    assert!((was - is).abs() < 1e-3, "step {what}: link {link} was {was} apart, is {is}");
+                }
+            }
             let mut seen = HashSet::new();
             for tr in &p.tracks {
                 for c in &tr.clips {
@@ -307,6 +345,87 @@ fn random_edits_keep_a_project_whole() {
             assert_eq!(g(&back), g(&p));
         }
     }
+}
+
+/// Every two clips that belong together.
+fn pairs(p: &Project) -> Vec<(Id, Id, Id)> {
+    let all: Vec<&Clip> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link != 0).collect();
+    all.iter().enumerate().flat_map(|(i, a)| all[i + 1..].iter().filter(|b| b.link == a.link).map(|b| (a.link, a.id, b.id)).collect::<Vec<_>>()).collect()
+}
+
+/// The cases of the second code review: nothing gets out of step.
+#[test]
+fn what_comes_after_stays_in_step() {
+    let base = || {
+        let mut p = Project::default();
+        while p.tracks.len() < 4 {
+            p.add_track();
+        }
+        for (id, kind) in [(1, MediaKind::Video), (2, MediaKind::Audio), (3, MediaKind::Video)] {
+            p.media.push(MediaItem { id, path: format!("/r/{id}").into(), kind, duration: 100.0, width: 1920, height: 1080, has_audio: true, cursor_log: None, cursor_layer: false });
+        }
+        p
+    };
+    let put = |p: &mut Project, ti: usize, m: Id, start: f64, dur: f64, src: f64, link: Id| {
+        let mut c = p.make_clip(ClipContent::Media { media_id: m }, start, dur);
+        (c.src_in, c.link) = (src, link);
+        let id = c.id;
+        p.tracks[ti].clips.push(c);
+        p.tracks[ti].sort();
+        id
+    };
+    let at = |p: &Project, id: Id| p.clip(id).unwrap().start;
+    let zoom = |id, time| ZoomKey { id, time, ramp: 0.5, scale: 2.0, cx: 0.0, cy: 0.0, auto: false };
+    // 1: only the picture's start was trimmed: the gap before it can't close
+    let mut p = base();
+    let v = put(&mut p, 0, 1, 3.0, 17.0, 3.0, 500);
+    put(&mut p, 1, 2, 0.0, 20.0, 0.0, 500);
+    assert!(!p.close_gap(0, (0.0, 3.0)) && at(&p, v) == 3.0);
+    // 2: a sound that begins before its picture goes along when room is made
+    let mut p = base();
+    put(&mut p, 0, 3, 0.0, 10.0, 0.0, 0);
+    let v = put(&mut p, 0, 1, 10.0, 10.0, 10.0, 500);
+    let s = put(&mut p, 1, 2, 8.0, 12.0, 8.0, 500);
+    let new = put(&mut p, 2, 3, 40.0, 5.0, 50.0, 0);
+    let q = p.fit_between(new, 0, 10.5).unwrap().1;
+    assert_eq!((at(&q, new), at(&q, v), at(&q, s)), (10.0, 15.0, 13.0));
+    // 3: an intro goes: the recording after it stays one
+    let mut p = base();
+    let intro = put(&mut p, 0, 3, 0.0, 10.0, 0.0, 0);
+    let v = put(&mut p, 0, 1, 10.0, 20.0, 0.0, 500);
+    let s = put(&mut p, 1, 2, 10.0, 20.0, 0.0, 500);
+    let title = texts(&mut p, &[(2, 12.0, 2.0)])[0];
+    p.zooms = vec![zoom(900, 15.0)];
+    assert!(p.ripple_delete_several(&[intro]));
+    assert_eq!((at(&p, v), at(&p, s), at(&p, title), p.zooms[0].time), (0.0, 0.0, 2.0, 5.0));
+    // (and when it can't, the gap stays and nothing else changes)
+    let mut p = base();
+    let intro = put(&mut p, 0, 3, 0.0, 10.0, 0.0, 0);
+    let v = put(&mut p, 0, 1, 10.0, 20.0, 0.0, 500);
+    let s = put(&mut p, 1, 2, 10.0, 20.0, 0.0, 500);
+    put(&mut p, 1, 2, 0.0, 9.0, 60.0, 0);
+    assert!(!p.ripple_delete_several(&[intro]) && p.clip(intro).is_none());
+    assert_eq!((at(&p, v), at(&p, s)), (10.0, 10.0));
+    // 4: pushing a title leaves the zooms of a recording that stays
+    let mut p = base();
+    put(&mut p, 0, 1, 0.0, 60.0, 0.0, 0);
+    let title = texts(&mut p, &[(2, 10.0, 2.0)])[0];
+    p.zooms = vec![zoom(900, 20.0), zoom(901, 40.0)];
+    assert!(p.push(&[title], 10.0, 5.0) && at(&p, title) == 15.0);
+    assert_eq!(p.zooms.iter().map(|z| z.time).collect::<Vec<_>>(), [20.0, 40.0]);
+    // 5: captions, markers and zooms go with the video they are about
+    let mut p = base();
+    let a = put(&mut p, 0, 1, 0.0, 10.0, 0.0, 0);
+    let b = put(&mut p, 0, 1, 10.0, 10.0, 10.0, 0);
+    let new = put(&mut p, 1, 3, 40.0, 5.0, 50.0, 0);
+    let t = texts(&mut p, &[(2, 4.0, 1.0), (2, 15.0, 2.0)]);
+    p.zooms = vec![zoom(900, 16.0)];
+    p.markers = vec![Marker { id: 901, time: 17.0, name: "x".into() }];
+    let q = p.fit_between(new, 0, 10.2).unwrap().1;
+    assert_eq!((at(&q, b), at(&q, t[0]), at(&q, t[1]), q.zooms[0].time, q.markers[0].time), (15.0, 4.0, 20.0, 21.0, 22.0));
+    // (two change places: so do their captions)
+    let q = p.fit_between(b, 0, 1.0).unwrap().1;
+    assert_eq!((at(&q, b), at(&q, a), at(&q, t[0]), at(&q, t[1]), q.zooms[0].time), (0.0, 10.0, 14.0, 5.0, 6.0));
 }
 
 /// 2000 captions, all of them dragged: no waiting.

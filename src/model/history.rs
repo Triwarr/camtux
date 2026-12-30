@@ -50,14 +50,15 @@ impl History {
 
 /// In a few words, what was done to get from `a` to `b`.
 pub fn what_changed(a: &Project, b: &Project) -> String {
-    let clips = |p: &Project| p.tracks.iter().enumerate().flat_map(|(i, t)| t.clips.iter().map(move |c| (c.id, (i, c.clone())))).collect::<std::collections::BTreeMap<Id, (usize, Clip)>>();
+    type On = (usize, Clip);
+    let clips = |p: &Project| p.tracks.iter().enumerate().flat_map(|(i, t)| t.clips.iter().map(move |c| (c.id, (i, c.clone())))).collect::<std::collections::BTreeMap<Id, On>>();
     let (ca, cb) = (clips(a), clips(b));
     let name = |c: &Clip, p: &Project| {
         let l = c.label(p).replace('\n', " ");
         let short: String = l.chars().take(28).collect();
         if short.len() < l.len() { format!("“{short}…”") } else { format!("“{l}”") }
     };
-    let some = |v: &[&(usize, Clip)], p: &Project| if let [one] = v { name(&one.1, p) } else { format!("{} clips", v.len()) };
+    let some = |v: &[&On], p: &Project| if let [one] = v { name(&one.1, p) } else { format!("{} clips", v.len()) };
     let new: Vec<_> = cb.iter().filter(|(id, _)| !ca.contains_key(id)).map(|x| x.1).collect();
     let gone: Vec<_> = ca.iter().filter(|(id, _)| !cb.contains_key(id)).map(|x| x.1).collect();
     if !new.is_empty() || !gone.is_empty() {
@@ -72,7 +73,7 @@ pub fn what_changed(a: &Project, b: &Project) -> String {
             "a cut".into()
         };
     }
-    let other: Vec<(&(usize, Clip), &(usize, Clip))> = ca.iter().filter_map(|(id, x)| cb.get(id).filter(|y| *y != x).map(|y| (x, y))).collect();
+    let other: Vec<(&On, &On)> = ca.iter().filter_map(|(id, x)| cb.get(id).filter(|y| *y != x).map(|y| (x, y))).collect();
     if let Some((x, y)) = other.first() {
         let (c, d) = (&x.1, &y.1);
         let which = if other.len() == 1 { name(d, b) } else { format!("{} clips", other.len()) };

@@ -127,7 +127,10 @@ fn fetch(url: &str, sum: &str, to: &std::path::Path) -> Result<(), String> {
 
 /// Which speech-to-text engine is installed, if any.
 pub fn whisper_engine() -> Option<&'static str> {
-    static C: Cached<Option<&'static str>> = Cached::new(|| if speech_path().is_file() { return Some("whisper-cli") } else { ["whisper-cli", "whisper-cpp", "whisper"].into_iter().find(|b| export::which(b)) });
+    static C: Cached<Option<&'static str>> = Cached::new(|| {
+        let own = speech_path().is_file().then_some("whisper-cli");
+        own.or_else(|| ["whisper-cli", "whisper-cpp", "whisper"].into_iter().find(|b| export::which(b)))
+    });
     C.get()
 }
 
@@ -525,11 +528,18 @@ impl App {
                 } else {
                     let base = dir.join("speech");
                     let own = speech_path();
+                    #[cfg(unix)]
+                    if own.is_file() {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755))?;
+                    }
                     let mut c = if own.is_file() { crate::proc::command(&own) } else { crate::proc::command(engine) };
                     c.arg("-m").arg(&model).arg("-f").arg(&wav).args(["-l", &lang, "-osrt", "-of"]).arg(&base);
                     let out = crate::system::run(c)?;
                     if !out.status.success() {
-                        anyhow::bail!("{engine} failed: {}", String::from_utf8_lossy(&out.stderr));
+                        let said = String::from_utf8_lossy(&out.stderr);
+                        let said: Vec<&str> = said.lines().rev().take(6).collect();
+                        anyhow::bail!("The speech recognition stopped ({}).\n{}", out.status, said.into_iter().rev().collect::<Vec<_>>().join("\n"));
                     }
                     dir.join("speech.srt")
                 };
@@ -558,11 +568,6 @@ impl App {
             let program = speech_path();
             if let (Some(name), None) = (SPEECH, engine) {
                 crate::update::extra(name, &program)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-                }
             }
             if !model.exists() {
                 fetch(WHISPER_MODEL_URL, WHISPER_MODEL_SHA256, &model)?;

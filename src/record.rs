@@ -1265,7 +1265,6 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
         }
         v
     };
-    let mut have_sound = false;
     if settings.record_screen {
         if is_wayland() {
             let screen = dir.join("screen.mp4");
@@ -1301,7 +1300,6 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
                     return Err(e);
                 }
             };
-            have_sound = !early.is_empty();
             procs.extend(early);
             procs.extend(p);
             portal = Some(share);
@@ -1340,9 +1338,8 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
             cursor = Some((stop.clone(), cursor_logger(cpath.clone(), stop, (x as f32, y as f32), layer, pace.clone()), pace.t0, cpath));
         }
     }
-    if !have_sound {
-        plans.extend(sounds());
-    }
+    // (on Wayland they run already)
+    plans.extend(sounds().into_iter().filter(|s| procs.iter().all(|p| p.source != Some(s.source))));
     if let Some(dev) = settings.webcam.clone() {
         let make = move |out: &Path, _: bool| {
             let mut c = ff();

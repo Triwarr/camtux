@@ -5,13 +5,15 @@ name: Speech recognition
 # until this file changes.
 on:
   workflow_call:
+  # (to try it, and to have them ready before a release)
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   TAG: v1.8.2
-  OPTS: -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DCMAKE_BUILD_TYPE=Release
+  OPTS: -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DCMAKE_BUILD_TYPE=Release
 
 jobs:
   build:

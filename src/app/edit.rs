@@ -140,7 +140,9 @@ impl App {
         } else if !self.selection_locked()
             && let Some(id) = self.selected.take()
         {
-            self.project.ripple_delete_linked(id);
+            if !self.project.ripple_delete_several(&[id]) {
+                self.status = select::GAP_STAYS.into();
+            }
         }
     }
 
@@ -269,7 +271,7 @@ impl App {
         // affects all tracks
         let span = self.selected.and_then(|id| self.project.clip(id)).map(|c| (c.start, c.end()));
         if span.is_none() && self.range.is_none() {
-            self.error = Some("Select a clip with sound, or drag over an empty part of the timeline to select a range, first.".into());
+            self.error = Some("Select a clip with sound, or hold Shift and drag over the row of times to select a part, first.".into());
             return;
         }
         let clips: Vec<Clip> = {

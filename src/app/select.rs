@@ -14,6 +14,9 @@ pub struct Also {
     alone: bool,
 }
 
+/// (Moving what comes after would put a sound and its picture out of step.)
+pub(super) const GAP_STAYS: &str = "Deleted. The gap stays: something on another track is in the way of what comes after";
+
 impl App {
     /// Every selected clip, the one whose properties are shown first.
     pub fn selection(&self) -> Vec<Id> {
@@ -176,8 +179,9 @@ impl App {
         let all = ids.len();
         ids.retain(|id| !self.project.is_locked(*id));
         let n = ids.len();
+        let mut stays = false;
         if close {
-            self.project.ripple_delete_several(&ids);
+            stays = !self.project.ripple_delete_several(&ids);
         } else {
             for id in ids {
                 self.project.remove_clip(id);
@@ -185,6 +189,7 @@ impl App {
         }
         self.select(None, vec![]);
         self.status = match all - n {
+            _ if stays => GAP_STAYS.into(),
             0 if one => crate::system::keys("Deleted, with what was recorded with it. (Alt+click picks only one of them.)").to_string(),
             0 => format!("{n} clips deleted"),
             k => format!("{n} clips deleted, {k} on locked tracks not"),

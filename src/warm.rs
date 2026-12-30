@@ -250,8 +250,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        let mut p = crate::model::Project::default();
-        p.media = vec![m];
+        let mut p = crate::model::Project { media: vec![m], ..Default::default() };
         let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 3.0);
         p.tracks[0].clips.push(c);
         keep(&sound(48000));

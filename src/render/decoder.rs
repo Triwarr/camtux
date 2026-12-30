@@ -7,6 +7,8 @@ use super::*;
 /// Streams frames of one video file at a fixed rate and size from an ffmpeg
 /// child process.
 pub struct VideoDecoder {
+    /// Dropped: nobody waits for a picture any more.
+    unwanted: Arc<std::sync::atomic::AtomicBool>,
     /// (gone once dropped: see `reap`)
     pub(super) child: Option<Child>,
     pub(super) frames: Frames,
@@ -106,7 +108,7 @@ pub(super) enum Frames {
 /// Frames a preview decoder keeps ready.
 pub(super) const READ_AHEAD: usize = 8;
 
-pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>, mut again: Option<std::process::Command>, #[cfg_attr(not(test), allow(unused_variables))] path: &Path) -> Frames {
+pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>, mut again: Option<std::process::Command>, unwanted: Arc<std::sync::atomic::AtomicBool>, #[cfg_attr(not(test), allow(unused_variables))] path: &Path) -> Frames {
     let (tx, rx) = sync_channel::<(i64, Vec<u8>)>(frames);
     let skip_to = Arc::new(AtomicI64::new(0));
     let skip = skip_to.clone();
@@ -124,7 +126,7 @@ pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, firs
             if from.read_exact(&mut buf).is_err() {
                 // one that was started in advance and shows nothing at all:
                 // the ordinary way, once
-                let Some((c, out)) = again.take().filter(|_| n == 0).and_then(|c| crate::system::spawn_helper(c).ok()).and_then(|mut c| c.stdout.take().map(|o| (c, o))) else { break };
+                let Some((c, out)) = again.take().filter(|_| n == 0 && !unwanted.load(Ordering::Relaxed)).and_then(|c| crate::system::spawn_helper(c).ok()).and_then(|mut c| c.stdout.take().map(|o| (c, o))) else { break };
                 (second, from) = (Some(c), out);
                 if from.read_exact(&mut buf).is_err() {
                     break;
@@ -200,9 +202,11 @@ impl VideoDecoder {
         };
         let stdout = child.stdout.take()?;
         let first_after = Arc::new(AtomicU32::new(0));
+        let unwanted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         Some(Self {
+            unwanted: unwanted.clone(),
             child: Some(child),
-            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone(), again, path) } else { Frames::Pipe(stdout) },
+            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone(), again, unwanted.clone(), path) } else { Frames::Pipe(stdout) },
             w,
             h,
             fps,
@@ -307,6 +311,7 @@ impl VideoDecoder {
 
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
+        self.unwanted.store(true, Ordering::Relaxed);
         if let Some(c) = self.child.take() {
             reap(c);
         }
