@@ -57,7 +57,7 @@ impl App {
         } else if self.rec_dialog {
             self.rec_dialog = false;
         } else {
-            self.export_dialog = None;
+            self.close_export();
         }
     }
 
@@ -113,17 +113,24 @@ impl App {
         if self.updater.shown() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.updater.hide();
         }
+        if std::mem::take(&mut self.typing_first) {
+            ctx.request_repaint();
+            return;
+        }
         // these work while typing too (Ctrl+S above all)
         let mut file: Vec<&'static str> = self.after_typing.take().into_iter().collect();
         let waiting = !file.is_empty();
         let writing = ctx.text_edit_focused();
         ctx.input_mut(|i| {
             i.events.retain(|e| {
-                let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+                let egui::Event::Key { key, pressed: true, modifiers, repeat, .. } = e else { return true };
                 // (a plain letter belongs to the text)
                 let safe = !writing || modifiers.command || modifiers.alt || key.name().len() > 1 && key.name().starts_with('F');
                 let Some(a) = keymap::meant(*modifiers, *key).filter(|a| a.typing && safe) else { return true };
-                file.push(a.id);
+                // (held down, it is done once)
+                if !*repeat || a.repeats {
+                    file.push(a.id);
+                }
                 false
             });
         });
@@ -156,7 +163,7 @@ impl App {
             let now = i.modifiers;
             i.events.retain(|e| {
                 let Some((mods, key, repeat)) = keymap::press(e, now) else { return true };
-                if key == Key::Escape && mods.is_none() {
+                if key == Key::Escape && !mods.command {
                     actions.push("esc");
                     return false;
                 }

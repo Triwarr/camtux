@@ -94,6 +94,13 @@ impl App {
         }
     }
 
+    /// Close every video the preview has open.
+    pub(super) fn let_files_go(&mut self) {
+        self.stop_playback();
+        self.not_ready();
+        self.preview.close();
+    }
+
     // ------------------------------------------------------------ playback
 
     pub fn toggle_play(&mut self) {

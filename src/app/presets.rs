@@ -90,7 +90,7 @@ impl<T: Keep> Presets<T> {
     /// (False: another one has that name.)
     pub(super) fn rename(&mut self, old: &str, new: &str) -> Result<bool, String> {
         let new = tidy(new);
-        if new.is_empty() || (new != old && self.list.iter().any(|p| p.name == new)) {
+        if new.is_empty() || !self.list.iter().any(|p| p.name == old) || (new != old && self.list.iter().any(|p| p.name == new)) {
             return Ok(false);
         }
         if let Some(p) = self.list.iter_mut().find(|p| p.name == old) {
@@ -261,7 +261,10 @@ pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, n
             }
         }
     });
-    if let Some(mut n) = naming.take() {
+    // (another one was chosen, or it was deleted: its name isn't being changed
+    // any more)
+    let now = kept.now(set).map(|n| n.0.to_string());
+    if let Some(mut n) = naming.take().filter(|n| n.of.is_none() || n.of == now) {
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut n.name).hint_text(format!("Name, for example: {example}")).desired_width(178.0));
             if std::mem::take(&mut n.fresh) {
@@ -277,7 +280,7 @@ pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, n
             let go = ui.add_enabled(may, egui::Button::new(text)).on_disabled_hover_text(if name.is_empty() { "Type a name first" } else { "Another preset has that name" }).clicked() || (enter && may);
             if go {
                 row.said = match &n.of {
-                    Some(old) => told(kept.rename(old, &name).map(|_| ()), format!("The preset is called \"{name}\" now")),
+                    Some(old) => told(kept.rename(old, &name).and_then(|done| if done { Ok(()) } else { Err("it can't have that name".into()) }), format!("The preset is called \"{name}\" now")),
                     None => told(kept.keep(&name, set), format!("Saved the preset \"{name}\"")),
                 };
             } else if !ui.button("✕").clicked() {

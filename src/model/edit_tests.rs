@@ -482,6 +482,28 @@ fn recordings_stay_in_step_whatever_is_cut() {
     }
 }
 
+/// Freezing the picture in the middle: what is before and after are two, and
+/// sound that is locked keeps its picture where it is.
+#[test]
+fn a_pause_in_a_recording_makes_two() {
+    let (mut p, [v, a, s]) = recording();
+    p.split_clip(v, 5.0).unwrap();
+    p.insert_gap(5.0, 3.0);
+    assert_eq!(p.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(), [2, 2, 2]);
+    let after: Vec<&Clip> = p.tracks.iter().map(|t| &t.clips[1]).collect();
+    assert!(after.iter().all(|c| c.link == after[0].link && c.link != 0 && (c.start - 8.0).abs() < 0.03));
+    assert!([v, a, s].iter().all(|i| p.clip(*i).unwrap().link != after[0].link) && p.linked(v).len() == 2);
+    // a piece of the picture goes, but its sound is locked
+    let (mut p, [v, a, _]) = recording();
+    let mid = p.split_linked(v, 5.0).unwrap();
+    p.split_linked(mid, 8.0).unwrap();
+    p.tracks[1].locked = true;
+    let before = p.clone();
+    assert_eq!(p.ripple_delete_several(&[mid]), Closed::GapStays);
+    assert!(p.clip(mid).is_none() && p.tracks[1] == before.tracks[1] && p.clip(a).is_some());
+    assert!(p.tracks[0].clips.iter().all(|c| before.clip(c.id).unwrap().start == c.start), "the picture stays with its sound");
+}
+
 /// Every two clips that belong together.
 fn pairs(p: &Project) -> Vec<(Id, Id, Id)> {
     let all: Vec<&Clip> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link != 0).collect();

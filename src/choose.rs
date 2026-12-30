@@ -68,9 +68,14 @@ impl Dialog {
         for (n, e) in &self.filters {
             d = d.add_filter(n, e);
         }
-        // (some desktops show no name when they don't know the folder)
-        let videos = || dirs::video_dir().or_else(dirs::home_dir).filter(|d| what == What::Save && self.name.is_some() && d.is_dir());
-        if let Some(p) = self.dir.clone().or_else(videos) {
+        // (some of Linux's desktops show no name when they don't know the
+        // folder; the others remember the last one themselves)
+        let some = || {
+            let film = self.name.as_ref().is_some_and(|n| [".mp4", ".webm", ".gif"].iter().any(|e| n.ends_with(e)));
+            let ask = cfg!(target_os = "linux") && what == What::Save && self.name.is_some();
+            [if film { dirs::video_dir() } else { dirs::document_dir() }, dirs::home_dir()].into_iter().flatten().find(|d| ask && d.is_dir())
+        };
+        if let Some(p) = self.dir.clone().or_else(some) {
             d = d.set_directory(p);
         }
         if let Some(n) = &self.name {

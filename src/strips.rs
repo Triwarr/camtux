@@ -33,8 +33,9 @@ struct Made {
 /// The strips there are, and the one that is being made.
 #[derive(Default)]
 pub struct Strips {
-    done: std::collections::HashMap<Id, (PathBuf, Option<Strip>)>,
-    making: Option<(Id, PathBuf, Receiver<Option<Made>>)>,
+    /// (Of which file, from which moment on.)
+    done: std::collections::HashMap<Id, (PathBuf, f64, Option<Strip>)>,
+    making: Option<(Id, PathBuf, f64, Receiver<Option<Made>>)>,
 }
 
 /// How far apart a recording's complete pictures are, in seconds.
@@ -92,7 +93,7 @@ impl App {
     /// Once a frame: take what is ready, begin with the next file. Not while
     /// it plays, records or exports: that needs the computer more.
     pub fn poll_strips(&mut self, ctx: &egui::Context) {
-        if let Some((id, path, rx)) = &self.strips.making {
+        if let Some((id, path, from, rx)) = &self.strips.making {
             let made = match rx.try_recv() {
                 Ok(m) => m,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
@@ -114,15 +115,15 @@ impl App {
                 let img = egui::ColorImage::from_rgba_unmultiplied([w * ROW, h * rows], &img);
                 Strip { tex: ctx.load_texture(format!("strip{id}"), img, Default::default()), n: m.n, step: m.step, one: vec2(w as f32, h as f32) }
             });
-            self.strips.done.insert(*id, (path.clone(), strip));
+            self.strips.done.insert(*id, (path.clone(), *from, strip));
             self.strips.making = None;
         }
-        if self.playing.is_some() || self.importing > 0 || self.recording_busy() || self.exporting() {
+        if self.playing.is_some() || self.importing > 0 || self.recording_busy() || self.exporting() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         let done = &self.strips.done;
         let used = self.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.hide_video).filter_map(|c| c.media_id()).find(|id| {
-            self.project.media(*id).is_some_and(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0 && done.get(id).is_none_or(|d| d.0 != m.path)) && !self.missing.contains(id)
+            self.project.media(*id).is_some_and(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0 && done.get(id).is_none_or(|d| d.0 != m.path || d.1 > self.shown_from(m) + 0.5)) && !self.missing.contains(id)
         });
         let Some(m) = used.and_then(|id| self.project.media(id)) else { return };
         let (id, path, secs) = (m.id, m.path.clone(), m.duration);
@@ -135,7 +136,7 @@ impl App {
             let _ = tx.send(make(&file, secs, w, from));
             ctx.request_repaint();
         });
-        self.strips.making = Some((id, path, rx));
+        self.strips.making = Some((id, path, from, rx));
     }
 
     /// Where what is shown of a recording's file begins: before that the
@@ -154,7 +155,7 @@ impl App {
 
     /// Draw them into a clip's rectangle. False: there are none (yet).
     pub fn draw_strip(&self, p: &egui::Painter, c: &Clip, body: Rect, alpha: f32) -> bool {
-        let Some((_, Some(s))) = c.media_id().and_then(|m| self.strips.done.get(&m)) else { return false };
+        let Some((_, _, Some(s))) = c.media_id().and_then(|m| self.strips.done.get(&m)) else { return false };
         let h = body.height();
         let w = (h * s.one.x / s.one.y).max(8.0);
         let mut mesh = egui::Mesh::with_texture(s.tex.id());
@@ -179,6 +180,6 @@ impl App {
 
     #[cfg(test)]
     pub fn strip_of(&self, id: Id) -> Option<&Strip> {
-        self.strips.done.get(&id).and_then(|s| s.1.as_ref())
+        self.strips.done.get(&id).and_then(|s| s.2.as_ref())
     }
 }

@@ -129,9 +129,13 @@ pub fn upright(p: &Project, f: Framing) -> Project {
     if !f.fill {
         q.resize_canvas(W, H);
         // (behind what is there, wherever that leaves room)
-        for c in q.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        for (ti, c) in q.tracks.iter_mut().enumerate().flat_map(|(ti, t)| t.clips.iter_mut().map(move |c| (ti, c))) {
+            // (one that fills the picture from left to right, or, with
+            // nothing under it, from top to bottom: not a camera at the side)
+            let alone = || !p.tracks[..ti].iter().filter(|t| !t.hidden).flat_map(|t| &t.clips).any(|o| o.start < c.end() && o.end() > c.start && o.media_id().and_then(|m| p.media(m)).is_some_and(|m| m.has_video()));
+            let fills = |m: &MediaItem| p.clip(c.id).is_some_and(|c| m.width as f32 * c.xform.scale > pw * 0.9 || m.height as f32 * c.xform.scale > ph * 0.9 && alone());
             if let ClipContent::Media { media_id } = c.content
-                && p.media(media_id).is_some_and(|m| m.has_video() && m.width as f32 * p.clip(c.id).map_or(0.0, |c| c.xform.scale) > pw * 0.9)
+                && p.media(media_id).is_some_and(|m| m.has_video() && fills(m))
             {
                 c.look.blur_fill = true;
             }
@@ -151,7 +155,8 @@ pub fn upright(p: &Project, f: Framing) -> Project {
         // the picture; what points at something stays where that is
         let size = match (&c.content, media) {
             (ClipContent::Text(t), _) => Some(text.measure(t)),
-            (_, Some(m)) if m.kind == MediaKind::Image && (m.width as f32 * c.xform.scale) < pw * 0.5 => Some((m.width as f32, m.height as f32)),
+            // (and so does the camera in its corner)
+            (_, Some(m)) if m.has_video() && (m.width as f32 * c.xform.scale) < pw * 0.5 => Some((m.width as f32, m.height as f32)),
             _ => None,
         };
         for x in std::iter::once(&mut c.xform).chain(c.end_xform.as_mut()) {
@@ -296,6 +301,12 @@ mod tests {
         let shape = p.make_clip(ClipContent::Shape(ShapeAnn::new(ShapeKind::Arrow)), 6.0, 1.0);
         let arrow = shape.id;
         p.tracks[1].clips.push(shape);
+        // (the camera of a recording, in its corner)
+        let cam = p.make_clip(ClipContent::Media { media_id: m }, 0.0, 9.0);
+        let cam = Clip { xform: Xform { cx: 1640.0, cy: 905.0, scale: 0.25, rotation: 0.0 }, ..cam };
+        let camera = cam.id;
+        p.add_track();
+        p.tracks.last_mut().unwrap().clips.push(cam);
         let mut e = crate::render::TextEngine::default();
         for at in [0.0, 0.5, 1.0] {
             let q = upright(&p, Framing { fill: true, at });
@@ -313,6 +324,10 @@ mod tests {
                 let (tw, th) = (tw * c.xform.scale / 2.0, th * c.xform.scale / 2.0);
                 assert!(c.xform.cx - tw > 0.0 && c.xform.cx + tw < 1080.0 && c.xform.cy - th > 0.0 && c.xform.cy + th < 1920.0, "{at}: {:?}", c.xform);
             }
+            let x = q.clip(camera).unwrap().xform;
+            let (w, h) = (1920.0 * x.scale / 2.0, 1080.0 * x.scale / 2.0);
+            assert!(w > 200.0 && x.cx - w > 0.0 && x.cx + w < 1080.0 && x.cy + h < 1920.0, "{at}: the camera is at {x:?}");
+            let x = q.clip(v).unwrap().xform;
             // (an arrow stays with what it points at)
             let k = x.scale;
             assert!((q.clip(arrow).unwrap().xform.cx - (left + 960.0 * k)).abs() < 1.0);
@@ -321,6 +336,21 @@ mod tests {
         let q = upright(&p, Framing { fill: false, at: 0.5 });
         let c = q.clip(v).unwrap();
         assert!((1920.0 * c.xform.scale - 1080.0).abs() < 1.0 && c.look.blur_fill);
+        assert!(!q.clip(camera).unwrap().look.blur_fill);
+        // a narrow one too, unless it is next to another
+        for (fills, alone) in [(true, true), (false, false)] {
+            let mut p = p.clone();
+            p.media[0].width = 1440;
+            if alone {
+                p.tracks.last_mut().unwrap().clips.clear();
+            } else {
+                let mut side = p.clip(v).unwrap().clone();
+                (side.id, side.xform.cx) = (camera, 300.0);
+                p.tracks.last_mut().unwrap().clips = vec![side];
+            }
+            let q = upright(&p, Framing { fill: false, at: 0.5 });
+            assert_eq!(q.clip(if alone { v } else { camera }).unwrap().look.blur_fill, fills);
+        }
         // one that is upright already only changes size
         let tall = Project { width: 720, height: 1280, ..Default::default() };
         assert_eq!(upright(&tall, Framing::default()).width, 1080);

@@ -252,7 +252,7 @@ impl Drop for TempFile {
 
 pub fn temp_name(ext: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
-    media::cache_dir().join(format!("work-{}-{}.{ext}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+    media::cache_dir().join(format!("{}{}-{}.{ext}", media::WORK_FILE, std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }
 
 /// The timeline's sound from `from` to `to`, ready to be put into another

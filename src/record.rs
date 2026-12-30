@@ -1545,13 +1545,26 @@ fn finalize_mp4(path: &Path) {
     }
 }
 
+/// Has the countdown waited long enough for one that says nothing? (Each has
+/// its own time: the screen is only started when there is sound.)
+fn waited_enough(s: Option<Source>, for_: Duration) -> bool {
+    for_ > Duration::from_secs(if s == Some(Source::Screen) { 10 } else { 6 })
+}
+
 impl Recording {
     /// Does everything really run: is there a picture, and does the
     /// microphone hear something? (Or it isn't going to, by the look of it.)
-    pub fn runs(&self) -> bool {
+    pub fn runs(&mut self) -> bool {
+        // (one that stopped already isn't waited for: that is looked into as
+        // soon as the recording has begun)
+        let ended: Vec<bool> = self.procs.iter_mut().map(|p| matches!(p.child.try_wait(), Ok(Some(_)))).collect();
         let on = |p: &Proc| p.over || p.file.is_none() || p.first().is_some() && !(p.source == Some(Source::Microphone) && p.monitor.as_ref().is_some_and(|m| m.asleep.load(Ordering::Relaxed)));
-        // (since the first of them was started: the others wait for sound)
-        self.procs.iter().map(|p| p.started).min().unwrap_or(self.started).elapsed() > Duration::from_secs(6) || self.procs.iter().all(on)
+        self.procs.iter().zip(ended).all(|(p, ended)| ended || on(p) || waited_enough(p.source, p.started.elapsed()))
+    }
+
+    /// The countdown has gone, but what people see is still to begin.
+    pub fn waits(&self) -> bool {
+        self.go.is_some_and(|g| Instant::now() < g)
     }
 
     /// The countdown is over: what people see begins at this moment.
@@ -1748,6 +1761,8 @@ impl Recording {
         }
         self.procs.clear();
         let _ = self.stop_inner();
+        // (should something keep a file: it isn't offered as one that was lost)
+        mark_finished(&dir);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1890,6 +1905,15 @@ pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
 mod tests {
     /// N7: offsets come from the first sample, not from process spawn.
     #[cfg(unix)]
+    #[test]
+    fn the_countdown_waits_for_each() {
+        use super::{Duration, Source, waited_enough};
+        // a microphone that took long to wake up, then the screen: that one
+        // still gets its time
+        let s = Duration::from_secs;
+        assert!(waited_enough(Some(Source::Microphone), s(7)) && !waited_enough(Some(Source::Screen), s(7)) && !waited_enough(Some(Source::Camera), s(1)) && waited_enough(Some(Source::Screen), s(11)));
+    }
+
     #[test]
     fn first_sample_is_measured() {
         if !crate::media::tool_available("ffmpeg") {

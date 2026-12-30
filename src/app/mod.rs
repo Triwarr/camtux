@@ -298,6 +298,11 @@ pub struct App {
     pub long_text: Option<egui::Id>,
     /// A file command given while typing: done once what was typed counts.
     after_typing: Option<&'static str>,
+    /// Not before the next picture: the number that was typed is taken over
+    /// while this one is drawn.
+    typing_first: bool,
+    /// The window is closed once more, for the same reason.
+    close_again: bool,
     /// Put the keyboard in this clip's text box.
     pub type_into: Option<Id>,
     window: Option<Parent>,
@@ -631,6 +636,8 @@ impl App {
             export_own: Settings::load().export_own,
             export_began: None,
             after_typing: None,
+            typing_first: false,
+            close_again: false,
             type_into: None,
             window: Parent::of(cc),
             props_of: None,

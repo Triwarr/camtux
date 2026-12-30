@@ -126,17 +126,20 @@ fn fits(ui: &mut egui::Ui, p: &Project, secs: f64, bytes: u64, most: u32) {
 impl App {
     /// The first row of the export window: what CamTux brings, and people's
     /// own.
-    pub(super) fn export_presets_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn export_presets_ui(&mut self, ui: &mut egui::Ui, picture: bool) {
         let Some(d) = &self.export_dialog else { return };
         let changed = d.from.is_some() && !d.as_it_came();
         let mut others = vec![("My own settings", d.from.is_none())];
-        others.extend(export::Preset::ALL.map(|p| (p.label(), d.from == Some(p))));
+        if picture {
+            others.extend(export::Preset::ALL.map(|p| (p.label(), d.from == Some(p))));
+        }
+        let own = d.from.is_none() && self.export_presets.now(d).is_none();
         let r = presets::row(ui, "export-preset", &mut self.export_presets, &mut self.export_naming, d, (&others, changed), "For the school website");
         self.presets_said(r.said);
         let Some(d) = &mut self.export_dialog else { return };
-        let own = d.from.is_none() && self.export_presets.now(d).is_none();
-        // (they are there again when people come back from looking around)
-        if own && (r.other.is_some_and(|i| i > 0) || r.wear.is_some()) {
+        // (they are there again when people come back from looking around, also
+        // when they have just got a name)
+        if own && (r.other.is_some_and(|i| i > 0) || r.wear.is_some() || self.export_presets.now(d).is_some()) {
             self.export_own = Some(d.clone());
         }
         if let Some(i) = r.other {
@@ -175,7 +178,10 @@ impl App {
             }
         });
         if d.fit_mb > 0 {
-            let secs = if d.only_range { self.range.map_or(self.project.duration(), |r| r.1 - r.0) } else { self.project.duration() };
+            // (each file gets that much: the longest one counts)
+            let parts = if d.by_markers { queue::parts(&self.project) } else { vec![] };
+            let part = parts.iter().map(|p| p.0.1 - p.0.0).reduce(f64::max);
+            let secs = part.or(self.range.filter(|_| d.only_range).map(|r| r.1 - r.0)).unwrap_or(self.project.duration());
             // (only its size counts)
             let (width, height) = if d.upright { (1080, 1920) } else { (self.project.width, self.project.height) };
             fits(ui, &Project { width, height, fps: self.project.fps, ..Default::default() }, secs, d.fit_mb as u64 * 1_000_000, d.short.unwrap_or(0));
@@ -229,9 +235,9 @@ impl App {
     pub(super) fn made_for_ui(&mut self, ui: &mut egui::Ui) {
         let Some(d) = &self.export_dialog else { return };
         let (p, k) = (&self.project, d.size(&self.project));
-        if matches!(d.from, Some(export::Preset::YouTube1080 | export::Preset::YouTube4K)) {
+        if d.kind <= 1 && matches!(d.from, Some(export::Preset::YouTube1080 | export::Preset::YouTube4K)) {
             ui.label(RichText::new("YouTube compresses it again, so it gets a good original, as loud as YouTube plays everything.").weak());
-            if k > 1.01 {
+            if k > 1.01 && !(d.kind == 0 && d.fit_mb > 0) {
                 ui.label(RichText::new(format!("Your project is {} × {}: texts and shapes get sharper, recordings only larger. (YouTube shows 4K videos in better quality.)", p.width, p.height)).weak());
             }
         }
@@ -285,6 +291,13 @@ impl App {
         }
     }
 
+    /// The window goes; what was chosen in it is there the next time.
+    pub(super) fn close_export(&mut self) {
+        if let Some(d) = self.export_dialog.take() {
+            self.last_export = Some(d);
+        }
+    }
+
     pub fn open_export_dialog(&mut self) {
         // (while others are being made, this one waits for its turn)
         if !self.exporting() {
@@ -300,10 +313,19 @@ impl App {
             c.media_id().and_then(|m| self.project.media(m)).map(|m| m.kind == MediaKind::Audio).unwrap_or(false)
         }) && self.project.duration() > 0.0;
         // (as it was the last time, if that still makes sense)
-        if let Some(mut d) = self.last_export.clone().filter(|d| d.kind < EXPORT_KINDS.len() && (!audio_only || d.kind >= EXPORT_MP3)) {
+        self.export_naming = None;
+        let mut last = self.last_export.clone();
+        if let Some(d) = &mut last {
+            // (an older CamTux noted some things differently)
+            let audio = d.kind >= EXPORT_MP3 && audio_only;
+            if audio {
+                d.preset = None;
+            }
+            presets::Keep::tidy(d);
+        }
+        if let Some(mut d) = last.filter(|d| d.kind < EXPORT_KINDS.len() && (!audio_only || d.kind >= EXPORT_MP3)) {
             (d.only_range, d.by_markers) = (false, false);
             d.others.clear();
-            presets::Keep::tidy(&mut d);
             self.export_dialog = Some(d);
             return;
         }

@@ -131,6 +131,10 @@ impl App {
             && self.selected.is_none()
         {
             self.status = "Nothing is selected".into();
+        } else if let Some(id) = self.silent_piece() {
+            self.project.remove_clip(id);
+            self.selected = None;
+            self.status = "Deleted the silent piece; the picture and the rest of the sound stay".into();
         } else if self.picked().len() > 1 {
             self.delete_several(false);
         } else if !self.selection_locked()
@@ -146,7 +150,10 @@ impl App {
         } else if self.picked().len() > 1 {
             self.delete_several(true);
         } else if !self.selection_locked()
-            && let Some(id) = self.selected.take()
+            && let Some(id) = self.selected
+            // (Alt+click: this one and nothing that was recorded with it)
+            && (!self.moves_alone(id) || { self.project.unlink(id); true })
+            && self.selected.take().is_some()
             && let closed = self.project.ripple_delete_several(&[id])
             && closed != Closed::All
         {

@@ -286,6 +286,7 @@ impl Project {
     pub fn insert_gap(&mut self, t: f64, dur: f64) {
         let spanning: Vec<Id> = self.tracks.iter().filter(|tr| !tr.locked).flat_map(|tr| &tr.clips).filter(|c| c.start < t - 1e-6 && c.end() > t + 1e-6).map(|c| c.id).collect();
         let mut moved = std::collections::HashSet::new();
+        let mut after = std::collections::HashSet::new();
         for id in spanning {
             let timed = self.clip(id).and_then(|c| c.media_id()).and_then(|m| self.media(m)).is_some_and(|m| m.kind != MediaKind::Image);
             if !timed {
@@ -303,6 +304,19 @@ impl Project {
         for tr in self.tracks.iter_mut().filter(|tr| !tr.locked) {
             for c in tr.clips.iter_mut().filter(|c| c.start >= t - 1e-6 || moved.contains(&c.id)) {
                 c.start += dur;
+                after.insert(c.id);
+            }
+        }
+        // what belonged together and lies on both sides now is two (a clip on
+        // a locked track stays with what is before)
+        let all = || self.tracks.iter().flat_map(|tr| &tr.clips);
+        let ids = |on: bool| -> std::collections::BTreeSet<Id> { all().filter(|c| after.contains(&c.id) == on).flat_map(|c| [c.link, c.group]).filter(|l| *l != 0).collect() };
+        let both: Vec<Id> = ids(true).intersection(&ids(false)).copied().collect();
+        for l in both {
+            let n = self.new_id();
+            for c in self.tracks.iter_mut().flat_map(|tr| &mut tr.clips).filter(|c| after.contains(&c.id)) {
+                c.link = if c.link == l { n } else { c.link };
+                c.group = if c.group == l { n } else { c.group };
             }
         }
         for z in &mut self.zooms {
@@ -1030,6 +1044,10 @@ impl Project {
     /// something after it moves up on other tracks, too. False: it can't be
     /// done without something getting out of step, so nothing was.
     fn take_out(&mut self, ours: &HashSet<usize>, a: f64, b: f64) -> bool {
+        // (sound that is locked can't come along with its picture)
+        if ours.iter().any(|t| self.tracks[*t].locked && self.tracks[*t].clips.iter().any(|c| c.end() > a + 1e-6)) {
+            return false;
+        }
         let tied: HashSet<usize> = ours.iter().flat_map(|t| self.tied_to(*t)).filter(|t| !ours.contains(t)).collect();
         let mut p = self.clone();
         for (i, t) in p.tracks.iter_mut().enumerate() {

@@ -513,6 +513,14 @@ impl App {
                 let (from, to) = range.unwrap_or((0.0, p.duration()));
                 let dir = media::cache_dir().join(format!("asr-{}", std::process::id()));
                 let _ = std::fs::create_dir_all(&dir);
+                // (however this ends: an hour of speech is a large file)
+                struct Gone(PathBuf);
+                impl Drop for Gone {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let _gone = Gone(dir.clone());
                 let wav = dir.join("speech.wav");
                 export::speech_wav(&p, from, to, &wav)?;
                 let srt = if engine == "whisper" {
@@ -545,7 +553,6 @@ impl App {
                     dir.join("speech.srt")
                 };
                 let items = parse_srt(&std::fs::read_to_string(&srt)?);
-                let _ = std::fs::remove_dir_all(&dir);
                 Ok(items.into_iter().map(|(a, b, t)| (a + from, b + from, t)).collect())
             })();
             r.map_err(|e| format!("{e:#}"))

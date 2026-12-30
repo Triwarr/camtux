@@ -221,10 +221,19 @@ fn main() -> eframe::Result {
     // (the working files have another folder now: nobody needs the old ones.
     // Next to a CamTux that runs, that one may: the next start does it.)
     let old = if second { None } else { settings.cache_left.take_if(|d| *d != media::cache_dir()) };
-    if old.is_some() {
+    // (what a crashed export left there is deleted when it is a day old: until
+    // then the folder stays noted. So it does while its disk isn't there)
+    if old.as_ref().is_some_and(|d| !d.is_dir() || media::has_export_files(d)) {
+        settings.cache_left.clone_from(&old);
+    } else if old.is_some() {
         app::Settings { keys: keymap::chosen(), ..settings }.save();
     }
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
+        // (while the disk of the chosen folder was away, the usual one was used)
+        if !second && media::cache_dir() != media::system_cache_dir() {
+            media::clear_cache(&media::system_cache_dir());
+            media::prune_work_files(&media::system_cache_dir());
+        }
         if let Some(d) = old {
             media::clear_cache(&d);
             media::prune_work_files(&d);

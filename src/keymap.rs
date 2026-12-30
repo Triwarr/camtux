@@ -96,10 +96,18 @@ pub fn chosen() -> Own {
 }
 
 /// (What an older or newer CamTux, or a hand, wrote there and this one
-/// doesn't know is left out.)
-pub fn set(mut keys: Own) {
-    keys.retain(|id, k| action(id).is_some() && (k.is_empty() || parse(k).is_some()));
-    with_own(|o| *o = keys);
+/// doesn't know or can't use is left out, and no key does two things.)
+pub fn set(keys: Own) {
+    let mut good = Own::new();
+    for (id, k) in &keys {
+        let Some(a) = action(id) else { continue };
+        match parse(k) {
+            Some(b) if refused(a.id, b).is_none() => give(&mut good, a.id, Some(b)),
+            None if k.is_empty() => give(&mut good, a.id, None),
+            _ => {}
+        }
+    }
+    with_own(|o| *o = good);
 }
 
 pub fn action(id: &str) -> Option<&'static Action> {
@@ -202,9 +210,7 @@ pub fn meant(mods: Modifiers, key: Key) -> Option<&'static Action> {
     // (some keyboards need Shift or Alt to type a bracket or a comma)
     let sign = matches!(key, Key::OpenBracket | Key::CloseBracket | Key::OpenCurlyBracket | Key::CloseCurlyBracket | Key::Comma | Key::Period | Key::Semicolon | Key::Colon | Key::Slash | Key::Backslash | Key::Pipe | Key::Questionmark | Key::Exclamationmark | Key::Plus | Key::Minus | Key::Equals | Key::Quote | Key::Backtick);
     let fits = |b: &Bind| b.key == key && mods.command == b.mods.command && (sign && mods.matches_logically(b.mods) || (mods.shift, mods.alt) == (b.mods.shift, b.mods.alt));
-    let best = ACTIONS.iter().filter_map(|a| of(a.id).iter().filter(|b| fits(b)).map(|b| b.many()).max().map(|n| (n, a))).max_by_key(|x| x.0).map(|x| x.1);
-    // (the Mac's own Edit menu sends these, whatever was chosen here)
-    best.or_else(|| ACTIONS.iter().filter(|a| cfg!(target_os = "macos") && ["undo", "redo", "cut", "copy", "paste", "all"].contains(&a.id)).find(|a| usual(a.id).iter().any(fits)))
+    ACTIONS.iter().filter_map(|a| of(a.id).iter().filter(|b| fits(b)).map(|b| b.many()).max().map(|n| (n, a))).max_by_key(|x| x.0).map(|x| x.1)
 }
 
 /// The key press an event is. (The window makes events of their own of
@@ -233,7 +239,10 @@ pub fn refused(id: &str, b: Bind) -> Option<&'static str> {
         Key::V if id != "paste" && b.mods == Modifiers::COMMAND => Some("That key can only paste."),
         Key::Escape | Key::F1 | Key::Tab | Key::Enter => Some("CamTux needs that key itself."),
         Key::Copy | Key::Cut | Key::Paste => Some("That key belongs to the clipboard."),
-        Key::W | Key::H if cfg!(target_os = "macos") && b.mods.command => Some("macOS needs that key itself."),
+        Key::W | Key::H | Key::M if cfg!(target_os = "macos") && b.mods.command => Some("macOS needs that key itself."),
+        Key::Q if cfg!(target_os = "macos") && b.mods.command && id != "quit" => Some("macOS needs that key itself."),
+        Key::Comma if cfg!(target_os = "macos") && b.mods.command => Some("That key opens these settings."),
+        Key::Num2 if cfg!(target_os = "macos") && b.mods.command && b.mods.shift => Some("That key starts and stops a recording."),
         Key::F4 if cfg!(not(target_os = "macos")) && b.mods.alt => Some("That key closes the window."),
         _ => None,
     }
@@ -247,15 +256,24 @@ pub fn used_by(b: Bind, but: &str) -> Option<&'static Action> {
 /// This key (none: no key) does that from now on, and nothing else.
 pub fn choose(id: &'static str, b: Option<Bind>) {
     let mut keys = chosen();
+    give(&mut keys, id, b);
+    with_own(|o| *o = keys);
+}
+
+fn give(keys: &mut Own, id: &str, b: Option<Bind>) {
     if let Some(b) = b {
-        while let Some(o) = ACTIONS.iter().find(|a| a.id != id && now(&keys, a.id).contains(&b)) {
+        while let Some(o) = ACTIONS.iter().find(|a| a.id != id && now(keys, a.id).contains(&b)) {
             // (its other key stays, if it has two)
-            let left = now(&keys, o.id).into_iter().find(|x| *x != b).map(|x| x.written()).unwrap_or_default();
+            let left = now(keys, o.id).into_iter().find(|x| *x != b).map(|x| x.written()).unwrap_or_default();
             keys.insert(o.id.into(), left);
         }
     }
-    keys.insert(id.into(), b.map(|b| b.written()).unwrap_or_default());
-    set(keys);
+    // (the key it comes with isn't one's own)
+    if b.is_some_and(|b| usual(id) == [b]) {
+        keys.remove(id);
+    } else {
+        keys.insert(id.into(), b.map(|b| b.written()).unwrap_or_default());
+    }
 }
 
 fn now(keys: &Own, id: &str) -> Vec<Bind> {
@@ -330,6 +348,20 @@ mod tests {
         // what is in the settings file and makes no sense is left out
         set([("split", "Ctrl+B"), ("nothing", "S"), ("play", "Ctrl+What")].map(|(a, b)| (a.to_string(), b.to_string())).into());
         assert_eq!((chosen().len(), does("Space")), (1, Some("play")));
+        // nor one that can't work, and none does two things
+        set([("split", "Space"), ("marker", "F1"), ("freeze", "Space")].map(|(a, b)| (a.to_string(), b.to_string())).into());
+        let who: Vec<_> = ACTIONS.iter().filter(|a| of(a.id).contains(&b("Space"))).map(|a| a.id).collect();
+        assert_eq!((who.len(), does("M")), (1, Some("marker")), "{who:?}");
+        set(Own::new());
+        // two that change places, saved and read again
+        choose("split", Some(b("M")));
+        choose("marker", Some(b("S")));
+        set(chosen());
+        assert_eq!((does("M"), does("S")), (Some("split"), Some("marker")));
+        // the key it came with is nothing of one's own
+        choose("marker", Some(b("M")));
+        choose("split", Some(b("S")));
+        assert!(chosen().is_empty(), "{:?}", chosen());
         set(Own::new());
     }
 }

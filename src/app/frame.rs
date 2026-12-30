@@ -65,7 +65,17 @@ impl eframe::App for App {
             }
         }
         // window close with unsaved changes
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+        if std::mem::take(&mut self.close_again) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let closing = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
+        if closing && let Some(f) = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()) {
+            // (a number that is still being typed counts first)
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.memory_mut(|m| m.surrender_focus(f));
+            self.close_again = true;
+            ctx.request_repaint();
+        } else if closing {
             // a recording running, stopping, or its files still on their
             // way into the project
             let recording = self.recording_busy();
@@ -105,6 +115,7 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         {
             for w in std::mem::take(&mut self.mac_menu) {
+                // (a key is being chosen: nothing else happens then)
                 if self.chose_in_menu(w) {
                     continue;
                 }
@@ -123,6 +134,7 @@ impl eframe::App for App {
                     // (a number still being typed counts first; a window that
                     // has to be answered comes first, too)
                     id if !self.modal_open() && self.guide.is_none() => {
+                        self.typing_first = ctx.text_edit_focused();
                         if let Some(f) = ctx.memory(|m| m.focused()) {
                             ctx.memory_mut(|m| m.surrender_focus(f));
                         }
@@ -135,7 +147,7 @@ impl eframe::App for App {
             if !files.is_empty() {
                 self.open_files(files);
             }
-            crate::mac::free_to_quit(!self.dirty() && !self.recording_busy() && self.narration.is_none() && !self.exporting() && !self.updater.restart);
+            crate::mac::free_to_quit(!self.dirty() && !ctx.text_edit_focused() && !self.recording_busy() && self.narration.is_none() && !self.exporting() && !self.updater.restart);
             if crate::mac::wants_to_quit() {
                 self.restore_window = true;
                 self.request(Pending::Quit, &ctx);
@@ -183,8 +195,8 @@ impl eframe::App for App {
 
     /// A Mac's menu bar, and its Control-click, as what the editor knows.
     #[cfg(target_os = "macos")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-        let (events, names) = crate::mac_menu::events();
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (events, names) = crate::mac_menu::events(ctx.text_edit_focused());
         input.events.extend(events);
         self.mac_menu.extend(names);
         for e in &mut input.events {

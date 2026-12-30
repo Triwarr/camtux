@@ -85,7 +85,7 @@ impl App {
     }
 
     fn general_ui(&mut self, ui: &mut egui::Ui) {
-        let (mut changed, mut stop) = (false, false);
+        let mut changed = false;
         let small = |ui: &mut egui::Ui, t: &str| {
             ui.label(RichText::new(t).small().weak());
         };
@@ -104,6 +104,7 @@ impl App {
         theme::section(ui, "Working files");
         small(ui, "Smaller copies of large videos, so that they play smoothly, and what an export needs meanwhile. They can take many gigabytes. CamTux makes them again when it needs them.");
         let usual = crate::media::system_cache_dir();
+        let was = self.cache_dir.clone();
         let chosen = self.cache_dir.as_ref().map(|d| d.join(crate::media::WORK));
         let ask = self.plain_dialog("Where to keep working files");
         ui.horizontal(|ui| {
@@ -131,14 +132,22 @@ impl App {
             let text = if chosen.as_ref().is_some_and(|d| d.parent().is_some_and(|d| !d.is_dir())) { "That folder isn't there now (is its disk connected?): the usual place is used." } else { "From the next start of CamTux on. Then the working files in the old folder are deleted, and nothing else." };
             ui.label(RichText::new(text).small().color(ACCENT));
         }
+        // (the one chosen before may be on a disk that isn't there now: that is
+        // where the files are)
+        if self.cache_dir != was
+            && let Some(d) = was.map(|d| d.join(crate::media::WORK)).filter(|d| *d != now && Some(d) != chosen.as_ref() && !d.is_dir())
+        {
+            self.cache_left = Some(d);
+        }
+        let elsewhere = self.cache_left.as_ref().is_some_and(|d| *d != now && Some(d) != chosen.as_ref());
         let left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
         // (one that is still to be emptied stays noted)
-        if self.cache_left != left && (left.is_some() || self.cache_left.as_ref() == Some(&now)) {
+        if !elsewhere && self.cache_left != left && (left.is_some() || self.cache_left.as_ref() == Some(&now)) {
             self.cache_left = left;
             changed = true;
         }
         ui.horizontal(|ui| {
-            let idle = !self.exporting() && crate::proxy::status().0 == 0;
+            let idle = !self.exporting() && self.narration.is_none() && crate::proxy::status().0 == 0;
             let c = &mut self.cache_size;
             if c.bytes.is_none() && c.rx.is_none() {
                 let (tx, rx) = channel();
@@ -152,15 +161,23 @@ impl App {
             if let Some((left, freed)) = c.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 (c.bytes, c.rx) = (Some(left), None);
                 if let Some(f) = freed {
-                    self.status = format!("Working files deleted: {} free again", size(f));
+                    self.status = format!("Working files deleted: {} free again{}", size(f), if left > 0 { format!(". {} is in use just now and stays", size(left)) } else { String::new() });
                 }
             }
             if ui.add_enabled(idle && c.bytes.is_some_and(|b| b > 0) && c.rx.is_none(), egui::Button::new("Delete them now")).on_hover_text("Your recordings and projects stay as they are").on_disabled_hover_text(if idle { "There is nothing to delete" } else { "Wait until the export and the preview copies are finished" }).clicked() {
-                stop = true;
+                // (Windows deletes nothing that is still open)
+                self.let_files_go();
                 let (tx, rx) = channel();
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
-                    let freed = crate::media::clear_cache(&now);
+                    let mut freed = 0;
+                    for _ in 0..8 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        freed += crate::media::clear_cache(&now);
+                        if crate::media::cache_size(&now) == 0 {
+                            break;
+                        }
+                    }
                     let _ = tx.send((crate::media::cache_size(&now), Some(freed)));
                     ctx.request_repaint();
                 });
@@ -193,9 +210,6 @@ impl App {
         }
         if ui.checkbox(&mut self.updater.prefs.at_start, "Look for updates at startup").changed() {
             self.updater.prefs.save();
-        }
-        if stop {
-            self.stop_playback();
         }
         if changed {
             self.remember_settings();
@@ -288,11 +302,21 @@ impl App {
         true
     }
 
+    /// Say that this key can't be chosen. False: none is being chosen.
+    pub(super) fn choosing_no(&mut self, why: &'static str) -> bool {
+        let Some(c) = &mut self.choosing else { return false };
+        (c.taken, c.no) = (None, Some(why));
+        true
+    }
+
     /// (A Mac's menu takes the keys that are in it: then this says which.)
     #[cfg(target_os = "macos")]
     pub(super) fn chose_in_menu(&mut self, what: &str) -> bool {
-        let (Some(id), Some(b)) = (self.choosing.as_ref().map(|c| c.id), keymap::of(what).into_iter().next()) else { return false };
-        self.chose(id, b);
+        let Some(id) = self.choosing.as_ref().map(|c| c.id) else { return false };
+        match keymap::of(what).into_iter().next() {
+            Some(b) => self.chose(id, b),
+            None => self.choosing = Some(Choosing { id, taken: None, no: Some("The menu bar needs that key itself.") }),
+        }
         true
     }
 

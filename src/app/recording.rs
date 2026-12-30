@@ -45,8 +45,9 @@ const AHEAD: std::time::Duration = std::time::Duration::from_millis(2200);
 /// So long before the recording begins the countdown is gone, and CamTux's
 /// window begins to go: neither is part of the video. (Desktops let a window
 /// shrink or fly away, a Mac takes longest.)
-fn before(goes: bool) -> std::time::Duration {
-    std::time::Duration::from_millis(if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 350 })
+/// (Without the screen nothing of it can be seen.)
+fn before(goes: bool, screen: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if !screen { 0 } else if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 350 })
 }
 
 impl App {
@@ -63,6 +64,7 @@ impl App {
             self.status = "Answer the open question first".into();
             return;
         }
+        self.rec_naming = None;
         self.want_devices = true;
         self.screens = if record::is_wayland() { vec![] } else { crate::system::screens() };
         self.rec_dialog = true;
@@ -100,7 +102,7 @@ impl App {
         }
         if self.recording_busy() {
             // (the last one was called off just now: as soon as it is gone)
-            self.rec_again |= matches!(self.rec_state, RecState::Idle) && self.rec_gone.is_some();
+            self.rec_again |= matches!(self.rec_state, RecState::Idle) && (self.rec_gone.is_some() || self.rec_rx.is_some());
             return;
         }
         // macOS asks its questions first, while CamTux is still to be seen
@@ -140,7 +142,9 @@ impl App {
     /// The countdown is called off.
     fn call_off(&mut self) {
         self.rec_at = None;
-        if let Some(r) = self.rec_ready.take() {
+        if let RecState::Recording(r) = std::mem::replace(&mut self.rec_state, RecState::Idle) {
+            self.discard(*r);
+        } else if let Some(r) = self.rec_ready.take() {
             self.discard(*r);
         } else if self.rec_rx.is_some() {
             // (as soon as it runs)
@@ -165,8 +169,11 @@ impl App {
     /// `until`, or a moment from now when that took longer.
     fn go(&mut self, mut rec: Box<record::Recording>, until: Instant, ctx: &egui::Context) {
         self.rec_troubles = rec.warnings.clone();
-        let goes = self.rec_settings.minimize && self.rec_troubles.is_empty();
-        rec.go(until.max(Instant::now() + before(goes)));
+        let screen = self.rec_settings.record_screen;
+        let goes = self.rec_settings.minimize && screen && self.rec_troubles.is_empty();
+        // (when it all took long the computer is busy: the window needs longer)
+        let late = if Instant::now() > until && goes { std::time::Duration::from_millis(200) } else { Default::default() };
+        rec.go(until.max(Instant::now() + before(goes, screen) + late));
         self.rec_state = RecState::Recording(rec);
         if goes {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -213,7 +220,9 @@ impl App {
     }
 
     pub fn stop_recording(&mut self) {
-        match self.rec_state {
+        match &self.rec_state {
+            // (its first moment is still to come)
+            RecState::Recording(r) if r.waits() => self.call_off(),
             RecState::Recording(_) => {
                 // (what was said at its start is over)
                 if self.error.as_ref().is_some_and(|e| e.starts_with("CamTux is recording")) {
@@ -266,22 +275,23 @@ impl App {
 
     /// Esc: call off a recording that is about to begin.
     pub(super) fn cancel_recording(&mut self) -> bool {
-        match self.rec_state {
-            RecState::Countdown(_) | RecState::Starting => {
-                self.call_off();
-                true
-            }
-            _ => false,
+        match &self.rec_state {
+            RecState::Countdown(_) | RecState::Starting => self.call_off(),
+            RecState::Recording(r) if r.waits() => self.call_off(),
+            // (nor the one that was to come after the last)
+            _ => return std::mem::take(&mut self.rec_again),
         }
+        true
     }
 
     pub fn toggle_recording(&mut self) {
         match self.rec_state {
             // (the shortcut also ends a narration)
             RecState::Idle if self.narration.is_some() => self.stop_narration(),
-            RecState::Idle if self.recording_busy() => self.rec_again = true,
+            // (once more: rather not)
+            RecState::Idle if self.recording_busy() => self.rec_again ^= true,
             RecState::Idle => self.begin_recording(),
-            RecState::Stopping => self.rec_again = true,
+            RecState::Stopping => self.rec_again ^= true,
             _ => self.stop_recording(),
         }
     }
@@ -301,6 +311,10 @@ impl App {
 
     pub(super) fn poll_recording(&mut self, ctx: &egui::Context) {
         while let Ok(k) = self.hotkey_rx.try_recv() {
+            // (a key is being chosen: that one is taken)
+            if self.choosing_no("That key starts, stops or pauses a recording, in every program.") {
+                continue;
+            }
             match k {
                 crate::system::Hot::Record => self.toggle_recording(),
                 crate::system::Hot::Pause => self.pause_recording(ctx),
@@ -389,8 +403,8 @@ impl App {
             self.launch_recorder();
         }
         if let RecState::Countdown(until) = self.rec_state {
-            if Instant::now() + before(self.rec_settings.minimize) >= until
-                && self.rec_ready.as_ref().is_some_and(|r| r.runs())
+            if Instant::now() + before(self.rec_settings.minimize, self.rec_settings.record_screen) >= until
+                && self.rec_ready.as_mut().is_some_and(|r| r.runs())
                 && let Some(r) = self.rec_ready.take()
             {
                 self.go(r, until, ctx);
@@ -523,7 +537,7 @@ impl App {
             ctx.request_repaint();
         }
         self.was_asking = asking;
-        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting | RecState::Resuming) {
+        if matches!(self.rec_state, RecState::Recording(_) | RecState::Starting | RecState::Resuming | RecState::Countdown(_)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if matches!(self.rec_state, RecState::Stopping) || self.importing > 0 {
@@ -672,6 +686,9 @@ impl App {
                 let late = t.offset - zero;
                 if late >= 0.0 {
                     c.start = start + late;
+                } else if m.duration + late * t.speed < 0.05 {
+                    // (over before the countdown was)
+                    continue;
                 } else {
                     c.src_in = (-late * t.speed).min(m.duration - 0.05).max(0.0);
                     c.duration = (m.duration - c.src_in) / t.speed;
@@ -702,6 +719,9 @@ impl App {
                 self.project.tracks[ti].clips.push(c);
                 self.selected = Some(screen.unwrap_or(id));
             }
+        }
+        if self.project.tracks.iter().flat_map(|t| &t.clips).all(|c| c.link != link) {
+            self.add_error(format!("The recording was over before the countdown was, so there is nothing to show. Its files are in {}.", a.dir.display()));
         }
         for m in added {
             self.spawn_assets(m);

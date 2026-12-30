@@ -184,7 +184,7 @@ impl App {
                             ui.add(egui::Spinner::new().size(64.0).color(Color32::WHITE));
                             ui.add_space(40.0);
                         }
-                        ui.label(RichText::new(if left > 0 { "Begin when this is gone.  Esc cancels" } else { "Nearly there: wait a moment…" }).color(Color32::WHITE));
+                        ui.label(RichText::new(if left > 0 { "Begin a moment after this is gone.  Esc cancels" } else { "Nearly there: wait a moment…" }).color(Color32::WHITE));
                     });
                 });
             });
@@ -206,10 +206,8 @@ impl App {
                 let (pw, ph) = (self.project.width as f32, self.project.height as f32);
                 let slot = self.project.slot().is_some();
                 let picture = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| self.has_picture(c));
-                if picture {
-                    self.export_presets_ui(ui);
-                    ui.separator();
-                }
+                self.export_presets_ui(ui, picture);
+                ui.separator();
                 self.made_for_ui(ui);
                 let d = self.export_dialog.as_mut().unwrap();
                 ui.label(RichText::new("Video").weak().small());
@@ -345,7 +343,7 @@ impl App {
             if go {
                 self.start_export();
             } else if !open {
-                self.export_dialog = None;
+                self.close_export();
             }
         }
         self.settings_window(ctx);

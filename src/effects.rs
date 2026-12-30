@@ -152,7 +152,14 @@ impl App {
     /// can't take it, what was recorded with it. (The picture of a recording
     /// has its sound on another track.)
     pub fn effect_for(&self, e: Effect, id: Id) -> Vec<Id> {
-        if self.effect_refused(e, id).is_none() || self.moves_alone(id) {
+        // (a locked, silent or hidden one can take it, but not now: that is no
+        // reason to give it to another)
+        let m = self.project.clip(id).and_then(|c| c.media_id()).and_then(|m| self.project.media(m));
+        let kind = match e {
+            Effect::Sound(_) => m.is_some_and(|m| m.has_audio),
+            _ => m.is_some_and(|m| m.has_video()),
+        };
+        if kind || self.moves_alone(id) {
             return vec![id];
         }
         let with: Vec<Id> = self.project.linked(id).into_iter().filter(|o| self.effect_refused(e, *o).is_none()).collect();

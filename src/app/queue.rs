@@ -197,6 +197,7 @@ impl App {
         let pick = self.plain_dialog("Other projects to export");
         let own = self.path.clone();
         let Some(d) = &mut self.export_dialog else { return };
+        d.only_range &= range.is_some();
         if ui.add_enabled(range.is_some(), egui::Checkbox::new(&mut d.only_range, match range {
             Some((a, b)) => format!("Only the selected range ({:.1} s of {dur:.1} s)", b - a),
             None => "Only the selected range".into(),

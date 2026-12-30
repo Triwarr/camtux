@@ -35,6 +35,17 @@
 - If the screen can't be recorded, or you cancel during the countdown, the microphone is let go at once
 - When you cut a part out and a locked track stays behind, CamTux says which one
 - One damaged preset no longer takes the others with it
+- **After a freeze frame** the part before it and the part after it are two: deleting one leaves the other alone
+- **A picture whose sound is locked** no longer moves up without it when you delete a part and close the gap
+- Alt+click on one part of a recording, then *Delete + close gap*, takes only that part. A piece of sound that you
+  silenced can be deleted by itself
+- **A number you are still typing** counts when you close the window, and on a Mac when you save
+- **Vertical, filled:** the small picture of your camera stays in view. *All of the picture* blurs the bars of 4:3 videos, too
+- An effect for a clip on a locked track isn't given to another clip of that recording instead
+- The export window remembers your choices, also when you close it without exporting. *Only the selected range* switches
+  itself off when there is no range any more
+- Holding Ctrl+R (or Ctrl+S, Ctrl+E…) does it once, not again and again
+- A cancelled recording is gone at once, also when you close CamTux right after
 
 ## 0.18.0 — 2026-12-30
 

@@ -14,10 +14,8 @@ use std::sync::Mutex;
 /// What was chosen since the last picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Chosen {
-    Press(Key, bool),
-    Cut,
-    Copy,
-    Paste,
+    /// From the Edit menu: for the text that is being typed, or the project.
+    Edit(&'static str),
     /// Something without a key: its name.
     Do(&'static str),
 }
@@ -68,6 +66,19 @@ fn key_of(e: &Entry) -> (String, u64) {
     b.map_or((String::new(), 0), |b| (b.key.name().to_lowercase(), COMMAND | if b.mods.shift { SHIFT } else { 0 } | if b.mods.alt { OPTION } else { 0 }))
 }
 
+/// What the entries of the Edit menu are called in `keymap`.
+fn edits(action: &[u8]) -> Option<&'static str> {
+    Some(match action {
+        b"undo:" => "undo",
+        b"redo:" => "redo",
+        b"cut:" => "cut",
+        b"copy:" => "copy",
+        b"paste:" => "paste",
+        b"selectAll:" => "all",
+        _ => return None,
+    })
+}
+
 /// Other keys were chosen: the menus show them.
 pub fn show_keys() {
     // SAFETY: on the main thread; documented queries, and only the entries
@@ -85,12 +96,15 @@ pub fn show_keys() {
             for k in 0..n {
                 let it: Retained<AnyObject> = msg_send![&*sub, itemAtIndex: k];
                 let action: Option<Sel> = msg_send![&*it, action];
-                if action != Some(sel!(chosen:)) {
+                let (key, mods) = if let Some(id) = action.and_then(|a| edits(a.name().to_bytes())) {
+                    key_of(&("", "", false, Chosen::Do(id)))
+                } else if action == Some(sel!(chosen:)) {
+                    let tag: isize = msg_send![&*it, tag];
+                    let Some(e) = OWN.get(tag as usize / 100).and_then(|m| m.get(tag as usize % 100)) else { continue };
+                    key_of(e)
+                } else {
                     continue;
-                }
-                let tag: isize = msg_send![&*it, tag];
-                let Some(e) = OWN.get(tag as usize / 100).and_then(|m| m.get(tag as usize % 100)) else { continue };
-                let (key, mods) = key_of(e);
+                };
                 let key = NSString::from_str(&key);
                 let _: () = msg_send![&*it, setKeyEquivalent: &*key];
                 let _: () = msg_send![&*it, setKeyEquivalentModifierMask: mods];
@@ -132,14 +146,9 @@ define_class!(
 );
 
 unsafe extern "C-unwind" fn edit(_this: *mut AnyObject, cmd: Sel, _sender: *mut AnyObject) {
-    choose(match cmd.name().to_bytes() {
-        b"undo:" => Chosen::Press(Key::Z, false),
-        b"redo:" => Chosen::Press(Key::Z, true),
-        b"cut:" => Chosen::Cut,
-        b"copy:" => Chosen::Copy,
-        b"paste:" => Chosen::Paste,
-        _ => Chosen::Press(Key::A, false),
-    });
+    if let Some(id) = edits(cmd.name().to_bytes()) {
+        choose(Chosen::Edit(id));
+    }
 }
 
 unsafe extern "C-unwind" fn may_edit(_this: *mut AnyObject, _cmd: Sel, _item: *mut AnyObject) -> Bool {
@@ -266,6 +275,8 @@ pub fn build() {
         let _: () = msg_send![&*app, setHelpMenu: &*h];
         // (the entries only point at it)
         std::mem::forget(target);
+        // (people's own keys, in the Edit menu too)
+        show_keys();
     }
 }
 
@@ -279,23 +290,24 @@ fn clipboard() -> Option<String> {
     }
 }
 
-/// What was chosen, as the events the editor knows, and the names of the
-/// rest.
-pub fn events() -> (Vec<Event>, Vec<&'static str>) {
+/// What was chosen: the names of it. In the middle of typing the Edit menu is
+/// about that text, and egui wants to hear of it as events.
+pub fn events(typing: bool) -> (Vec<Event>, Vec<&'static str>) {
     let v = CHOSEN.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
     let (mut out, mut names) = (vec![], vec![]);
     for c in v {
         match c {
-            Chosen::Press(key, shift) => {
-                let modifiers = Modifiers { shift, mac_cmd: true, command: true, ..Default::default() };
+            Chosen::Do(n) => names.push(n),
+            Chosen::Edit(n) if !typing => names.push(n),
+            Chosen::Edit("cut") => out.push(Event::Cut),
+            Chosen::Edit("copy") => out.push(Event::Copy),
+            Chosen::Edit("paste") => out.extend(clipboard().map(Event::Paste)),
+            Chosen::Edit(n) => {
+                let modifiers = Modifiers { shift: n == "redo", mac_cmd: true, command: true, ..Default::default() };
                 for pressed in [true, false] {
-                    out.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+                    out.push(Event::Key { key: if n == "all" { Key::A } else { Key::Z }, physical_key: None, pressed, repeat: false, modifiers });
                 }
             }
-            Chosen::Cut => out.push(Event::Cut),
-            Chosen::Copy => out.push(Event::Copy),
-            Chosen::Paste => out.extend(clipboard().map(Event::Paste)),
-            Chosen::Do(n) => names.push(n),
         }
     }
     (out, names)

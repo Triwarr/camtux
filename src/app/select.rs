@@ -20,7 +20,7 @@ pub(super) fn said(c: Closed) -> &'static str {
     match c {
         Closed::All => "",
         Closed::TitlesStay => "Deleted, and the gap is closed. Titles stayed where they were: they would have been on top of each other",
-        Closed::GapStays => "Deleted. The gap stays: something on another track is in the way of what comes after",
+        Closed::GapStays => "Deleted. The gap stays: a locked track, or something on another one, is in the way of what comes after",
     }
 }
 
@@ -53,6 +53,17 @@ impl App {
     /// Does this clip move without the others of its group?
     pub fn moves_alone(&self, id: Id) -> bool {
         self.also.alone && self.also.main == Some(id) && self.selected == Some(id)
+    }
+
+    /// Is the selected clip a piece of a recording's sound that was silenced?
+    /// Deleting that takes nothing else along: nobody hears it.
+    pub(super) fn silent_piece(&self) -> Option<Id> {
+        let id = self.selected.filter(|_| !self.several())?;
+        let (ti, ci) = self.project.find_clip(id)?;
+        let t = &self.project.tracks[ti];
+        let c = &t.clips[ci];
+        let sound = c.media_id().and_then(|m| self.project.media(m)).is_some_and(|m| m.kind == MediaKind::Audio);
+        (c.link != 0 && c.mute_audio && sound && !t.locked && t.clips.iter().any(|o| o.id != id && o.link == c.link)).then_some(id)
     }
 
     pub fn is_selected(&self, id: Id) -> bool {

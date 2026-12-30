@@ -971,6 +971,110 @@ fn a_locked_track_that_stays_behind_is_named() {
     assert!(u.a.status.starts_with("\"Microphone\" is locked"), "{}", u.a.status);
 }
 
+/// Alt+click on the sound of a recording, then Shift+Del: only the sound goes.
+#[test]
+fn one_of_a_recording_goes_alone() {
+    for alone in [true, false] {
+        let mut u = User::new();
+        let link = u.a.project.new_id();
+        let mut ids = vec![];
+        for ti in 0..2 {
+            while u.a.project.tracks.len() <= ti {
+                u.a.project.add_track();
+            }
+            let id = 9300 + ti as Id;
+            u.a.project.media.push(MediaItem { id, path: format!("/r/{ti}").into(), kind: if ti == 0 { MediaKind::Video } else { MediaKind::Audio }, duration: 10.0, width: 640, height: 360, has_audio: ti > 0, cursor_log: None, cursor_layer: false });
+            let mut c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 10.0);
+            c.link = link;
+            ids.push(c.id);
+            u.a.project.tracks[ti].clips.push(c);
+        }
+        u.a.click_clip(ids[1], if alone { Modifiers::ALT } else { NONE });
+        assert_eq!(u.a.moves_alone(ids[1]), alone);
+        u.a.ripple_delete_selection();
+        assert_eq!((u.a.project.clip(ids[0]).map(|c| c.duration), u.a.project.clip(ids[1]).is_some()), (alone.then_some(10.0), false));
+    }
+}
+
+/// Holding Ctrl+R doesn't start and stop over and over, and a preset's name
+/// that was being changed isn't given to another one.
+#[test]
+fn held_keys_and_old_names() {
+    let mut u = User::new();
+    u.text("One", 0, 0.0, 4.0);
+    let press = || egui::Event::Key { key: Key::R, physical_key: None, pressed: true, repeat: false, modifiers: CTRL };
+    u.step(vec![press()]);
+    assert!(u.a.rec_dialog);
+    u.key(Key::Escape, NONE);
+    assert!(!u.a.rec_dialog);
+    // (still held: the window says it again and again)
+    u.step(vec![press()]);
+    u.wait(2);
+    assert!(!u.a.rec_dialog, "a key that is held does nothing more");
+    assert_eq!(u.a.export_presets.rename("nobody", "somebody"), Ok(false));
+}
+
+/// What was silenced in a recording can be deleted by itself, and an effect
+/// for a locked clip isn't given to another one.
+#[test]
+fn parts_of_a_recording_mind_their_own_business() {
+    let mut u = User::new();
+    let link = u.a.project.new_id();
+    let mut ids = vec![];
+    for (ti, kind) in [MediaKind::Video, MediaKind::Audio, MediaKind::Video].into_iter().enumerate() {
+        while u.a.project.tracks.len() <= ti {
+            u.a.project.add_track();
+        }
+        let id = 9400 + ti as Id;
+        u.a.project.media.push(MediaItem { id, path: format!("/r/{ti}").into(), kind, duration: 10.0, width: 640, height: 360, has_audio: ti == 1, cursor_log: None, cursor_layer: false });
+        let mut c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 10.0);
+        c.link = link;
+        ids.push(c.id);
+        u.a.project.tracks[ti].clips.push(c);
+    }
+    let vivid = crate::effects::Effect::Colours(0);
+    assert_eq!(u.a.effect_for(vivid, ids[1]), [ids[0], ids[2]]);
+    u.a.project.tracks[0].locked = true;
+    assert_eq!(u.a.effect_for(vivid, ids[0]), [ids[0]]);
+    u.a.project.tracks[0].locked = false;
+    u.a.project.silence_range(3.0, 5.0);
+    let mid = u.a.project.tracks[1].clips.iter().find(|c| c.mute_audio).unwrap().id;
+    u.a.click_clip(mid, NONE);
+    u.a.delete_selection();
+    assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(), [1, 2, 1]);
+    // any other piece takes the recording along, as before
+    let first = u.a.project.tracks[1].clips[0].id;
+    u.a.click_clip(first, NONE);
+    u.a.delete_selection();
+    assert!(u.a.project.tracks.iter().all(|t| t.clips.is_empty()));
+}
+
+/// The range is gone while the export window is open: then it isn't "only
+/// the range" any more. And what was chosen there is still there later.
+#[test]
+fn the_export_window_keeps_up() {
+    let mut u = User::new();
+    u.text("One", 0, 0.0, 9.0);
+    u.a.range = Some((1.0, 2.0));
+    u.a.open_export_dialog();
+    let d = u.a.export_dialog.as_mut().unwrap();
+    (d.only_range, d.crf) = (true, 27);
+    u.wait(2);
+    assert!(u.a.export_dialog.as_ref().unwrap().only_range);
+    u.a.range = None;
+    u.wait(2);
+    assert!(!u.a.export_dialog.as_ref().unwrap().only_range);
+    u.key(Key::Escape, NONE);
+    assert!(u.a.export_dialog.is_none());
+    u.a.open_export_dialog();
+    assert_eq!(u.a.export_dialog.as_ref().unwrap().crf, 27);
+    // Esc with Shift still held clears a selection, too
+    u.a.export_dialog = None;
+    u.a.range = Some((1.0, 2.0));
+    u.key(Key::Escape, Modifiers::SHIFT);
+    assert!(u.a.range.is_none());
+}
+
 /// Esc calls off the countdown; Ctrl+R opens the window with choices.
 #[test]
 fn a_recording_can_be_called_off() {
@@ -1935,6 +2039,11 @@ fn a_first_recording_in_a_size_of_ones_own() {
         assert_eq!((u.a.project.width, u.a.project.height), if own { (1080, 1920) } else { (640, 360) });
         assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 1);
     }
+    // over before the countdown was: no crumb of it on the timeline
+    u.a.project = Project::default();
+    let take = record::Take { source: record::Source::Screen, file: v.clone(), offset: 0.0, speed: 1.0 };
+    u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take, media::probe(&v, 1).map_err(|e| e.to_string()))], begins: 2.3, fps: 30 });
+    assert!(u.a.project.tracks.iter().all(|t| t.clips.is_empty()) && u.a.error.as_ref().is_some_and(|e| e.contains("over before")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

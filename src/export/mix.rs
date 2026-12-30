@@ -329,7 +329,7 @@ pub fn graph_args(filter: &str) -> (Vec<OsString>, Option<PathBuf>) {
         return (vec!["-filter_complex".into(), filter.into()], None);
     }
     static N: AtomicU32 = AtomicU32::new(0);
-    let path = media::cache_dir().join(format!("graph-{}-{}.txt", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let path = media::cache_dir().join(format!("{}{}-{}.txt", media::GRAPH_FILE, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     if std::fs::write(&path, filter).is_err() {
         return (vec!["-filter_complex".into(), filter.into()], None);
     }

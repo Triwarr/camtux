@@ -31,6 +31,8 @@ enum Req {
     Ahead { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
     Go { project: Arc<Project>, t0: f64, gate: Arc<Gate>, width: u32, asked: u64 },
     LetGo,
+    /// Close every file.
+    Close,
     /// An edit while playing: go on with this version.
     Update(Arc<Project>),
     Stop(u64),
@@ -173,6 +175,10 @@ impl PreviewWorker {
     }
     pub fn let_go(&self) {
         let _ = self.tx.send(Req::LetGo);
+    }
+    /// Close all files. (The next picture opens them again.)
+    pub fn close(&self) {
+        let _ = self.tx.send(Req::Close);
     }
     pub fn update(&self, project: Arc<Project>) {
         let _ = self.tx.send(Req::Update(project));
@@ -338,7 +344,7 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
             }
         }
         // (getting ready changes nothing about what is on screen)
-        if req.as_ref().is_some_and(|r| !matches!(r, Req::Ahead { .. } | Req::LetGo)) {
+        if req.as_ref().is_some_and(|r| !matches!(r, Req::Ahead { .. } | Req::LetGo | Req::Close)) {
             rest = None;
             req_no += 1;
             // under the lock, so an older picture can't slip in after this
@@ -400,6 +406,11 @@ fn worker(rx: Receiver<Req>, refine: Sender<Refine>, out: Out, asked: Asked, lat
                     playing = None;
                     play_r.rest();
                 }
+            }
+            Some(Req::Close) => {
+                (playing, rest, quiet) = (None, None, false);
+                play_r.rest();
+                still_r.rest();
             }
             Some(Req::Stop(no)) => {
                 answered.store(no, Ordering::SeqCst);
