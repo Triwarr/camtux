@@ -347,6 +347,19 @@ fn first_steps_of_a_new_user() {
     u.a.snapping = false;
     assert_eq!(starts(&u), [0.0, 3.0, 2.0], "{}", u.a.status);
     u.key(Key::Z, CTRL);
+    // the first one behind the last, its front edge at the end of that: the
+    // hole it came from closes; further on it stays where it is dropped
+    u.a.snapping = true;
+    let (from, to) = (u.tl(1.0, 0), u.tl(7.0, 0));
+    u.drag(from, to);
+    assert_eq!(starts(&u), [4.0, 0.0, 3.0], "{}", u.a.status);
+    u.key(Key::Z, CTRL);
+    u.a.snapping = false;
+    let to = u.tl(9.0, 0);
+    u.drag(from, to);
+    let now = starts(&u);
+    assert!((now[0] - 8.0).abs() < 0.06 && now[1..] == [2.0, 5.0], "{now:?}");
+    u.key(Key::Z, CTRL);
     // deleting leaves a gap, and that closes
     let at = u.tl(3.0, 0);
     u.click(at);

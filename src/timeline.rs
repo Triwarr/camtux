@@ -517,7 +517,7 @@ impl App {
                 let lr = lane_rect(to_track);
                 let ok = self.project.tracks[to_track].fits(to_start, c.duration, Some(id)) && !self.project.tracks[to_track].locked;
                 // dropped on others it goes in between them: a line shows where
-                let between = if ok { None } else { self.drop_between(id, to_track, to_start) };
+                let between = if ok { self.drop_behind(id, to_track, to_start) } else { self.drop_between(id, to_track, to_start) };
                 let ok = ok || between.is_some();
                 let cr = Rect::from_min_max(pos2(t2x(to_start), lr.top() + 3.0), pos2(t2x(to_start + c.duration), lr.bottom() - 3.0));
                 let mut g = c.clone();
@@ -1087,6 +1087,11 @@ impl App {
                     self.status = "There is no room for all of them there".into();
                 }
             } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
+                && let Some((_, after, along)) = self.drop_behind(id, to_track, to_start)
+            {
+                self.project = after;
+                self.status = if along { "Put behind it: the place it came from is closed" } else { "Put behind it, but the titles above it stayed: they would have been on top of each other" }.into();
+            } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
                 && self.project.clip(id).is_some_and(|c| (c.start - to_start).abs() > 1e-9 || self.project.find_clip(id).is_some_and(|(ti, _)| ti != to_track))
                 && !self.project.move_linked(id, to_start, to_track)
             {
@@ -1279,6 +1284,24 @@ impl App {
         let on = |t: f64| cuts.iter().any(|c| (c - t).abs() < near);
         let mut places = [start, start + dur].into_iter().filter(|t| on(*t)).chain([self.tl.at]);
         places.find_map(|t| self.project.fit_between(id, track, t))
+    }
+
+    /// A clip that is dropped right at the end of another one on its own
+    /// track, and past others: that is changing places, too, so the place
+    /// it came from closes. (Elsewhere it goes where it is dropped, and
+    /// leaves a gap.)
+    fn drop_behind(&self, id: Id, track: usize, start: f64) -> Option<(f64, Project, bool)> {
+        let (from, ci) = self.project.find_clip(id)?;
+        let t = &self.project.tracks[from];
+        let c = &t.clips[ci];
+        let near = 10.0 / self.pps as f64;
+        let behind = |o: &&Clip| o.id != id && (o.end() - start).abs() < near;
+        let past = |o: &Clip| o.id != id && o.start >= c.end() - 0.1 && o.end() <= start + near;
+        if from != track || !t.clips.iter().any(past) {
+            return None;
+        }
+        let end = t.clips.iter().find(behind)?.end();
+        self.project.fit_between(id, track, end)
     }
 
     /// Can several clips go so many tracks up (or down) as well? Otherwise

@@ -465,7 +465,7 @@ impl App {
         }
         let play = if self.playing.is_some() { "❚❚" } else { "▶" };
         if ui
-            .add(egui::Button::new(RichText::new(play).size(16.0).color(Color32::from_rgb(8, 22, 20))).fill(ACCENT).corner_radius(14).min_size(vec2(40.0, 28.0)))
+            .add(egui::Button::new(RichText::new(play).size(16.0).color(Color32::from_rgb(8, 22, 20))).fill(ACCENT).corner_radius(14).min_size(vec2(48.0, 28.0)))
             .on_hover_text("Play / pause (Space)")
             .clicked()
         {
