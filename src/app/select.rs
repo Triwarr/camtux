@@ -10,14 +10,32 @@ use super::*;
 pub struct Also {
     main: Option<Id>,
     others: Vec<Id>,
+    /// Picked with Alt: it moves without its group.
+    alone: bool,
 }
 
 impl App {
     /// Every selected clip, the one whose properties are shown first.
     pub fn selection(&self) -> Vec<Id> {
         let Some(main) = self.selected else { return vec![] };
-        let others = self.also.others.iter().filter(|o| self.also.main == Some(main) && **o != main && self.project.clip(**o).is_some());
-        std::iter::once(main).chain(others.copied()).collect()
+        if self.also.main != Some(main) || self.also.others.is_empty() {
+            return vec![main];
+        }
+        let there: std::collections::HashSet<Id> = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+        std::iter::once(main).chain(self.also.others.iter().copied().filter(|o| *o != main && there.contains(o))).collect()
+    }
+
+    /// Once a frame: when anything selected another clip (or none), the
+    /// others are forgotten, and don't come back with it later.
+    pub(super) fn tidy_selection(&mut self) {
+        if self.also.main != self.selected {
+            self.also = Also { main: self.selected, ..Default::default() };
+        }
+    }
+
+    /// Does this clip move without the others of its group?
+    pub fn moves_alone(&self, id: Id) -> bool {
+        self.also.alone && self.also.main == Some(id) && self.selected == Some(id)
     }
 
     pub fn is_selected(&self, id: Id) -> bool {
@@ -31,7 +49,7 @@ impl App {
     /// Select these; `main` is the one whose properties are shown.
     pub fn select(&mut self, main: Option<Id>, others: Vec<Id>) {
         self.selected = main;
-        self.also = Also { main, others };
+        self.also = Also { main, others, alone: false };
         self.sel_anim = None;
         self.selected_zoom = None;
         if main.is_some() {
@@ -73,6 +91,7 @@ impl App {
             self.select(Some(from), all);
         } else {
             self.select(Some(id), group);
+            self.also.alone = how.alt;
         }
     }
 
@@ -120,7 +139,7 @@ impl App {
             let from = t.clips[ci].start;
             ids.extend(t.clips.iter().filter(|c| c.start >= from - 1e-9).map(|c| c.id));
         }
-        self.project.company(&ids)
+        self.project.company(&ids, !self.moves_alone(id))
     }
 
     pub fn group_selection(&mut self) {
@@ -151,14 +170,7 @@ impl App {
         ids.retain(|id| !self.project.is_locked(*id));
         let n = ids.len();
         if close {
-            // (from the end on, so the others stay where they are meanwhile)
-            ids.sort_by(|a, b| {
-                let at = |id: &Id| self.project.clip(*id).map_or(0.0, |c| c.start);
-                at(b).total_cmp(&at(a))
-            });
-            for id in ids {
-                self.project.ripple_delete_linked(id);
-            }
+            self.project.ripple_delete_several(&ids);
         } else {
             for id in ids {
                 self.project.remove_clip(id);
@@ -175,7 +187,9 @@ impl App {
     pub(super) fn split_several(&mut self) {
         let t = self.playhead;
         let mut halves = vec![];
-        for id in self.selection() {
+        let ids = self.selection();
+        let groups = ids.iter().filter_map(|id| self.project.clip(*id)).filter(|c| c.active_at(t)).map(|c| c.group).collect();
+        for id in ids {
             // (its sound may be cut along with the picture: not twice)
             if !self.project.is_locked(id) && self.project.clip(id).is_some_and(|c| c.active_at(t)) && let Some(r) = self.project.split_linked(id, t) {
                 halves.push(r);
@@ -184,6 +198,7 @@ impl App {
         if halves.is_empty() {
             self.status = "None of the selected clips is at the playhead".into();
         } else {
+            self.project.part_groups(&groups, t);
             self.select(halves.first().copied(), halves);
         }
     }

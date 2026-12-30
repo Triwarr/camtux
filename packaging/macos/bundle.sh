@@ -28,9 +28,28 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$I" -o "$A/Contents/Resources/CamTux.icns"
 rm -r "$I"
-# (signed by nobody in particular: enough for macOS to run it)
-for t in ffmpeg ffprobe; do codesign --force --sign - "$A/Contents/MacOS/$t"; done
-codesign --force --sign - --identifier com.triwarr.camtux "$A"
+# (signed by nobody in particular: enough for macOS to run it. With a
+# certificate of our own, see tools/mac-signing-key.sh, macOS also knows the
+# next version as the same program)
+SIGN=(--sign -)
+if [ -n "${MAC_SIGN_P12:-}" ]; then
+  K=$(mktemp -d)
+  CHAIN=$K/sign.keychain-db
+  WAS=$(security list-keychains -d user | tr -d '"' | xargs)
+  trap 'security list-keychains -d user -s $WAS; security delete-keychain "$CHAIN" 2>/dev/null || true; rm -rf "$K"' EXIT
+  security create-keychain -p "$MAC_SIGN_PASSWORD" "$CHAIN"
+  security unlock-keychain -p "$MAC_SIGN_PASSWORD" "$CHAIN"
+  printf %s "$MAC_SIGN_P12" | base64 -D > "$K/sign.p12"
+  security import "$K/sign.p12" -k "$CHAIN" -P "$MAC_SIGN_PASSWORD" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MAC_SIGN_PASSWORD" "$CHAIN" >/dev/null
+  security list-keychains -d user -s "$CHAIN" $WAS
+  WHO=$(security find-identity -p codesigning "$CHAIN" | sed -n 's/^ *1) \([0-9A-F]*\).*/\1/p' | head -1)
+  [ -n "$WHO" ] || { echo "the certificate can't be used"; exit 1; }
+  SIGN=(--sign "$WHO" --keychain "$CHAIN" --timestamp=none)
+fi
+for t in ffmpeg ffprobe; do codesign --force "${SIGN[@]}" "$A/Contents/MacOS/$t"; done
+codesign --force "${SIGN[@]}" --identifier com.triwarr.camtux "$A"
+codesign -d -r- "$A" 2>&1 | grep designated
 codesign --verify --deep --strict "$A"
 ln -s /Applications "$S/Applications"
 cp "packaging/macos/First start.txt" "$S/"

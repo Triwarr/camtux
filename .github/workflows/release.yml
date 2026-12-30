@@ -299,6 +299,7 @@ jobs:
     needs: mac-ready
     if: needs.mac-ready.outputs.run == ''
     uses: ./.github/workflows/mac-package.yml
+    secrets: inherit
 
   # Linux and Windows don't wait for a Mac: when its package isn't there yet,
   # `mac-follows` adds it to the release later.

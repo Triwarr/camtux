@@ -106,6 +106,9 @@ jobs:
           strip camtux-universal
           chmod +x ff/ffmpeg ff/ffprobe
       - name: Package
+        env:
+          MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
         run: packaging/macos/bundle.sh camtux-universal ff dist
       - name: Check the package
         run: packaging/macos/check.sh dist shots

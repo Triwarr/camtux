@@ -36,6 +36,8 @@ impl Order {
 }
 
 static WAITING: Mutex<Vec<(Order, Child)>> = Mutex::new(vec![]);
+/// Those that are being started now.
+static COMING: Mutex<Vec<Order>> = Mutex::new(vec![]);
 /// Milliseconds one start takes, + 1; 0: not known.
 static TAKES: AtomicU32 = AtomicU32::new(0);
 
@@ -79,15 +81,34 @@ pub fn keep(o: &Order) {
     }
     let o = o.clone();
     std::thread::spawn(move || {
-        if waiting().iter().filter(|w| w.0 == o).count() >= EACH {
-            return;
+        let same = |w: &[(Order, Child)]| w.iter().filter(|w| w.0 == o).count();
+        {
+            let w = waiting();
+            let mut coming = COMING.lock().unwrap_or_else(|e| e.into_inner());
+            if same(&w) + coming.iter().filter(|c| **c == o).count() >= EACH {
+                return;
+            }
+            coming.push(o.clone());
         }
-        let Ok(c) = crate::system::spawn_helper(o.command()) else { return };
+        let c = crate::system::spawn_helper(o.command());
         let mut w = waiting();
-        w.push((o, c));
-        let old: Vec<_> = if w.len() > MOST { w.drain(..1).collect() } else { vec![] };
+        let mut coming = COMING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = coming.iter().position(|c| *c == o) {
+            coming.remove(i);
+        }
+        drop(coming);
+        let Ok(c) = c else { return };
+        w.push((o.clone(), c));
+        // too many: one for a picture of another size goes first, never a
+        // sound that will be asked for again
+        let old = (w.len() > MOST).then(|| {
+            let i = w.iter().position(|w| w.0.preview && w.0 != o).unwrap_or(0);
+            w.remove(i)
+        });
         drop(w);
-        old.into_iter().for_each(|(_, c)| end(c));
+        if let Some((_, c)) = old {
+            end(c);
+        }
     });
 }
 
@@ -112,6 +133,8 @@ pub fn start(o: &Order, order: &str) -> Option<Child> {
         if !matches!(c.try_wait(), Ok(None)) {
             continue;
         }
+        #[cfg(test)]
+        let order = if tests::SPOIL.load(Ordering::Relaxed) { "nonsense" } else { order };
         let told = c.stdin.take().is_some_and(|mut s| s.write_all(order.as_bytes()).is_ok());
         if told {
             break Some(c);
@@ -202,6 +225,48 @@ mod tests {
 
     /// (the tests of this module change what all of them see)
     pub static ONE: Mutex<()> = Mutex::new(());
+
+    /// Every order is one that can't be followed.
+    pub static SPOIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// One that fails with its order: the picture and the sound come anyway,
+    /// from one that is started as ever.
+    #[test]
+    fn one_that_fails_is_started_again() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("camtux-warm-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = dir.join("a.mp4");
+        assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "color=white:s=320x180:r=30:d=3", "-f", "lavfi", "-i", "sine=300:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap().success());
+        let m = crate::media::probe(&v, 1).unwrap();
+        set(Duration::from_secs(5));
+        SPOIL.store(true, Ordering::Relaxed);
+        for _ in 0..2 {
+            // (the first one asks for one that waits, the second gets it)
+            assert_eq!(crate::render::first_pixel(&v, 1.0), Some(255));
+            let t = Instant::now();
+            while waiting().is_empty() {
+                assert!(t.elapsed().as_secs() < 20);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let mut p = crate::model::Project::default();
+        p.media = vec![m];
+        let c = p.make_clip(crate::model::ClipContent::Media { media_id: 1 }, 0.0, 3.0);
+        p.tracks[0].clips.push(c);
+        keep(&sound(48000));
+        let t = Instant::now();
+        while !waiting().iter().any(|w| !w.0.preview) {
+            assert!(t.elapsed().as_secs() < 20);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let got = crate::player::tests::decoded(crate::export::audio_graph(&p, 0.0, 0.5, 0), 0.5, 48000);
+        SPOIL.store(false, Ordering::Relaxed);
+        assert!(got.iter().any(|s| s[0].abs() > 0.05), "silence");
+        set(Duration::ZERO);
+        let_go();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn all(mut c: Child) -> Vec<u8> {
         let mut v = vec![];

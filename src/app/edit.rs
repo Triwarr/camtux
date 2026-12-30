@@ -59,7 +59,10 @@ impl App {
         if let Some(id) = here {
             if self.project.is_locked(id) {
                 self.status = "That clip's track is locked".into();
-            } else if let Some(right) = self.project.split_linked(id, t) {
+            } else if let group = self.project.clip(id).map(|c| c.group).unwrap_or(0)
+                && let Some(right) = self.project.split_linked(id, t)
+            {
+                self.project.part_groups(&[group].into(), t);
                 // the part after the cut stays selected: S again further on
                 // cuts it again
                 self.selected = Some(right);
@@ -71,11 +74,13 @@ impl App {
         let ids: Vec<Id> = self.project.tracks.iter().filter(|tr| !tr.locked).filter_map(under).collect();
         // (its sound may be cut along with the picture: not twice)
         let mut n = 0;
+        let groups = ids.iter().filter_map(|id| self.project.clip(*id)).map(|c| c.group).collect();
         for id in ids {
             if self.project.clip(id).is_some_and(|c| c.active_at(t)) && self.project.split_linked(id, t).is_some() {
                 n += 1;
             }
         }
+        self.project.part_groups(&groups, t);
         if n == 0 {
             self.status = "Nothing to split at the playhead".into();
         }
@@ -375,7 +380,9 @@ impl App {
                 changed = self.project != self.frame_base;
             }
         }
+        self.tidy_selection();
         if changed {
+            self.project.tidy_groups();
             self.edit_gen += 1;
             if self.edit_base.is_none() {
                 self.edit_base = Some(self.frame_base.clone());

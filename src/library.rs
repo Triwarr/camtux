@@ -342,6 +342,7 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64, on: Option<usize>) -> Vec<cra
     let (gx, gy) = (mid(&|c| c.xform.cx, cw), mid(&|c| c.xform.cy, ch));
     let place = move |x: f32, y: f32| (gx * sx + (x - gx) * s, gy * sy + (y - gy) * s);
     let mut ids = vec![];
+    let mut fresh = crate::app::Fresh::default();
     for (layer, c) in &a.clips {
         if *layer >= nlayers {
             continue;
@@ -363,6 +364,7 @@ pub fn insert(p: &mut Project, a: &Asset, t0: f64, on: Option<usize>) -> Vec<cra
             x.scale *= s;
         }
         c.link = 0;
+        fresh.own(&mut c, p);
         for an in &mut c.anims {
             an.id = p.new_id();
             an.to.dx *= s;

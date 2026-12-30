@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 /// A recording: picture, microphone (20 ms later) and system sound.
 fn recording() -> (Project, [Id; 3]) {
@@ -151,4 +152,174 @@ fn projects_of_newer_versions_say_so() {
     std::fs::write(&f, r#"{"version": 1, "width": 19"#).unwrap();
     assert!(Project::load(&f).unwrap_err().to_string().contains("damaged"));
     let _ = std::fs::remove_file(&f);
+}
+
+/// Moving several pieces of a recording: each zoom moves once.
+#[test]
+fn zooms_move_once_with_several_clips() {
+    for by in [10.0, -5.0] {
+        let (mut p, ids) = recording();
+        p.media[0].cursor_log = Some("/r/log".into());
+        p.move_linked(ids[0], 5.0, 0);
+        for t in [8.0, 15.0, 22.0] {
+            let id = p.new_id();
+            p.zooms.push(ZoomKey { id, time: t, ramp: 0.5, scale: 2.0, cx: 0.0, cy: 0.0, auto: true });
+        }
+        let right = p.split_linked(ids[0], 15.0).unwrap();
+        let all = p.company(&[ids[0], right], true);
+        assert_eq!(all.len(), 6);
+        assert!(p.move_several(&all, by, 0));
+        assert_eq!(p.zooms.iter().map(|z| z.time).collect::<Vec<_>>(), [8.0 + by, 15.0 + by, 22.0 + by]);
+        together(&p);
+    }
+}
+
+fn texts(p: &mut Project, at: &[(usize, f64, f64)]) -> Vec<Id> {
+    at.iter()
+        .map(|(ti, start, dur)| {
+            let c = p.make_clip(ClipContent::Text(Default::default()), *start, *dur);
+            let id = c.id;
+            p.tracks[*ti].clips.push(c);
+            p.tracks[*ti].sort();
+            id
+        })
+        .collect()
+}
+
+/// A group after saving and opening isn't mixed up with a new one.
+#[test]
+fn a_new_group_is_a_new_one_after_opening() {
+    let mut p = Project::default();
+    let ids = texts(&mut p, &[(0, 0.0, 1.0), (0, 2.0, 1.0), (0, 4.0, 1.0), (0, 6.0, 1.0)]);
+    p.group(&ids[..2]);
+    let mut q = Project::parse(&p.text().unwrap()).unwrap().0;
+    q.group(&ids[2..]);
+    assert_eq!((q.grouped(ids[0]), q.grouped(ids[2])), (vec![ids[1]], vec![ids[3]]));
+    // one that is alone isn't in a group
+    q.remove_clip(ids[1]);
+    q.tidy_groups();
+    assert!(q.clip(ids[0]).unwrap().group == 0 && q.clip(ids[2]).unwrap().group != 0);
+}
+
+/// Cutting something out of a group: what is before and after are two.
+#[test]
+fn a_cut_group_is_two() {
+    let mut p = Project::default();
+    let ids = texts(&mut p, &[(0, 0.0, 10.0), (1, 0.0, 10.0), (1, 12.0, 1.0)]);
+    p.group(&ids);
+    p.cut_range(4.0, 6.0, true);
+    p.tidy_groups();
+    let after: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.start >= 4.0).map(|c| c.id).collect();
+    assert_eq!((p.grouped(ids[0]), p.grouped(after[0]).len(), after.len()), (vec![ids[1]], 2, 3));
+}
+
+/// Picture and its longer sound, both deleted with the gap: nothing of them
+/// is left, and what comes after stays in step.
+#[test]
+fn deleting_several_leaves_no_pieces() {
+    let (mut p, [v, a, s]) = recording();
+    p.clip_mut(v).unwrap().start = 2.0;
+    p.clip_mut(v).unwrap().duration = 6.0;
+    let next = texts(&mut p, &[(0, 25.0, 2.0), (1, 25.0, 2.0), (2, 25.0, 2.0)]);
+    p.ripple_delete_several(&[v, a, s]);
+    let at: Vec<f64> = next.iter().map(|id| p.clip(*id).unwrap().start).collect();
+    assert_eq!(p.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 3);
+    assert!(at.iter().all(|t| (t - at[0]).abs() < 1e-6 && (*t - 4.98).abs() < 0.01), "{at:?}");
+    // only the picture's middle piece: its sound loses that piece too
+    let (mut p, ids) = recording();
+    let r = p.split_linked(ids[0], 5.0).unwrap();
+    p.split_linked(r, 10.0).unwrap();
+    let extra = texts(&mut p, &[(0, 30.0, 1.0)]);
+    p.ripple_delete_several(&[r, extra[0]]);
+    together_after(&p);
+    // clips that have nothing to do with each other: each on its track
+    let mut p = Project::default();
+    let ids = texts(&mut p, &[(0, 0.0, 1.0), (0, 1.0, 2.0), (0, 3.0, 1.0), (1, 0.0, 5.0), (1, 5.0, 1.0)]);
+    p.ripple_delete_several(&[ids[0], ids[1], ids[3]]);
+    assert_eq!((p.clip(ids[2]).unwrap().start, p.clip(ids[4]).unwrap().start), (0.0, 0.0));
+}
+
+fn together_after(p: &Project) {
+    for s in [2.0, 7.0, 12.0] {
+        let w = when(p, s);
+        assert!(w.iter().all(|x| x.is_some() == w[0].is_some()), "second {s}: {w:?}");
+        if let Some(v) = w[0] {
+            assert!(w.iter().flatten().all(|x| (x - v).abs() < 0.03), "second {s}: {w:?}");
+        }
+    }
+}
+
+/// Random editing with several clips: never two on top of each other, no
+/// number twice, nothing before the start, and saving gives the same back.
+#[test]
+fn random_edits_keep_a_project_whole() {
+    let mut seed = 12345u64;
+    let mut dice = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..60 {
+        let (mut p, _) = recording();
+        p.add_track();
+        texts(&mut p, &[(3, 1.0, 3.0), (3, 6.0, 2.0), (3, 9.0, 4.0), (0, 22.0, 3.0), (1, 24.0, 2.0)]);
+        for _ in 0..40 {
+            let all: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+            if all.is_empty() {
+                break;
+            }
+            let some: Vec<Id> = (0..1 + dice(4)).map(|_| all[dice(all.len())]).collect();
+            let what = dice(8);
+            let t = dice(300) as f64 / 10.0;
+            match what {
+                0 => p.group(&some),
+                1 => p.ungroup(&some),
+                2 | 3 => {
+                    let ids = p.company(&some, true);
+                    let before = p.clone();
+                    if !p.move_several(&ids, t - 15.0, dice(3) as isize - 1) {
+                        assert_eq!(p, before);
+                    }
+                }
+                4 => {
+                    p.split_linked(some[0], t);
+                }
+                5 => p.cut_range(t, t + 1.5, true),
+                6 if dice(3) == 0 => p.ripple_delete_several(&some),
+                _ => {
+                    p.move_linked(some[0], t, 0);
+                }
+            }
+            p.tidy_groups();
+            let mut seen = HashSet::new();
+            for tr in &p.tracks {
+                for c in &tr.clips {
+                    assert!(seen.insert(c.id) && c.start >= 0.0 && c.duration > 0.0, "step {what}: {c:?}");
+                }
+                for w in tr.clips.windows(2) {
+                    assert!(w[0].end() <= w[1].start + 1e-5, "step {what}: {} ends after {}", w[0].end(), w[1].start);
+                }
+            }
+            let back = Project::parse(&p.text().unwrap()).unwrap().0;
+            assert_eq!(back.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(), p.tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>());
+            let g = |p: &Project| p.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.id, c.group, c.link)).collect::<Vec<_>>();
+            assert_eq!(g(&back), g(&p));
+        }
+    }
+}
+
+/// 2000 captions, all of them dragged: no waiting.
+#[test]
+fn many_clips_move_quickly() {
+    let mut p = Project::default();
+    let ids = texts(&mut p, &(0..2000).map(|i| (0, i as f64 * 2.0, 1.5)).collect::<Vec<_>>());
+    p.group(&ids);
+    let t = std::time::Instant::now();
+    for _ in 0..10 {
+        let all = p.company(&ids[..1], true);
+        assert!(all.len() == 2000 && p.room_for(&all, 1.0, 0).is_some());
+    }
+    let each = t.elapsed().as_millis() / 10;
+    assert!(each < 60, "{each} ms");
 }

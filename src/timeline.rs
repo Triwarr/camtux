@@ -470,6 +470,7 @@ impl App {
             Some(Drag::Move { id, ripple, .. }) => self.moves_with(id, ripple),
             _ => vec![],
         };
+        let goes: std::collections::HashSet<Id> = going.iter().copied().collect();
         for (ti, track) in self.project.tracks.iter().enumerate() {
             let lr = lane_rect(ti);
             for c in &track.clips {
@@ -477,7 +478,7 @@ impl App {
                 if cr.right() < lane_x0 || cr.left() > rect.right() || cr.bottom() < lanes.top() || cr.top() > rect.bottom() {
                     continue;
                 }
-                let alpha = if Some(c.id) == moving || going.contains(&c.id) { 0.35 } else { 1.0 };
+                let alpha = if Some(c.id) == moving || goes.contains(&c.id) { 0.35 } else { 1.0 };
                 self.draw_clip(&body_painter, c, cr, alpha, track.muted, track.hidden);
             }
         }
@@ -906,9 +907,11 @@ impl App {
                     }
                 } else if let Some((ti, id, edge)) = hit(self, p) {
                     // (one of several: all of them stay selected, and move)
-                    if self.is_selected(id) && edge == 0 {
-                        let all = self.selection();
-                        self.select(Some(id), all);
+                    if self.is_selected(id) && edge == 0 && !ui.input(|i| i.modifiers.alt) {
+                        if self.several() {
+                            let all = self.selection();
+                            self.select(Some(id), all);
+                        }
                     } else {
                         self.click_clip(id, egui::Modifiers { shift: false, ..ui.input(|i| i.modifiers) });
                     }
@@ -1037,7 +1040,7 @@ impl App {
                 self.status = "Cancelled".into();
             } else if let Some(Drag::Move { id, to_track, to_start, ripple, .. }) = self.tl.drag
                 && let ids = self.moves_with(id, ripple)
-                && (ripple || self.several() || !self.project.grouped(id).is_empty())
+                && (ripple || self.several() || !self.moves_alone(id) && !self.project.grouped(id).is_empty())
                 && let Some((ti, ci)) = self.project.find_clip(id)
             {
                 let by = to_start - self.project.tracks[ti].clips[ci].start;
@@ -1198,6 +1201,7 @@ impl App {
             return t.max(0.0);
         }
         let thr = 8.0 / self.pps as f64;
+        let ignore: std::collections::HashSet<Id> = ignore.iter().copied().collect();
         let mut cands = vec![0.0, self.playhead];
         for tr in &self.project.tracks {
             for c in &tr.clips {

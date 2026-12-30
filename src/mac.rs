@@ -242,6 +242,16 @@ fn keys_have_letters() {
 
 const BUNDLE_ID: &str = "com.triwarr.camtux";
 
+/// Is this CamTux signed with a certificate (see packaging/macos/bundle.sh),
+/// and not by nobody in particular?
+fn has_certificate() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    crate::proc::command("codesign").arg("-dv").arg(exe).output().is_ok_and(|o| {
+        let said = String::from_utf8_lossy(&o.stderr).to_string();
+        o.status.success() && !said.contains("Signature=adhoc") && !said.contains("flags=0x2(adhoc)")
+    })
+}
+
 /// May CamTux see the screen? The first time macOS asks the user; the answer
 /// counts from the next start on.
 pub fn may_see_screen() -> bool {
@@ -255,7 +265,9 @@ pub fn may_see_screen() -> bool {
     static ASKED: AtomicBool = AtomicBool::new(false);
     if !ASKED.swap(true, Ordering::SeqCst) && bundled() {
         let note = crate::extras::config_dir().join("screen-permission");
-        let version = env!("CARGO_PKG_VERSION");
+        // (signed with a certificate it stays the same program: unless the
+        // one before wasn't)
+        let version = if has_certificate() { "certificate" } else { env!("CARGO_PKG_VERSION") };
         if std::fs::read_to_string(&note).is_ok_and(|v| v != version) {
             let _ = crate::proc::command("tccutil").args(["reset", "ScreenCapture", BUNDLE_ID]).output();
         }

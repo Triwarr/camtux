@@ -178,7 +178,7 @@ fn pack(mut p: Project, out: &Path, job: &Job) -> anyhow::Result<Done> {
     let mut z = zip::ZipWriter::new(BufWriter::with_capacity(1 << 20, File::create(&tmp.0)?));
     let small = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     z.start_file(INSIDE, small)?;
-    z.write_all(serde_json::to_string_pretty(&p)?.as_bytes())?;
+    z.write_all(p.text()?.as_bytes())?;
     for (from, at) in &files {
         // (videos and most sounds can't be made any smaller)
         let shrinks = from.extension().is_some_and(|e| ["wav", "bmp", "aiff", "aif", "json", "cube"].iter().any(|x| e.eq_ignore_ascii_case(x)));

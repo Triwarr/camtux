@@ -245,6 +245,20 @@ fn several_clips_at_once() {
     assert_eq!(sorted(&u), [a, d]);
     click(&mut u, ALT, pa);
     assert_eq!(sorted(&u), [a]);
+    // (and it moves alone then)
+    let to = u.tl(2.5, 0);
+    u.drag(pa, to);
+    let now = starts(&u);
+    assert!((now[0].unwrap().0 - 1.5).abs() < 0.06 && now[3] == was[3], "{now:?}");
+    u.key(Key::Z, CTRL);
+    // what was let go of doesn't come back with a clip that is picked
+    // some other way (on the picture)
+    click(&mut u, NONE, pb);
+    click(&mut u, CTRL, pc);
+    u.key(Key::Escape, NONE);
+    u.a.selected = Some(c);
+    u.wait(1);
+    assert_eq!(sorted(&u), [c]);
     // it survives saving, and makes a file that older versions refuse
     let text = u.a.project.text().unwrap();
     assert!(text.contains("\"version\": 3") && Project::parse(&text).unwrap().0.grouped(a) == [d]);

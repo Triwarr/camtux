@@ -245,60 +245,75 @@ impl Drop for Feed {
     }
 }
 
+/// What this ffmpeg gives, from frame `at` on. False when playback has stopped.
+fn feed_from(mut spawned: Option<std::process::Child>, at: &mut i64, end: i64, rate: u32, me: &Turn) -> bool {
+    let (ring, child) = (&me.ring, &*me.child);
+    let out = spawned.as_mut().and_then(|c| c.stdout.take());
+    {
+        // (under the ring's lock, so a stop can't miss it)
+        let g = lock(&ring.0);
+        if g.stop {
+            if let Some(c) = &mut spawned {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        } else {
+            *lock(child) = spawned;
+        }
+    }
+    let mut go_on = true;
+    if let Some(mut out) = out {
+        let mut buf = vec![0u8; 16384];
+        let mut have = 0;
+        while *at < end {
+            match out.read(&mut buf[have..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => have += n,
+            }
+            let whole = have / 4 * 4;
+            let n = (whole / 4).min((end - *at) as usize);
+            let s = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0;
+            go_on = me.push(&mut buf[..n * 4].as_chunks::<4>().0.iter().map(|f| [s(f), s(&f[2..])]), *at, rate);
+            if !go_on {
+                break;
+            }
+            *at += n as i64;
+            buf.copy_within(whole..have, 0);
+            have -= whole;
+        }
+    }
+    if let Some(mut c) = lock(child).take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    go_on
+}
+
 /// Decode one piece: frames `at` to `end`. False when playback has stopped.
 fn feed_part(p: &Part, mut at: i64, end: i64, rate: u32, me: &Turn) -> bool {
-    let (ring, child) = (&me.ring, &*me.child);
+    let ring = &me.ring;
     if p.graph.audible_clips > 0 {
         #[cfg(test)]
         if let Some(f) = p.graph.inputs.iter().map(|i| i.to_string_lossy()).find(|i| i.contains("takes-long-")) {
             media::test_delay(&f);
         }
         let (gargs, gfile) = graph_args(&p.graph.filter);
-        let mut c = media::ffmpeg();
-        c.args(&p.graph.inputs)
-            .args(&gargs)
-            .args(["-map", "[aout]", "-f", "s16le", "-ar", &rate.to_string(), "-ac", "2", "-"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        let ordinary = || {
+            let mut c = media::ffmpeg();
+            c.args(&p.graph.inputs)
+                .args(&gargs)
+                .args(["-map", "[aout]", "-f", "s16le", "-ar", &rate.to_string(), "-ac", "2", "-"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            crate::system::spawn_helper(c).ok()
+        };
         let waited = crate::warm::which_sound(&p.graph).and_then(|w| crate::warm::start(&crate::warm::sound(rate), &w));
-        let mut spawned = waited.or_else(|| crate::system::spawn_helper(c).ok());
-        let out = spawned.as_mut().and_then(|c| c.stdout.take());
-        {
-            // (under the ring's lock, so a stop can't miss it)
-            let g = lock(&ring.0);
-            if g.stop {
-                if let Some(c) = &mut spawned {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-            } else {
-                *lock(child) = spawned;
-            }
-        }
-        let mut go_on = true;
-        if let Some(mut out) = out {
-            let mut buf = vec![0u8; 16384];
-            let mut have = 0;
-            while at < end {
-                match out.read(&mut buf[have..]) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => have += n,
-                }
-                let whole = have / 4 * 4;
-                let n = (whole / 4).min((end - at) as usize);
-                let s = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0;
-                go_on = me.push(&mut buf[..n * 4].as_chunks::<4>().0.iter().map(|f| [s(f), s(&f[2..])]), at, rate);
-                if !go_on {
-                    break;
-                }
-                at += n as i64;
-                buf.copy_within(whole..have, 0);
-                have -= whole;
-            }
-        }
-        if let Some(mut c) = lock(child).take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        // (one that was started in advance and gives nothing at all: the
+        // ordinary way, once)
+        let (from, again) = (at, waited.is_some());
+        let mut go_on = feed_from(waited.or_else(ordinary), &mut at, end, rate, me);
+        if go_on && at == from && again && !lock(&ring.0).stop {
+            go_on = feed_from(ordinary(), &mut at, end, rate, me);
         }
         if let Some(f) = gfile {
             let _ = std::fs::remove_file(f);
@@ -885,6 +900,17 @@ mod device {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// The sound of a mix, as it is made for playback.
+    pub fn decoded(graph: AudioGraph, secs: f64, rate: u32) -> Vec<[f32; 2]> {
+        let f = Feed::start(vec![Part { graph, secs }], rate);
+        let t = Instant::now();
+        while !f.primed(rate) || !lock(&f.ring.0).done {
+            assert!(t.elapsed().as_secs() < 20);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        lock(&f.ring.0).buf.iter().copied().collect()
+    }
 
     /// A player that writes down what would be heard, and when.
     pub fn listening() -> (Player, Heard) {

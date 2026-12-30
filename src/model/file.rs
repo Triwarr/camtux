@@ -170,7 +170,7 @@ impl Project {
             seen.insert(t.id);
             max_id = max_id.max(t.id);
             for c in &t.clips {
-                max_id = max_id.max(c.id).max(c.link);
+                max_id = max_id.max(c.id).max(c.link).max(c.group);
             }
         }
         for z in &self.zooms {

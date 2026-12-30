@@ -17,6 +17,7 @@ concurrency:
 jobs:
   mac:
     uses: ./.github/workflows/mac-package.yml
+    secrets: inherit
 
   test:
     needs: mac

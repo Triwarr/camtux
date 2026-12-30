@@ -1,6 +1,7 @@
 //! Editing the timeline: placing, splitting, cutting, moving, speed.
 
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 impl Project {
     /// Default placement for media: scale to fit the canvas, centred.
@@ -132,14 +133,20 @@ impl Project {
             return;
         }
         let gap = b - a;
+        let min = self.min_len() - 1e-9;
         // what a cut takes apart no longer belongs together: the parts after
-        // it become a group of their own
+        // it belong with each other (links and groups)
         let mut after: std::collections::HashMap<Id, Id> = Default::default();
-        let cut: std::collections::BTreeSet<Id> = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.link != 0 && c.start < a && c.end() > b).map(|c| c.link).collect();
+        let spans = self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).filter(|c| c.start < a && c.end() > b);
+        let cut: std::collections::BTreeSet<Id> = spans.flat_map(|c| [c.link, c.group]).filter(|l| *l != 0).collect();
         for l in cut {
             let n = self.new_id();
             after.insert(l, n);
         }
+        let part = |c: &mut Clip| {
+            c.link = after.get(&c.link).copied().unwrap_or(c.link);
+            c.group = after.get(&c.group).copied().unwrap_or(c.group);
+        };
         for ti in 0..self.tracks.len() {
             if self.tracks[ti].locked {
                 continue;
@@ -154,7 +161,7 @@ impl Project {
                         if ripple {
                             c.start -= gap;
                         }
-                        c.link = after.get(&c.link).copied().unwrap_or(c.link);
+                        part(&mut c);
                     }
                     out.push(c);
                 } else if cs >= a && ce <= b {
@@ -182,7 +189,7 @@ impl Project {
                     right.duration -= cut;
                     right.cut_head_anims(cut);
                     right.start = if ripple { a } else { b };
-                    right.link = after.get(&right.link).copied().unwrap_or(right.link);
+                    part(&mut right);
                     right.trans_in = None;
                     right.fade_in = 0.0;
                     out.push(left);
@@ -207,11 +214,15 @@ impl Project {
                     c.duration -= cut;
                     c.cut_head_anims(cut);
                     c.start = if ripple { a } else { b };
+                    part(&mut c);
                     c.trans_in = None;
                     c.fade_in = 0.0;
                     out.push(c);
                 }
             }
+            // (less than one picture long: nothing that can be seen or heard,
+            // and too short to be in a project)
+            out.retain(|c| c.duration >= min);
             self.tracks[ti].clips = out;
         }
         // fresh ids for duplicated halves
@@ -291,18 +302,34 @@ impl Project {
     /// Zooms that smart focus made for a recording go with it: `was` moved
     /// by `by`.
     pub(super) fn zooms_go(&mut self, was: &Clip, by: f64) {
+        let ids = self.zooms_of(was);
+        self.shift_zooms(&ids, by);
+    }
+
+    fn shift_zooms(&mut self, ids: &[Id], by: f64) {
+        for z in self.zooms.iter_mut().filter(|z| ids.contains(&z.id)) {
+            z.time = (z.time + by).max(0.0);
+        }
+        self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    /// The zooms that smart focus made for this recording.
+    fn zooms_of(&self, was: &Clip) -> Vec<Id> {
         let recorded = |p: &Project, c: &Clip| c.media_id().and_then(|m| p.media(m)).is_some_and(|m| m.cursor_log.is_some());
-        if by.abs() < 1e-9 || !recorded(self, was) {
-            return;
+        if self.zooms.is_empty() || !recorded(self, was) {
+            return vec![];
         }
         // (the last zoom out may be right at its end; when another one
         // begins there it is that one's)
         let next = self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id != was.id && (c.start - was.end()).abs() < 1e-3 && recorded(self, c));
         let end = if next { was.end() - 1e-6 } else { was.end() + 1e-6 };
-        for z in self.zooms.iter_mut().filter(|z| z.auto && z.time >= was.start - 1e-6 && z.time <= end) {
-            z.time = (z.time + by).max(0.0);
-        }
-        self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.zooms.iter().filter(|z| z.auto && z.time >= was.start - 1e-6 && z.time <= end).map(|z| z.id).collect()
+    }
+
+    /// Several clips go: every zoom moves once, from where it was before.
+    fn zooms_go_with(&mut self, clips: &[Clip], by: f64) {
+        let ids: Vec<Id> = clips.iter().flat_map(|w| self.zooms_of(w)).collect();
+        self.shift_zooms(&ids, by);
     }
 
     pub fn move_clip(&mut self, id: Id, start: f64) {
@@ -433,17 +460,28 @@ impl Project {
         }
     }
 
-    /// These clips and all that belongs with them: their groups, and what was
-    /// recorded together. (The first stays the first.)
-    pub fn company(&self, ids: &[Id]) -> Vec<Id> {
-        let mut all: Vec<Id> = vec![];
-        let mut todo: std::collections::VecDeque<Id> = ids.iter().copied().collect();
-        while let Some(id) = todo.pop_front() {
-            if !all.contains(&id) {
-                all.push(id);
-                todo.extend(self.grouped(id));
-                todo.extend(self.linked(id));
+    /// These clips and what was recorded together with them, with `groups`
+    /// also the groups they are in. (The first stays the first.)
+    pub fn company(&self, ids: &[Id], groups: bool) -> Vec<Id> {
+        let mut own: HashMap<Id, (Id, Id)> = HashMap::new();
+        // (links and groups have different numbers)
+        let mut with: HashMap<Id, Vec<Id>> = HashMap::new();
+        for c in self.tracks.iter().flat_map(|t| &t.clips) {
+            let group = if groups { c.group } else { 0 };
+            own.insert(c.id, (c.link, group));
+            for k in [c.link, group].into_iter().filter(|k| *k != 0) {
+                with.entry(k).or_default().push(c.id);
             }
+        }
+        let mut seen = HashSet::new();
+        let mut all: Vec<Id> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        let mut i = 0;
+        while let Some(id) = all.get(i) {
+            let (link, group) = own.get(id).copied().unwrap_or_default();
+            for more in [link, group].into_iter().filter_map(|k| with.remove(&k)) {
+                all.extend(more.into_iter().filter(|o| seen.insert(*o)));
+            }
+            i += 1;
         }
         all
     }
@@ -451,43 +489,137 @@ impl Project {
     /// Where these clips are after moving them by `by` seconds and `up`
     /// tracks. None: something is in the way, locked, or before the start.
     pub fn room_for(&self, ids: &[Id], by: f64, up: isize) -> Option<Vec<(Id, usize, f64)>> {
-        let mut to: Vec<(Id, usize, f64, f64)> = vec![];
-        for id in ids {
-            let (ti, ci) = self.find_clip(*id)?;
-            let c = &self.tracks[ti].clips[ci];
+        let going: HashSet<Id> = ids.iter().copied().collect();
+        let mut to = Vec::with_capacity(going.len());
+        for (ti, t) in self.tracks.iter().enumerate() {
+            let mut goes = t.clips.iter().filter(|c| going.contains(&c.id)).peekable();
+            if goes.peek().is_none() {
+                continue;
+            }
             let at = ti.checked_add_signed(up).filter(|t| *t < self.tracks.len())?;
-            if self.tracks[ti].locked || self.tracks[at].locked || c.start + by < -1e-6 {
+            if t.locked || self.tracks[at].locked {
                 return None;
             }
-            to.push((*id, at, (c.start + by).max(0.0), c.duration));
-        }
-        for (_, at, start, dur) in &to {
-            let clash = self.tracks[*at].clips.iter().any(|o| !ids.contains(&o.id) && o.start < start + dur - 1e-6 && o.end() > start + 1e-6);
-            if clash {
-                return None;
+            // (both in the order of time: one look at each is enough)
+            let mut stay = self.tracks[at].clips.iter().filter(|c| !going.contains(&c.id)).peekable();
+            for c in goes {
+                let start = c.start + by;
+                if start < -1e-6 {
+                    return None;
+                }
+                while stay.next_if(|o| o.end() <= start + 1e-6).is_some() {}
+                if stay.peek().is_some_and(|o| o.start < start + c.duration - 1e-6) {
+                    return None;
+                }
+                to.push((c.id, at, start.max(0.0)));
             }
         }
-        Some(to.into_iter().map(|(id, at, start, _)| (id, at, start)).collect())
+        (to.len() == going.len()).then_some(to)
     }
 
     /// Move several clips at once, keeping their distances. Nothing moves
     /// when one of them has no room.
     pub fn move_several(&mut self, ids: &[Id], by: f64, up: isize) -> bool {
         let Some(to) = self.room_for(ids, by, up) else { return false };
-        let was: Vec<Clip> = ids.iter().filter_map(|id| self.clip(*id).cloned()).collect();
-        for w in &was {
-            self.zooms_go(w, by);
+        let to: HashMap<Id, (usize, f64)> = to.into_iter().map(|(id, at, start)| (id, (at, start))).collect();
+        let mut went = vec![];
+        for t in &self.tracks {
+            went.extend(t.clips.iter().filter(|c| to.contains_key(&c.id)).cloned());
         }
-        for (id, at, start) in to {
-            if let Some(mut c) = self.remove_clip(id) {
-                c.start = start;
-                self.tracks[at].clips.push(c);
-            }
+        self.zooms_go_with(&went, by);
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !to.contains_key(&c.id));
+        }
+        for mut c in went {
+            let (at, start) = to[&c.id];
+            c.start = start;
+            self.tracks[at].clips.push(c);
         }
         for t in &mut self.tracks {
             t.sort();
         }
         true
+    }
+
+    /// A group of which only one clip is left isn't one.
+    pub fn tidy_groups(&mut self) {
+        let mut n: HashMap<Id, usize> = HashMap::new();
+        for c in self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.group != 0) {
+            *n.entry(c.group).or_default() += 1;
+        }
+        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| n.get(&c.group) == Some(&1)) {
+            c.group = 0;
+        }
+    }
+
+    /// These groups were cut at `t`: what is after it is a group of its own.
+    pub fn part_groups(&mut self, groups: &HashSet<Id>, t: f64) {
+        for g in groups.iter().filter(|g| **g != 0) {
+            let new = self.new_id();
+            for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.group == *g && c.start >= t - 1e-6) {
+                c.group = new;
+            }
+        }
+        self.tidy_groups();
+    }
+
+    /// Delete these clips and close the gaps, from the last to the first.
+    /// Tracks with something that belongs together lose the same stretches
+    /// of time, so that all that comes after stays in step; what else is
+    /// there is kept whole.
+    pub fn ripple_delete_several(&mut self, ids: &[Id]) {
+        let gone: HashSet<Id> = ids.iter().copied().collect();
+        // tracks that are tied to each other by what is deleted
+        let n = self.tracks.len();
+        let mut tied: Vec<usize> = (0..n).collect();
+        let mut linked: HashMap<Id, Vec<usize>> = HashMap::new();
+        let links: HashSet<Id> = self.tracks.iter().flat_map(|t| &t.clips).filter(|c| gone.contains(&c.id) && c.link != 0).map(|c| c.link).collect();
+        for (ti, t) in self.tracks.iter().enumerate() {
+            for c in t.clips.iter().filter(|c| links.contains(&c.link)) {
+                linked.entry(c.link).or_default().push(ti);
+            }
+        }
+        for on in linked.values() {
+            let to = on.iter().map(|t| tied[*t]).min().unwrap_or(0);
+            let from: Vec<usize> = on.iter().map(|t| tied[*t]).collect();
+            tied.iter_mut().filter(|t| from.contains(t)).for_each(|t| *t = to);
+        }
+        for tie in 0..n {
+            let ours: HashSet<usize> = (0..n).filter(|t| tied[*t] == tie).collect();
+            let mut was: Vec<Clip> = ours.iter().flat_map(|t| &self.tracks[*t].clips).filter(|c| gone.contains(&c.id)).cloned().collect();
+            was.sort_by(|a, b| b.start.total_cmp(&a.start));
+            if was.is_empty() {
+                continue;
+            }
+            if ours.len() == 1 {
+                was.iter().for_each(|c| self.ripple_delete(c.id));
+                continue;
+            }
+            // (what belongs with a deleted clip and stays loses that piece)
+            let rest: Vec<(Id, f64, f64)> = ours.iter().flat_map(|t| &self.tracks[*t].clips).filter(|c| !gone.contains(&c.id)).map(|c| (c.link, c.start, c.end())).collect();
+            for t in &ours {
+                self.tracks[*t].clips.retain(|c| !gone.contains(&c.id));
+            }
+            let mut empty: Vec<(f64, f64)> = vec![];
+            for c in &was {
+                let mut free = vec![(c.start, c.end())];
+                for (_, a, b) in rest.iter().filter(|r| c.link == 0 || r.0 != c.link) {
+                    free = free.into_iter().flat_map(|(x, y)| [(x, y.min(*a)), (x.max(*b), y)]).filter(|(x, y)| y - x > 1e-6).collect();
+                }
+                empty.extend(free);
+            }
+            empty.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut gaps: Vec<(f64, f64)> = vec![];
+            for (a, b) in empty {
+                match gaps.last_mut() {
+                    Some(g) if a <= g.1 + 1e-9 => g.1 = g.1.max(b),
+                    _ => gaps.push((a, b)),
+                }
+            }
+            for (a, b) in gaps.into_iter().rev() {
+                self.cut_on(&ours, a, b);
+            }
+        }
     }
 
     /// Let the clips that belong with this one go their own way.
@@ -549,9 +681,7 @@ impl Project {
             }
         }
         let went: Vec<Clip> = std::iter::once(id).chain(others.iter().copied()).filter_map(|o| self.clip(o).cloned()).collect();
-        for w in &went {
-            self.zooms_go(w, by);
-        }
+        self.zooms_go_with(&went, by);
         for o in &others {
             if let Some(c) = self.clip_mut(*o) {
                 c.start = (c.start + by).max(0.0);
@@ -579,7 +709,11 @@ impl Project {
         let Some(c) = self.clip(id) else { return };
         let (a, b) = (c.start, c.end());
         let ours: std::collections::HashSet<usize> = others.iter().chain([&id]).filter_map(|o| self.find_clip(*o)).map(|(ti, _)| ti).collect();
-        // the tracks these clips are on are cut; the others keep still
+        self.cut_on(&ours, a, b);
+    }
+
+    /// Take a stretch of time out of these tracks; the others keep still.
+    fn cut_on(&mut self, ours: &HashSet<usize>, a: f64, b: f64) {
         let was: Vec<bool> = self.tracks.iter().map(|t| t.locked).collect();
         let rest_empty = self.tracks.iter().enumerate().all(|(i, t)| ours.contains(&i) || t.clips.iter().all(|c| c.end() <= a + 1e-6));
         for (i, t) in self.tracks.iter_mut().enumerate() {

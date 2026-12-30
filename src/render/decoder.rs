@@ -106,7 +106,7 @@ pub(super) enum Frames {
 /// Frames a preview decoder keeps ready.
 pub(super) const READ_AHEAD: usize = 8;
 
-pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>, #[cfg_attr(not(test), allow(unused_variables))] path: &Path) -> Frames {
+pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, first_after: Arc<AtomicU32>, mut again: Option<std::process::Command>, #[cfg_attr(not(test), allow(unused_variables))] path: &Path) -> Frames {
     let (tx, rx) = sync_channel::<(i64, Vec<u8>)>(frames);
     let skip_to = Arc::new(AtomicI64::new(0));
     let skip = skip_to.clone();
@@ -118,10 +118,17 @@ pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, firs
         #[cfg(test)]
         media::test_delay(&path);
         let mut spare: Option<Vec<u8>> = None;
+        let mut second = None;
         for n in 0i64.. {
             let mut buf = spare.take().or_else(|| back.try_recv().ok()).filter(|b| b.len() == size).unwrap_or_else(|| vec![0; size]);
             if from.read_exact(&mut buf).is_err() {
-                break;
+                // one that was started in advance and shows nothing at all:
+                // the ordinary way, once
+                let Some((c, out)) = again.take().filter(|_| n == 0).and_then(|c| crate::system::spawn_helper(c).ok()).and_then(|mut c| c.stdout.take().map(|o| (c, o))) else { break };
+                (second, from) = (Some(c), out);
+                if from.read_exact(&mut buf).is_err() {
+                    break;
+                }
             }
             if first_after.load(Ordering::Relaxed) == 0 {
                 first_after.store((born.elapsed().as_millis() as u32).max(1), Ordering::Relaxed);
@@ -134,6 +141,10 @@ pub(super) fn read_ahead(mut from: ChildStdout, size: usize, frames: usize, firs
             if tx.send((n, buf)).is_err() {
                 break;
             }
+        }
+        if let Some(mut c) = second {
+            let _ = c.kill();
+            let _ = c.wait();
         }
     });
     Frames::Ahead(rx, back_tx, skip_to)
@@ -183,15 +194,15 @@ impl VideoDecoder {
             .stderr(Stdio::null());
         #[cfg(test)]
         STARTED.with(|n| n.set(n.get() + 1));
-        let mut child = match waited {
-            Some(c) => c,
-            None => crate::system::spawn_helper(cmd).ok()?,
+        let (mut child, again) = match waited {
+            Some(c) => (c, Some(cmd)),
+            None => (crate::system::spawn_helper(cmd).ok()?, None),
         };
         let stdout = child.stdout.take()?;
         let first_after = Arc::new(AtomicU32::new(0));
         Some(Self {
             child: Some(child),
-            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone(), path) } else { Frames::Pipe(stdout) },
+            frames: if ahead > 0 { read_ahead(stdout, w as usize * h as usize * 4, ahead, first_after.clone(), again, path) } else { Frames::Pipe(stdout) },
             w,
             h,
             fps,
@@ -300,4 +311,12 @@ impl Drop for VideoDecoder {
             reap(c);
         }
     }
+}
+
+/// The first value of the picture at `t`, as the preview gets it.
+#[cfg(test)]
+pub fn first_pixel(path: &Path, t: f64) -> Option<u8> {
+    let mut d = VideoDecoder::new(path, t, 64, 36, 30.0, false, 3)?;
+    d.frame_at(t, &Patience { deadline: None, give_up: None }, &mut Default::default());
+    d.have.then(|| d.cur.data()[0])
 }
