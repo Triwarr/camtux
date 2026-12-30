@@ -18,7 +18,7 @@ An effect only sets what is in **Properties** on the right. Change it there as y
 
 ## Black bars beside your video?
 
-Click the video. As long as it has bars, **Fill** and **Blur sides** are at the top of the picture. Right-click the picture for all choices.
+Click the video. As long as it has bars, **Fill** and **Blur the bars** are at the top of the picture. Right-click the picture for all choices.
 
 ---
 ← [Zoom in on something](../4-explain/zoom.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Make the mouse easy to follow](../4-explain/cursor.md) →

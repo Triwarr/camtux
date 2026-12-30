@@ -567,7 +567,13 @@ impl App {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             let program = speech_path();
             if let (Some(name), None) = (SPEECH, engine) {
-                crate::update::extra(name, &program)?;
+                // (an old or simple processor gets one that does without
+                // its newer instructions)
+                #[cfg(target_arch = "x86_64")]
+                let simple = !cfg!(target_os = "macos") && !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2"));
+                #[cfg(not(target_arch = "x86_64"))]
+                let simple = false;
+                crate::update::extra(&if simple { format!("basic-{name}") } else { name.to_string() }, &program)?;
             }
             if !model.exists() {
                 fetch(WHISPER_MODEL_URL, WHISPER_MODEL_SHA256, &model)?;
@@ -945,8 +951,14 @@ impl App {
             && let Ok(r) = rx.try_recv() {
                 self.jobs.model_dl = None;
                 match r {
-                    Ok(p) => self.status = format!("Speech model saved to {}", p.display()),
-                    Err(e) => self.error = Some(format!("Model download failed: {e}")),
+                    Ok(p) => {
+                        crate::log::note(format!("auto captions are ready: {}", p.display()));
+                        self.status = "Auto captions are ready: click Auto captions".into();
+                    }
+                    Err(e) => {
+                        self.status.clear();
+                        self.error = Some(format!("Auto captions couldn't be downloaded. Nothing is wrong with your project: check your internet connection, or try again later.\n\n{e}"));
+                    }
                 }
             }
     }

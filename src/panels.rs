@@ -169,6 +169,7 @@ impl App {
             let ti = self.free_track_from(if after.is_some() { base.unwrap_or(0) } else { 0 }, at, dur);
             let tid = self.project.tracks[ti].id;
             self.add_media_clip(id, Placement { track_id: tid, start: at, skip: 0.0, role: Role::Normal, batch: None, link: 0 });
+            self.reveal = true;
             if after.is_some() {
                 self.status = "Added behind the last clip".into();
             }
@@ -239,7 +240,7 @@ impl App {
             ui.label("Spoken language");
             let name = |c: &Option<String>| c.as_ref().and_then(|c| crate::extras::SPOKEN.iter().find(|l| l.0 == c)).map_or("Detect automatically", |l| l.1);
             let was = self.caption_lang.clone();
-            let r = egui::ComboBox::from_id_salt("caption-lang").selected_text(name(&was)).height(320.0).show_ui(ui, |ui| {
+            let r = egui::ComboBox::from_id_salt("caption-lang").width(110.0).truncate().selected_text(name(&was)).height(320.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.caption_lang, None, "Detect automatically");
                 for (code, name) in crate::extras::SPOKEN {
                     ui.selectable_value(&mut self.caption_lang, Some(code.to_string()), name);
@@ -921,9 +922,7 @@ impl App {
             }
             // what is changed is what is seen now, as with dragging: the state
             // after the last animation arrow, or one end of a movement
-            if !c.anims.is_empty() && c.anims.iter().any(|a| c.start + a.start < tnow) {
-                ui.label(RichText::new("After its animation: what you change here is where the last arrow ends").small().color(ACCENT));
-            }
+            let after = c.anims.iter().any(|a| c.start + a.start < tnow);
             let seen = c.xform_at(tnow);
             let mut now = seen;
             let x = &mut now;
@@ -961,6 +960,10 @@ impl App {
             });
             if now != seen {
                 c.set_visible_xform(tnow, now);
+            }
+            // (below the fields: they stay where they are while it plays)
+            if after {
+                ui.label(RichText::new("After its animation: what you change here is where the last arrow ends").small().color(ACCENT));
             }
 
             section(ui, "Animation");

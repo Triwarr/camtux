@@ -339,12 +339,20 @@ fn first_steps_of_a_new_user() {
     u.drag(from, to);
     assert_eq!(starts(&u), [3.0, 0.0, 5.0]);
     u.key(Key::Z, CTRL);
+    // held by its middle, with its front edge on a cut (the pointer is
+    // somewhere else then)
+    u.a.snapping = true;
+    let (from, to) = (u.tl(5.5, 0), u.tl(2.5, 0));
+    u.drag(from, to);
+    u.a.snapping = false;
+    assert_eq!(starts(&u), [0.0, 3.0, 2.0], "{}", u.a.status);
+    u.key(Key::Z, CTRL);
     // deleting leaves a gap, and that closes
     let at = u.tl(3.0, 0);
     u.click(at);
     u.key(Key::Delete, NONE);
     assert_eq!(u.a.project.gap_at(0, 3.0), Some((2.0, 5.0)));
-    assert!(u.a.project.close_gap(0, (2.0, 5.0)) && starts(&u) == [0.0, -1.0, 2.0]);
+    assert!(u.a.project.close_gap(0, (2.0, 5.0)).is_some() && starts(&u) == [0.0, -1.0, 2.0]);
     // dragging where nothing is selects with a box; with Shift a time
     let (from, to) = (u.tl(4.5, 0), u.tl(1.0, 0));
     u.drag(from, to);

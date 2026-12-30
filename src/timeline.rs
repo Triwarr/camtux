@@ -256,7 +256,7 @@ impl App {
         ui.horizontal(|ui| {
             let play = if self.playing.is_some() { "❚❚" } else { "▶" };
             // (as wide with either sign: what is beside it stays in its place)
-            if ui.add_sized([28.0, ui.spacing().interact_size.y], egui::Button::new(play)).clicked() {
+            if ui.add_sized([40.0, ui.spacing().interact_size.y], egui::Button::new(play)).clicked() {
                 self.toggle_play();
             }
             ui.separator();
@@ -469,6 +469,7 @@ impl App {
             clip_painter.rect_filled(r, 0.0, ACCENT.linear_multiply(0.12));
         }
 
+
         // ---- clips
         let moving = match self.tl.drag {
             Some(Drag::Move { id, .. }) => Some(id),
@@ -516,7 +517,7 @@ impl App {
                 let lr = lane_rect(to_track);
                 let ok = self.project.tracks[to_track].fits(to_start, c.duration, Some(id)) && !self.project.tracks[to_track].locked;
                 // dropped on others it goes in between them: a line shows where
-                let between = if ok { None } else { self.project.fit_between(id, to_track, self.tl.at) };
+                let between = if ok { None } else { self.drop_between(id, to_track, to_start) };
                 let ok = ok || between.is_some();
                 let cr = Rect::from_min_max(pos2(t2x(to_start), lr.top() + 3.0), pos2(t2x(to_start + c.duration), lr.bottom() - 3.0));
                 let mut g = c.clone();
@@ -532,6 +533,15 @@ impl App {
                     }
                 }
             }
+
+        // (and over them: what is selected can be seen on every clip)
+        if let Some((a, b)) = self.range {
+            let (x0, x1) = (t2x(a), t2x(b));
+            clip_painter.rect_filled(Rect::from_min_max(pos2(x0, rect.top() + ruler_h), pos2(x1, rect.bottom())), 0.0, Color32::from_rgba_unmultiplied(56, 189, 164, 60));
+            for x in [x0, x1] {
+                clip_painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5, ACCENT));
+            }
+        }
 
         // zoom-n-pan markers on the ruler
         for z in &self.project.zooms {
@@ -1080,7 +1090,7 @@ impl App {
                 && self.project.clip(id).is_some_and(|c| (c.start - to_start).abs() > 1e-9 || self.project.find_clip(id).is_some_and(|(ti, _)| ti != to_track))
                 && !self.project.move_linked(id, to_start, to_track)
             {
-                let between = self.project.fit_between(id, to_track, self.tl.at);
+                let between = self.drop_between(id, to_track, to_start);
                 self.status = if let Some((_, after)) = between {
                     self.project = after;
                     "Put in between: what comes after it made room".into()
@@ -1178,6 +1188,9 @@ impl App {
                 if self.selected.is_some_and(|id| !self.project.linked(id).is_empty()) {
                     item(ui, "Unlink from its recording", "", "unlink", !locked);
                 }
+                if self.selected.is_some_and(|id| !self.moves_alone(id) && (!self.project.linked(id).is_empty() || !self.project.grouped(id).is_empty())) {
+                    item(ui, "Select only this one", "Alt+click", "alone", true);
+                }
                 item(ui, "Group", "Ctrl+G", "group", self.several());
                 if self.selection().iter().any(|id| self.project.clip(*id).is_some_and(|c| c.group != 0)) {
                     item(ui, "Ungroup", "Ctrl+Shift+G", "ungroup", true);
@@ -1207,6 +1220,11 @@ impl App {
                 Some("dup") => self.duplicate_selected(),
                 Some("group") => self.group_selection(),
                 Some("ungroup") => self.ungroup_selection(),
+                Some("alone") => {
+                    if let Some(id) = self.selected {
+                        self.click_clip(id, egui::Modifiers::ALT);
+                    }
+                }
                 Some("all") => self.select_everything(),
                 Some("after") => self.select_after(false),
                 Some("after-all") => self.select_after(true),
@@ -1233,7 +1251,11 @@ impl App {
                 Some("marker") => self.add_marker(),
                 Some("gap") => {
                     if let Some((ti, g)) = gap {
-                        self.status = if self.project.close_gap(ti, g) { "Gap closed".into() } else { "Something that belongs with these clips is in the way on another track".into() };
+                        self.status = match self.project.close_gap(ti, g) {
+                            Some(true) => "Gap closed".into(),
+                            Some(false) => "Gap closed, but the titles above it stayed: they would have been on top of each other".into(),
+                            None => "Something that belongs with these clips is in the way on another track".into(),
+                        };
                     }
                 }
                 _ => {}
@@ -1246,6 +1268,17 @@ impl App {
     pub fn on_frame(&self, t: f64) -> f64 {
         let fps = self.project.fps.max(1) as f64;
         (t.max(0.0) * fps).round() / fps
+    }
+
+    /// A clip that is dropped on others: in between which two? An edge of it
+    /// that is on a cut counts most, else what is under the pointer.
+    fn drop_between(&self, id: Id, track: usize, start: f64) -> Option<(f64, Project)> {
+        let near = 10.0 / self.pps as f64;
+        let dur = self.project.clip(id)?.duration;
+        let cuts: Vec<f64> = self.project.tracks.get(track)?.clips.iter().filter(|c| c.id != id).flat_map(|c| [c.start, c.end()]).collect();
+        let on = |t: f64| cuts.iter().any(|c| (c - t).abs() < near);
+        let mut places = [start, start + dur].into_iter().filter(|t| on(*t)).chain([self.tl.at]);
+        places.find_map(|t| self.project.fit_between(id, track, t))
     }
 
     /// Can several clips go so many tracks up (or down) as well? Otherwise

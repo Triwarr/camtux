@@ -12,7 +12,7 @@ with it, and a lead programmer read the code. Nearly everything they ran into is
 - **Effects as tiles:** 18 colour styles, 6 frames and 6 sound effects, to drag onto a clip or to click
 - **Small pictures along the whole clip**, so every piece shows what is in it
 - **Auto captions with one button.** No more commands to type: *Get auto captions* downloads what is needed, once
-- **Fill** and **Blur sides** on the picture itself, as long as a clip leaves black bars
+- **Fill** and **Blur the bars** on the picture itself, as long as a clip leaves black bars
 - **Aim an arrow** by dragging its two ends
 - **Close this gap** when you right-click one, and a button *Delete + close gap*
 - Zoom has its own place on the left, and shapes are higher up in Annotate

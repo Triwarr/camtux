@@ -54,8 +54,8 @@ const RIGHT: &[Group] = &[
         ("Alt+~click", "Only this one of a group"),
         ("~Drag an empty lane", "What is in the box"),
         ("Ctrl+A", "Everything"),
-        ("Shift+→", "All that comes after, on its track"),
-        ("Ctrl+Shift+→", "All that comes after, on all tracks"),
+        ("Shift+→", "All after it on its track"),
+        ("Ctrl+Shift+→", "All after it, all tracks"),
         ("Shift+~drag a clip", "Push all that comes after along"),
     ]),
     ("Timeline", &[

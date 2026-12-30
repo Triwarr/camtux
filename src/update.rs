@@ -324,7 +324,7 @@ fn get(rel: &Release, k: &Kind, pr: &Progress) -> Result<Ready, String> {
 /// A file that comes with this version's release, checked like an update.
 pub fn extra(name: &str, to: &Path) -> Result<(), String> {
     let from = test_feed().map_or_else(|| format!("{DOWNLOADS}v{CURRENT}/"), |u| u.trim_end_matches("latest").to_string());
-    let sums = fetch(&format!("{from}SHA256SUMS.txt"))?;
+    let sums = fetch(&format!("{from}SHA256SUMS.txt")).map_err(|e| if e.contains("404") { format!("CamTux {CURRENT} has no download page (yet).") } else { e })?;
     if let Some(key) = update_key() {
         check_signature(&sums, &fetch(&format!("{from}SHA256SUMS.txt.minisig"))?, &key)?;
     }

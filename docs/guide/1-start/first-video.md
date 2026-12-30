@@ -19,7 +19,7 @@ Your recording is now on the timeline, the strip at the bottom.
 
 ## 3. Add a text
 
-1. Click in the row of times above the tracks. The green line, the *playhead*, goes there. That is where the text will appear.
+1. Click in the row of times above the tracks. The green line, the **playhead**, goes there. That is where the text will appear.
 2. Click **Annotate** on the left, then **Text callout**.
 3. Type your text in **Properties** on the right.
 4. Drag the text to its place in the picture.

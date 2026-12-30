@@ -613,42 +613,51 @@ impl Project {
         !c.hide_video && c.media_id().and_then(|m| self.media(m)).is_some_and(|m| m.kind == MediaKind::Video)
     }
 
-    /// Titles on tracks of their own go where `then` says; a track on which
-    /// they would end up on top of each other stays as it is.
-    fn titles_along(&self, to: &mut Places, then: &dyn Fn(f64) -> f64) {
-        for ti in self.about_video() {
-            let mut t: Vec<(Id, f64, f64)> = self.tracks[ti].clips.iter().map(|c| to.get(&c.id).map_or((c.id, then(c.start), c.duration), |x| (c.id, x.1, c.duration))).collect();
-            t.sort_by(|a, b| a.1.total_cmp(&b.1));
-            if t.iter().all(|x| x.1 >= -1e-6) && t.windows(2).all(|w| w[0].1 + w[0].2 <= w[1].1 + 1e-6) {
-                to.extend(t.into_iter().map(|(id, start, _)| (id, (ti, start))));
-            }
-        }
+    /// Where a moment goes after a change in time. It belongs to the lowest
+    /// video that is there: it stays at the same moment of that. Without one,
+    /// or when that part is gone, it goes where `then` says.
+    fn follow(&self, was: &Project, then: &dyn Fn(f64) -> f64, t: f64) -> f64 {
+        let on = |last: bool| {
+            let there = |c: &&Clip| was.is_video(c) && if last { (t - c.end()).abs() < 1e-3 } else { t >= c.start - 1e-6 && t < c.end() - 1e-6 };
+            was.tracks.iter().flat_map(|t| &t.clips).find(there)
+        };
+        // (the last zoom out can be right at the end of its video)
+        let Some(c) = on(false).or_else(|| on(true)) else { return then(t) };
+        let now = self.clip(c.id).map(|n| (n.start + (c.src_at(t) - n.src_in) / n.speed, n)).filter(|(x, n)| *x >= n.start - 1e-3 && *x <= n.end() + 1e-3);
+        now.map_or_else(|| then(t), |(x, _)| x)
     }
 
-    /// Zooms and markers after a change in time: what lies on a video stays
-    /// at the same moment of it; the rest, and what lay on a part that is
-    /// gone, goes where `then` says.
-    fn marks_along(&mut self, was: &Project, then: &dyn Fn(f64) -> f64) {
-        let videos: Vec<(&Clip, Option<&Clip>)> = was.tracks.iter().flat_map(|t| &t.clips).filter(|c| was.is_video(c)).map(|c| (c, self.clip(c.id))).collect();
-        // (the last zoom out can be right at the end of its video)
-        let on = |t: f64, last: bool| videos.iter().filter(move |(c, _)| if last { (t - c.end()).abs() < 1e-3 } else { t >= c.start - 1e-6 && t < c.end() - 1e-6 });
-        let goes = |t: f64| {
-            let last = on(t, false).next().is_none();
-            let (mut stays, mut gone) = (false, false);
-            for (c, now) in on(t, last) {
-                let same = now.map(|n| (n.start + (c.src_at(t) - n.src_in) / n.speed, n)).filter(|(x, n)| *x >= n.start - 1e-3 && *x <= n.end() + 1e-3);
-                match same {
-                    Some((x, _)) if (x - t).abs() > 1e-6 => return x,
-                    Some(_) => stays = true,
-                    None => gone = true,
-                }
+    /// Titles on tracks of their own go with the video they are about. A
+    /// track on which they would end up on top of each other stays as it is:
+    /// false.
+    fn titles_along(&mut self, was: &Project, then: &dyn Fn(f64) -> f64, moved: &Places) -> bool {
+        let mut all = true;
+        for ti in was.about_video() {
+            let mut t: Vec<Clip> = self.tracks[ti].clips.clone();
+            for c in t.iter_mut().filter(|c| !moved.contains_key(&c.id)) {
+                c.start = self.follow(was, then, c.start);
             }
-            if stays && !gone { t } else { then(t) }
-        };
-        let zooms = was.zooms.iter().map(|z| ZoomKey { time: goes(z.time).max(0.0), ..*z }).collect();
-        let markers = was.markers.iter().map(|m| Marker { time: goes(m.time).max(0.0), ..m.clone() }).collect();
+            t.sort_by(|a, b| a.start.total_cmp(&b.start));
+            if t.iter().all(|c| c.start >= -1e-6) && t.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6) {
+                self.tracks[ti].clips = t;
+            } else {
+                all = false;
+            }
+        }
+        all
+    }
+
+    /// Zooms and markers after a change in time.
+    fn marks_along(&mut self, was: &Project, then: &dyn Fn(f64) -> f64) {
+        let zooms = was.zooms.iter().map(|z| ZoomKey { time: self.follow(was, then, z.time).max(0.0), ..*z }).collect();
+        let markers = was.markers.iter().map(|m| Marker { time: self.follow(was, then, m.time).max(0.0), ..m.clone() }).collect();
         (self.zooms, self.markers) = (zooms, markers);
         self.zooms.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    /// Is the video that titles between `a` and `b` are about one of these?
+    fn main_is(&self, a: f64, b: f64, which: &dyn Fn(&Clip) -> bool) -> bool {
+        self.tracks.iter().flat_map(|t| &t.clips).find(|c| self.is_video(c) && c.start < b - 1e-6 && c.end() > a + 1e-6).is_some_and(which)
     }
 
     /// Put each clip where `to` says.
@@ -703,19 +712,15 @@ impl Project {
                 to.insert(c.id, (if c.id == id { track } else { ti }, c.start - s + at));
             }
         }
-        // what is said about a video goes with it
-        let video = self.is_video(&self.tracks[from].clips[ci]) || others.iter().any(|c| self.is_video(c));
-        let with = |t: f64| if t >= s - 1e-6 && t < e - 1e-6 { t - s + at } else { then(t) };
-        if video {
-            self.titles_along(&mut to, &with);
-        }
         if !self.possible(&to) {
             return None;
         }
         let mut p = self.clone();
         p.put_at(&to);
-        if video {
-            p.marks_along(self, &with);
+        // what is said about a video goes with it
+        if self.is_video(&self.tracks[from].clips[ci]) || others.iter().any(|c| self.is_video(c)) {
+            p.titles_along(self, &then, &to);
+            p.marks_along(self, &then);
         }
         Some((cut, p))
     }
@@ -732,25 +737,24 @@ impl Project {
     }
 
     /// Close it: what comes after moves up, with all that belongs with it.
-    /// False: something is in the way there.
-    pub fn close_gap(&mut self, track: usize, (a, b): (f64, f64)) -> bool {
+    /// None: something is in the way there. False: the titles stayed, as
+    /// they would have been on top of each other.
+    pub fn close_gap(&mut self, track: usize, (a, b): (f64, f64)) -> Option<bool> {
         let then = |t: f64| if t >= b - 0.1 { t - (b - a) } else { t };
         let after = self.tied_to(track).into_iter().flat_map(|t| self.tracks[t].clips.iter().map(move |c| (t, c))).filter(|(_, c)| c.start >= b - 0.1);
         let mut to: Places = after.map(|(t, c)| (c.id, (t, then(c.start)))).collect();
         self.with_partners(&mut to, track);
-        let video = self.tracks[track].clips.iter().any(|c| self.is_video(c));
-        if video {
-            self.titles_along(&mut to, &then);
-        }
         if !self.possible(&to) {
-            return false;
+            return None;
         }
         let was = self.clone();
         self.put_at(&to);
-        if video {
+        let mut all = true;
+        if was.tracks[track].clips.iter().any(|c| was.is_video(c)) {
+            all = self.titles_along(&was, &then, &to);
             self.marks_along(&was, &then);
         }
-        true
+        Some(all)
     }
 
     /// Everything from `from` on moves by `by`: these clips, and the zooms
@@ -819,16 +823,27 @@ impl Project {
             let from: Vec<usize> = on.iter().map(|t| tied[*t]).collect();
             tied.iter_mut().filter(|t| from.contains(t)).for_each(|t| *t = to);
         }
+        // everything goes first; then the gaps, from what was there before
+        let before = self.clone();
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !gone.contains(&c.id));
+        }
+        // titles lose the time of a video that they are about. (Then those
+        // that were deleted themselves don't leave a gap of their own.)
+        let titles: HashSet<usize> = before.about_video().into_iter().collect();
+        let deleted = |c: &Clip| gone.contains(&c.id);
+        let about = before.tracks.iter().flat_map(|t| &t.clips).any(|c| deleted(c) && before.is_video(c) && before.main_is(c.start, c.end(), &deleted));
         let mut all = true;
+        let mut left = vec![];
         for tie in 0..n {
             let ours: HashSet<usize> = (0..n).filter(|t| tied[*t] == tie).collect();
-            let was: Vec<Clip> = ours.iter().flat_map(|t| &self.tracks[*t].clips).filter(|c| gone.contains(&c.id)).cloned().collect();
-            if was.is_empty() {
+            let was: Vec<&Clip> = ours.iter().flat_map(|t| &before.tracks[*t].clips).filter(|c| deleted(c)).collect();
+            if was.is_empty() || about && ours.is_subset(&titles) {
                 continue;
             }
-            let video = was.iter().any(|c| self.is_video(c));
+            let video = was.iter().any(|c| before.is_video(c));
             // (what belongs with a deleted clip and stays loses that piece)
-            let rest: Vec<(Id, f64, f64)> = ours.iter().flat_map(|t| &self.tracks[*t].clips).filter(|c| !gone.contains(&c.id)).map(|c| (c.link, c.start, c.end())).collect();
+            let rest: Vec<(Id, f64, f64)> = ours.iter().flat_map(|t| &before.tracks[*t].clips).filter(|c| !deleted(c)).map(|c| (c.link, c.start, c.end())).collect();
             let mut empty: Vec<(f64, f64)> = vec![];
             for c in &was {
                 let mut free = vec![(c.start, c.end())];
@@ -836,10 +851,6 @@ impl Project {
                     free = free.into_iter().flat_map(|(x, y)| [(x, y.min(*a)), (x.max(*b), y)]).filter(|(x, y)| y - x > 1e-6).collect();
                 }
                 empty.extend(free);
-            }
-            let before = self.clone();
-            for t in &ours {
-                self.tracks[*t].clips.retain(|c| !gone.contains(&c.id));
             }
             empty.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut gaps: Vec<(f64, f64)> = vec![];
@@ -849,29 +860,28 @@ impl Project {
                     _ => gaps.push((a, b)),
                 }
             }
-            let mut left = vec![];
             for (a, b) in gaps.into_iter().rev() {
-                if self.take_out(&ours, a, b, video) {
-                    left.push((a, b));
-                } else {
+                let along = video && before.main_is(a, b, &deleted);
+                if !self.take_out(&ours, a, b, along) {
                     all = false;
+                } else if along {
+                    left.push((a, b));
                 }
             }
-            if video {
-                let then = |t: f64| left.iter().fold(t, |t, (a, b)| if t >= *b - 1e-6 { t - (b - a) } else { t.min(*a) });
-                self.marks_along(&before, &then);
-            }
         }
+        left.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let then = |t: f64| left.iter().fold(t, |t, (a, b)| if t >= *b - 1e-6 { t - (b - a) } else { t.min(*a) });
+        self.marks_along(&before, &then);
         all
     }
 
     /// Take a stretch of time out of these tracks. What was recorded with
-    /// something after it moves up on other tracks, too. With `video` tracks
-    /// that only have titles lose the same stretch. False: it can't be done
+    /// something after it moves up on other tracks, too. With `titles` tracks
+    /// that only have those lose the same stretch. False: it can't be done
     /// without something getting out of step, so nothing was.
-    fn take_out(&mut self, ours: &HashSet<usize>, a: f64, b: f64, video: bool) -> bool {
+    fn take_out(&mut self, ours: &HashSet<usize>, a: f64, b: f64, titles: bool) -> bool {
         let mut cut = ours.clone();
-        if video {
+        if titles {
             cut.extend(self.about_video());
         }
         let tied: HashSet<usize> = ours.iter().flat_map(|t| self.tied_to(*t)).filter(|t| !cut.contains(t)).collect();
@@ -897,7 +907,7 @@ impl Project {
             let d = zero(c) - z;
             (*by.entry(c.link).or_insert(d) - d).abs() < 1e-3
         });
-        let room = tied.iter().all(|t| p.tracks[*t].clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6) && !(p.tracks[*t].locked && p.tracks[*t].clips != self.tracks[*t].clips));
+        let room = tied.iter().all(|t| p.tracks[*t].clips.first().is_none_or(|c| c.start >= -1e-6) && p.tracks[*t].clips.windows(2).all(|w| w[0].end() <= w[1].start + 1e-6) && !(p.tracks[*t].locked && p.tracks[*t].clips != self.tracks[*t].clips));
         if !in_step || !room {
             return false;
         }

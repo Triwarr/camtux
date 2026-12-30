@@ -380,7 +380,7 @@ fn what_comes_after_stays_in_step() {
     let mut p = base();
     let v = put(&mut p, 0, 1, 3.0, 17.0, 3.0, 500);
     put(&mut p, 1, 2, 0.0, 20.0, 0.0, 500);
-    assert!(!p.close_gap(0, (0.0, 3.0)) && at(&p, v) == 3.0);
+    assert!(p.close_gap(0, (0.0, 3.0)).is_none() && at(&p, v) == 3.0);
     // 2: a sound that begins before its picture goes along when room is made
     let mut p = base();
     put(&mut p, 0, 3, 0.0, 10.0, 0.0, 0);
@@ -426,6 +426,54 @@ fn what_comes_after_stays_in_step() {
     // (two change places: so do their captions)
     let q = p.fit_between(b, 0, 1.0).unwrap().1;
     assert_eq!((at(&q, b), at(&q, a), at(&q, t[0]), at(&q, t[1]), q.zooms[0].time), (0.0, 10.0, 14.0, 5.0, 6.0));
+}
+
+/// The third review: captions are about the lowest video under them, and
+/// time isn't taken out twice.
+#[test]
+fn captions_belong_to_the_main_video() {
+    let media = |p: &mut Project| {
+        while p.tracks.len() < 4 {
+            p.add_track();
+        }
+        p.media.push(MediaItem { id: 1, path: "/r/1".into(), kind: MediaKind::Video, duration: 100.0, width: 1920, height: 1080, has_audio: true, cursor_log: None, cursor_layer: false });
+    };
+    let put = |p: &mut Project, ti: usize, start: f64, dur: f64, src: f64| {
+        let mut c = p.make_clip(ClipContent::Media { media_id: 1 }, start, dur);
+        c.src_in = src;
+        let id = c.id;
+        p.tracks[ti].clips.push(c);
+        p.tracks[ti].sort();
+        id
+    };
+    let starts = |p: &Project, ids: &[Id]| ids.iter().map(|i| p.clip(*i).map(|c| c.start)).collect::<Vec<_>>();
+    // A: overlays come and go, the captions of the recording stay
+    let mut p = Project::default();
+    media(&mut p);
+    put(&mut p, 0, 0.0, 60.0, 0.0);
+    let over = put(&mut p, 1, 10.0, 5.0, 70.0);
+    let later = put(&mut p, 1, 30.0, 5.0, 80.0);
+    let t = texts(&mut p, &[(2, 11.0, 2.0), (2, 20.0, 2.0), (2, 32.0, 2.0)]);
+    let at = [Some(11.0), Some(20.0), Some(32.0)];
+    p.zooms = vec![ZoomKey { id: 900, time: 12.0, ramp: 0.5, scale: 2.0, cx: 0.0, cy: 0.0, auto: false }];
+    let mut q = p.clone();
+    assert!(q.close_gap(1, (15.0, 30.0)) == Some(true) && starts(&q, &t) == at && starts(&q, &[later]) == [Some(15.0)]);
+    let mut q = p.clone();
+    assert!(q.ripple_delete_several(&[over]) && starts(&q, &t) == at && q.zooms == p.zooms && starts(&q, &[later]) == [Some(25.0)]);
+    let mut q = p.clone();
+    assert!(q.push(&[over, later], 10.0, 5.0) && q.zooms == p.zooms);
+    let q = p.fit_between(later, 1, 10.0).unwrap().1;
+    assert_eq!(starts(&q, &t), at);
+    // B: a video and a caption over its edge, both deleted
+    for (video, title) in [(0, 1), (1, 0)] {
+        let mut p = Project::default();
+        media(&mut p);
+        let v = put(&mut p, video, 0.0, 10.0, 0.0);
+        let w = put(&mut p, video, 10.0, 10.0, 10.0);
+        let t = texts(&mut p, &[(title, 8.0, 4.0), (title, 15.0, 1.0)]);
+        assert!(p.ripple_delete_several(&[v, t[0]]));
+        assert_eq!(starts(&p, &[w, t[0], t[1]]), [Some(0.0), None, Some(5.0)]);
+    }
 }
 
 /// 2000 captions, all of them dragged: no waiting.

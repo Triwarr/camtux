@@ -35,6 +35,14 @@ impl App {
         {
             t.wrap = crate::model::caption_wrap(self.project.width, c.xform.scale, t.padding);
         }
+        // in the middle of what is seen, also while the picture is zoomed in
+        let (z, zx, zy) = self.project.zoom_at(self.playhead);
+        if z > 1.001 && !c.stays_put() {
+            let (zx, zy) = crate::render::clamp_zoom_centre(&self.project, z, zx, zy);
+            let (w, h) = (self.project.width as f32, self.project.height as f32);
+            (c.xform.cx, c.xform.cy) = (zx + (c.xform.cx - w / 2.0) / z, zy + (c.xform.cy - h / 2.0) / z);
+            c.xform.scale /= z;
+        }
         // not exactly on top of the one added before
         let step = self.project.height as f32 * 0.06;
         let taken = |x: &Xform| self.project.tracks.iter().flat_map(|t| &t.clips).any(|o| o.active_at(start) && o.media_id().is_none() && (o.xform.cx - x.cx).abs() < 2.0 && (o.xform.cy - x.cy).abs() < 2.0);

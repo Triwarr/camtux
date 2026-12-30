@@ -6,7 +6,7 @@
 
 <img src="../images/record-window.png" alt="The New recording window with numbers" width="432">
 
-2. **What** (1): choose a screen, or **An area** to record only a part. How that works is under *Record a part of the screen* below.
+2. **What** (1): choose a screen, or **An area** to record only a part. How that works is under **Record a part of the screen** below.
 3. Choose what else to record: your **microphone** (2), the **sound of the computer** (3), and your **camera** (4).
 4. **Countdown** (5) is the time you have before it starts.
 5. Click **Start recording** (6).

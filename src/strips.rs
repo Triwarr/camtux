@@ -95,7 +95,7 @@ impl App {
         }
         let done = &self.strips.done;
         let used = self.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.hide_video).filter_map(|c| c.media_id()).find(|id| {
-            self.project.media(*id).is_some_and(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0 && !m.cursor_layer && done.get(id).is_none_or(|d| d.0 != m.path)) && !self.missing.contains(id)
+            self.project.media(*id).is_some_and(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0 && done.get(id).is_none_or(|d| d.0 != m.path)) && !self.missing.contains(id)
         });
         let Some(m) = used.and_then(|id| self.project.media(id)) else { return };
         let (id, path, secs) = (m.id, m.path.clone(), m.duration);

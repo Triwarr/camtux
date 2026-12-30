@@ -141,7 +141,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - Start-to-end animation (Ken Burns presets: slow zoom in/out, pan) and **animation arrows** with easing, draggable right on the clip
 - **Behaviors**: In / During / Out motion presets, for whole clips or letter by letter for text
 - **Effects**: 18 colour styles, 6 frames and 6 sound effects as tiles, to drag onto a clip or to click
-- **Fill** or **Blur sides** on the picture itself, as long as a clip leaves black bars
+- **Fill** or **Blur the bars** on the picture itself, as long as a clip leaves black bars
 - Arrows and lines are aimed by dragging their two ends
 - Colour: brightness, contrast, saturation, temperature, vignette, filter presets (Vivid, Warm, Cool, Vintage, Noir, Faded)
 - Colour wheels (lift / gamma / gain per channel) and **.cube LUT** support with strength

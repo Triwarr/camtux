@@ -22,7 +22,7 @@ const COLOURS: [(&str, Colours); 18] = [
     ("Noir", Colours(-0.03, 1.4, 0.0, 0.0, 0.5, NO, ONE, ONE)),
     ("Faded", Colours(0.08, 0.75, 0.8, 0.0, 0.0, NO, ONE, ONE)),
     ("Silver", Colours(0.04, 1.1, 0.0, 0.0, 0.0, NO, ONE, ONE)),
-    ("Sepia", Colours(0.02, 0.95, 0.3, 0.0, 0.25, NO, ONE, [1.38, 0.98, 0.4])),
+    ("Sepia", Colours(0.05, 0.95, 0.15, 0.0, 0.25, NO, ONE, [1.9, 0.95, 0.0])),
     ("Teal and orange", Colours(0.0, 1.12, 1.15, 0.0, 0.1, [-0.03, 0.01, 0.05], ONE, [1.12, 1.0, 0.86])),
     ("Golden hour", Colours(0.04, 1.02, 1.15, 0.35, 0.2, NO, ONE, [1.1, 1.0, 0.85])),
     ("Moonlight", Colours(-0.08, 1.1, 0.6, -0.5, 0.4, [0.0, 0.0, 0.05], ONE, [0.85, 0.95, 1.12])),

@@ -301,6 +301,8 @@ impl Clip {
         self.start + self.duration
     }
     pub fn active_at(&self, t: f64) -> bool {
+        // (a cut may be a rounding error beside the picture that is shown)
+        let t = t + 1e-6;
         t >= self.start && t < self.end()
     }
     pub fn media_id(&self) -> Option<Id> {

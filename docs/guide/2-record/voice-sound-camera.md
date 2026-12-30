@@ -4,7 +4,7 @@
 
 In the **New recording** window:
 
-- **Microphone**: *Default microphone* is the one your system uses. Choose another one from the list, or *Off*.
+- **Microphone**: **Default microphone** is the one your system uses. Choose another one from the list, or **Off**.
 - **System audio**: what you hear from the computer, such as a video, a game or a call.
 - **Camera**: gives you a picture of yourself on a track of its own, on top of the screen.
 
@@ -18,8 +18,8 @@ In the **New recording** window:
 
 - Is the right microphone chosen? Look in the sound settings of your system whether it moves when you talk.
 - Is the track muted? Click the loudspeaker next to its name on the timeline.
-- **Windows:** in *Settings › Privacy & security › Microphone*, desktop apps must be allowed to use it.
-- **Mac:** CamTux needs *Microphone* and *Screen & System Audio Recording* in *System Settings › Privacy & Security*. Sound of the computer needs macOS 14.6 or newer.
+- **Windows:** in **Settings › Privacy & security › Microphone**, desktop apps must be allowed to use it.
+- **Mac:** CamTux needs **Microphone** and **Screen & System Audio Recording** in **System Settings › Privacy & Security**. Sound of the computer needs macOS 14.6 or newer.
 
 ---
 ← [Record your screen](../2-record/screen.md) &nbsp;·&nbsp; [All topics](../README.md) &nbsp;·&nbsp; [Start, pause and stop from any program](../2-record/shortcut.md) →

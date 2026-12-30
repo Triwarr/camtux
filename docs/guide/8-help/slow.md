@@ -6,7 +6,7 @@
 
 CamTux is opening your videos. Picture and sound begin together when they are ready.
 
-While you do nothing, CamTux opens them in advance, so that **Space** plays at once. You only see this when you press it right after a jump or an edit, on a computer that needs long for it. If it stays for seconds every time, send us the log (see *Report it* below): it says what took how long.
+While you do nothing, CamTux opens them in advance, so that **Space** plays at once. You only see this when you press it right after a jump or an edit, on a computer that needs long for it. If it stays for seconds every time, send us the log (see **Report it** below): it says what took how long.
 
 ## Playing isn't smooth
 
@@ -23,12 +23,12 @@ CamTux tells you after a recording when it got far fewer pictures than you asked
 - Record **An area** instead of the whole screen, or choose **30 fps**.
 - On Windows, update the driver of your graphics card. CamTux uses the card for large screens.
 - For a screen larger than Full HD at 60 fps, CamTux on Windows tries out what is quickest on your computer when you open the recording window. Give it up to about 15 seconds the first time.
-- Set Windows' power mode to *Best performance* (Settings › System › Power). Saving power slows down the graphics chip, and with it the recording.
+- Set Windows' power mode to **Best performance** (Settings › System › Power). Saving power slows down the graphics chip, and with it the recording.
 - Close programs that keep the computer busy.
 
 ## My recorded sound is distorted, or has holes
 
-The computer was too busy to fetch the sound in time. The log of CamTux says "ms of sound were lost" then. What helps is the same as for a recording that isn't smooth: 30 fps, an area instead of the whole screen, the charger, and *Best performance*.
+The computer was too busy to fetch the sound in time. The log of CamTux says "ms of sound were lost" then. What helps is the same as for a recording that isn't smooth: 30 fps, an area instead of the whole screen, the charger, and **Best performance**.
 
 ## Report it
 
