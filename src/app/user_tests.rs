@@ -182,6 +182,129 @@ fn typed_numbers_stay_with_their_clip() {
     assert!((u.clip(a).duration - 5.0).abs() < 1e-6);
 }
 
+/// Issues #13 and #14: several clips are selected, grouped, moved, copied and
+/// deleted together, each in one step back.
+#[test]
+fn several_clips_at_once() {
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+    const ALT: Modifiers = Modifiers::ALT;
+    let both = CTRL | SHIFT;
+    let mut u = User::new();
+    u.a.snapping = false;
+    let ids = [u.text("A", 0, 1.0, 2.0), u.text("B", 0, 4.0, 2.0), u.text("C", 1, 2.0, 2.0), u.text("D", 1, 8.0, 2.0)];
+    let [a, b, c, d] = ids;
+    let sorted = |u: &User| {
+        let mut v = u.a.selection();
+        v.sort();
+        v
+    };
+    let click = |u: &mut User, m: Modifiers, at: Pos2| {
+        u.mods = m;
+        u.click(at);
+        u.mods = NONE;
+        u.wait(1);
+    };
+    let starts = |u: &User| ids.map(|i| u.a.project.clip(i).map(|c| ((c.start * 100.0).round() / 100.0, u.a.project.find_clip(i).unwrap().0)));
+    // Ctrl+click: one more, one less
+    let (pa, pb, pc, pd) = (u.tl(2.0, 0), u.tl(5.0, 0), u.tl(3.0, 1), u.tl(9.0, 1));
+    click(&mut u, NONE, pa);
+    click(&mut u, CTRL, pc);
+    assert_eq!(sorted(&u), [a, c]);
+    click(&mut u, CTRL, pa);
+    assert_eq!(sorted(&u), [c]);
+    // Shift+click: all in between
+    click(&mut u, NONE, pa);
+    click(&mut u, SHIFT, pd);
+    assert_eq!(sorted(&u), [a, b, c, d]);
+    // anything that selects another clip ends it
+    click(&mut u, NONE, pb);
+    assert_eq!(sorted(&u), [b]);
+    u.key(Key::A, CTRL);
+    assert_eq!(sorted(&u), [a, b, c, d]);
+    // dragging one of several moves them all, and one undo brings them back
+    click(&mut u, NONE, pa);
+    click(&mut u, CTRL, pc);
+    let was = starts(&u);
+    let to = u.tl(2.5, 0);
+    u.drag(pa, to);
+    let now = starts(&u);
+    assert!((now[0].unwrap().0 - 1.5).abs() < 0.06 && (now[2].unwrap().0 - 2.5).abs() < 0.06 && now[1] == was[1] && now[3] == was[3], "{now:?}");
+    assert_eq!(sorted(&u), [a, c]);
+    u.key(Key::Z, CTRL);
+    assert_eq!(starts(&u), was);
+    // no room for one of them: nothing moves
+    let to = u.tl(4.0, 0);
+    u.drag(pa, to);
+    assert_eq!(starts(&u), was);
+    // a group: one click selects it, Alt+click only one of it
+    click(&mut u, NONE, pa);
+    click(&mut u, CTRL, pd);
+    u.key(Key::G, CTRL);
+    click(&mut u, NONE, pb);
+    click(&mut u, NONE, pa);
+    assert_eq!(sorted(&u), [a, d]);
+    click(&mut u, ALT, pa);
+    assert_eq!(sorted(&u), [a]);
+    // it survives saving, and makes a file that older versions refuse
+    let text = u.a.project.text().unwrap();
+    assert!(text.contains("\"version\": 3") && Project::parse(&text).unwrap().0.grouped(a) == [d]);
+    // a copy of it is a group of its own
+    click(&mut u, NONE, pa);
+    u.key(Key::D, CTRL);
+    let new = u.a.selection();
+    assert_eq!(new.len(), 2);
+    assert!(u.a.project.grouped(new[0]) == [new[1]] && u.a.project.grouped(a) == [d]);
+    u.key(Key::Z, CTRL);
+    click(&mut u, NONE, pd);
+    u.key(Key::G, both);
+    click(&mut u, NONE, pa);
+    assert_eq!(sorted(&u), [a]);
+    assert!(u.a.project.text().unwrap().contains("\"version\": 2"));
+    // Shift+drag pushes what comes after along; the other track stays
+    let to = u.tl(3.0, 0);
+    u.mods = SHIFT;
+    u.drag(pa, to);
+    u.mods = NONE;
+    let now = starts(&u);
+    assert!((now[0].unwrap().0 - 2.0).abs() < 0.06 && (now[1].unwrap().0 - 5.0).abs() < 0.06 && now[2] == was[2], "{now:?}");
+    u.key(Key::Z, CTRL);
+    assert_eq!(starts(&u), was);
+    // all that comes after: on its track, on all, and from the playhead
+    click(&mut u, NONE, pc);
+    u.key(Key::ArrowRight, SHIFT);
+    assert_eq!(sorted(&u), [c, d]);
+    click(&mut u, NONE, pc);
+    u.key(Key::ArrowRight, both);
+    assert_eq!(sorted(&u), [b, c, d]);
+    u.key(Key::Escape, NONE);
+    u.a.seek(5.0);
+    u.key(Key::ArrowRight, both);
+    assert_eq!(sorted(&u), [d]);
+    // a box with Ctrl
+    u.key(Key::Escape, NONE);
+    let (from, to) = (u.tl(0.4, 0), u.tl(3.2, 1));
+    u.mods = CTRL;
+    u.drag(from, to);
+    u.mods = NONE;
+    assert_eq!(sorted(&u), [a, c]);
+    // split at the playhead, copy and paste, delete: all of them
+    u.a.seek(2.5);
+    u.key(Key::S, NONE);
+    assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 6);
+    assert!(u.a.selection().iter().all(|i| (u.clip(*i).start - 2.5).abs() < 1e-6) && u.a.selection().len() == 2);
+    u.key(Key::Delete, NONE);
+    assert_eq!(u.a.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 4);
+    assert!(u.a.selection().is_empty());
+    u.key(Key::Z, CTRL);
+    u.key(Key::Z, CTRL);
+    assert_eq!(starts(&u), was);
+    // one on a locked track stays
+    u.a.project.tracks[1].locked = true;
+    u.a.select(Some(a), vec![c]);
+    u.key(Key::Delete, NONE);
+    assert!(u.a.project.clip(a).is_none() && u.a.project.clip(c).is_some());
+}
+
 /// Issues #3 and #4: on a computer where every helper program takes a
 /// second and more to start (busy, or a virus scanner looks at each), the
 /// window never stands still, and what plays stays in step over the cuts.

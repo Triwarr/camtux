@@ -707,6 +707,15 @@ impl App {
     // ------------------------------------------------------------ clipboard
 
     pub fn copy_selected(&mut self, ctx: &eframe::egui::Context) {
+        if self.several() {
+            let ids = self.selection();
+            let of: Vec<(Id, String, Clip)> = self.project.tracks.iter().flat_map(|t| t.clips.iter().filter(|c| ids.contains(&c.id)).map(|c| (t.id, t.name.clone(), c.clone()))).collect();
+            let from = of.iter().map(|o| o.2.start).fold(f64::MAX, f64::min);
+            self.clipboard_media = self.project.media.iter().filter(|m| of.iter().any(|o| o.2.media_id() == Some(m.id))).cloned().collect();
+            self.clipboard_from = of.iter().map(|o| (o.0, o.1.clone())).collect();
+            self.clipboard = of.into_iter().map(|o| Clip { start: o.2.start - from, ..o.2 }).collect();
+            return ctx.copy_text("camtux clips".into());
+        }
         if let Some(c) = self.selected.and_then(|id| self.project.clip(id)) {
             self.clipboard_media = c.media_id().and_then(|m| self.project.media(m)).cloned().into_iter().collect();
             let from = self.project.find_clip(c.id).map(|(ti, _)| &self.project.tracks[ti]).map(|t| (t.id, t.name.clone())).unwrap_or_default();
@@ -749,7 +758,8 @@ impl App {
         // one clip goes to the playhead; several keep their distances, and
         // what belonged together does so again (but not with the originals)
         let several = self.clipboard.len() > 1;
-        let mut links: std::collections::HashMap<Id, Id> = Default::default();
+        let mut fresh = crate::app::Fresh::default();
+        let mut new = vec![];
         for (n, mut c) in self.clipboard.clone().into_iter().enumerate() {
             // media ids belong to one project: find the copied clip's file
             // in this one by path (adding it if needed)
@@ -765,9 +775,10 @@ impl App {
             c.id = self.project.new_id();
             let t = if several { t + c.start } else { t };
             c.start = t;
-            if c.link != 0 {
-                let fresh = self.project.new_id();
-                c.link = if several { *links.entry(c.link).or_insert(fresh) } else { 0 };
+            if several {
+                fresh.own(&mut c, &mut self.project);
+            } else {
+                (c.link, c.group) = (0, 0);
             }
             // on top of what is there, so it can be seen (sound: anywhere)
             let seen = !c.hide_video && c.media_id().and_then(|m| self.project.media(m)).is_none_or(|m| m.has_video());
@@ -776,13 +787,14 @@ impl App {
             let own = own.filter(|_| several || !seen).filter(|ti| !self.project.tracks[*ti].locked && self.project.tracks[*ti].fits(t, c.duration, None));
             let ti = if let Some(own) = own { own } else if seen { self.project.track_above(t, c.duration) } else { self.free_track_from(0, t, c.duration) };
             last = Some(c.id);
+            new.push(c.id);
             self.project.place_clip(c, ti);
         }
         if gone > 0 {
             self.status = "The copied clip's media file is missing, so it wasn't pasted.".into();
         }
         if last.is_some() {
-            self.selected = last;
+            self.select(last, new);
         }
     }
 

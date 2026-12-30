@@ -187,6 +187,11 @@ impl App {
             sc(cs, Key::Z, "redo");
             sc(ctrl, Key::Z, "undo");
             sc(ctrl, Key::Y, "redo");
+            sc(cs, Key::G, "ungroup");
+            sc(ctrl, Key::G, "group");
+            sc(ctrl, Key::A, "all");
+            sc(cs, Key::ArrowRight, "after-all");
+            sc(Modifiers::SHIFT, Key::ArrowRight, "after");
             sc(ctrl, Key::D, "dup");
             sc(ctrl, Key::X, "cut");
             sc(Modifiers::SHIFT, Key::Space, "playsel");
@@ -236,6 +241,11 @@ impl App {
             match a {
                 "undo" => self.undo(),
                 "redo" => self.redo(),
+                "group" => self.group_selection(),
+                "ungroup" => self.ungroup_selection(),
+                "all" => self.select_everything(),
+                "after" => self.select_after(false),
+                "after-all" => self.select_after(true),
                 "dup" => self.duplicate_selected(),
                 "cut" => self.cut(ctx),
                 "play" => self.toggle_play(),

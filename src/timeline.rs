@@ -34,7 +34,9 @@ pub fn drag_tile(resp: &egui::Response, name: &str, what: impl FnOnce() -> DragN
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Move { id: Id, grab: f64, to_track: usize, to_start: f64 },
+    Move { id: Id, grab: f64, to_track: usize, to_start: f64, ripple: bool },
+    /// A box around clips, from this time and track on.
+    Box { t: f64, track: usize },
     TrimL { id: Id },
     TrimR { id: Id },
     Scrub,
@@ -236,7 +238,7 @@ impl App {
     /// isn't on the lanes).
     pub fn drop_place(&self, at: Option<Pos2>) -> (f64, usize) {
         match (at, self.tl_map) {
-            (Some(p), Some(m)) if p.x >= m.lane_x0 && self.project.duration() > 0.0 => (self.snap(m.x2t(p.x).max(0.0), None, 0.0), m.track_at(p.y).unwrap_or(0)),
+            (Some(p), Some(m)) if p.x >= m.lane_x0 && self.project.duration() > 0.0 => (self.snap(m.x2t(p.x).max(0.0), &[], 0.0), m.track_at(p.y).unwrap_or(0)),
             _ => (self.project.duration(), 0),
         }
     }
@@ -288,8 +290,8 @@ impl App {
             if ui.button("+ Track").clicked() {
                 self.project.add_track();
             }
-            ui.toggle_value(&mut self.snapping, "🧲").on_hover_text("Snapping");
-            if ui.button("⚑").on_hover_text("Add marker at the playhead (M)").clicked() {
+            ui.toggle_value(&mut self.snapping, "🧲 Snap").on_hover_text("Clips snap to each other and to the playhead");
+            if ui.button("⚑ Marker").on_hover_text("Add a marker at the playhead (M)").clicked() {
                 self.add_marker();
             }
             self.help_mark(ui, "3-edit/cut");
@@ -462,6 +464,11 @@ impl App {
             Some(Drag::Move { id, .. }) => Some(id),
             _ => None,
         };
+        // (more than one: all of them go along)
+        let going = match self.tl.drag {
+            Some(Drag::Move { id, ripple, .. }) => self.moves_with(id, ripple),
+            _ => vec![],
+        };
         for (ti, track) in self.project.tracks.iter().enumerate() {
             let lr = lane_rect(ti);
             for c in &track.clips {
@@ -469,12 +476,30 @@ impl App {
                 if cr.right() < lane_x0 || cr.left() > rect.right() || cr.bottom() < lanes.top() || cr.top() > rect.bottom() {
                     continue;
                 }
-                let alpha = if Some(c.id) == moving { 0.35 } else { 1.0 };
+                let alpha = if Some(c.id) == moving || going.contains(&c.id) { 0.35 } else { 1.0 };
                 self.draw_clip(&body_painter, c, cr, alpha, track.muted, track.hidden);
             }
         }
         // ghost of a clip being moved
         if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
+            && going.len() > 1
+            && let Some((ti, ci)) = self.project.find_clip(id)
+        {
+            let by = to_start - self.project.tracks[ti].clips[ci].start;
+            let up = self.lanes_up(&going, by, to_track as isize - ti as isize);
+            let ok = self.project.room_for(&going, by, up).is_some();
+            for id in &going {
+                let Some((ti, ci)) = self.project.find_clip(*id) else { continue };
+                let mut g = self.project.tracks[ti].clips[ci].clone();
+                g.start += by;
+                let lr = lane_rect(ti.saturating_add_signed(up).min(self.project.tracks.len() - 1));
+                let cr = Rect::from_min_max(pos2(t2x(g.start), lr.top() + 3.0), pos2(t2x(g.end()), lr.bottom() - 3.0));
+                if cr.right() >= lane_x0 && cr.left() <= rect.right() {
+                    self.draw_clip(&body_painter, &g, cr, 0.85, false, false);
+                    body_painter.rect_stroke(cr, 4.0, Stroke::new(2.0, if ok { ACCENT } else { Color32::RED }), StrokeKind::Inside);
+                }
+            }
+        } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
             && let (Some(c), true) = (self.project.clip(id), to_track < self.project.tracks.len()) {
                 let lr = lane_rect(to_track);
                 let ok = self.project.tracks[to_track].fits(to_start, c.duration, Some(id)) && !self.project.tracks[to_track].locked;
@@ -671,7 +696,7 @@ impl App {
             && let Some(p) = ui.input(|i| i.pointer.hover_pos())
             && p.x >= lane_x0
         {
-            let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
+            let t = self.snap(x2t(p.x).max(0.0), &[], 0.0);
             let dur = self.project.media(dm.0).map(|m| m.duration).unwrap_or(1.0);
             let lr = lane_rect(track_at(p.y).unwrap_or(0));
             let r = Rect::from_min_max(pos2(t2x(t), lr.top() + 3.0), pos2(t2x(t + dur), lr.bottom() - 3.0));
@@ -683,7 +708,7 @@ impl App {
         if egui::DragAndDrop::has_payload_of_type::<DragMedia>(ui.ctx())
             && let Some(dm) = resp.dnd_release_payload::<DragMedia>()
             && let Some(p) = resp.hover_pos().or(ui.input(|i| i.pointer.hover_pos())) {
-                let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
+                let t = self.snap(x2t(p.x).max(0.0), &[], 0.0);
                 let dur = self.project.media(dm.0).map(|m| m.duration).unwrap_or(1.0);
                 let ti = track_at(p.y).unwrap_or(0);
                 // (on the sign of a template: into its place)
@@ -716,7 +741,7 @@ impl App {
                     None => (None, false),
                 },
                 DragNew::Asset(a) => {
-                    let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
+                    let t = self.snap(x2t(p.x).max(0.0), &[], 0.0);
                     (Some((t, t + a.duration(), track_at(p.y).unwrap_or(0))), true)
                 }
             };
@@ -744,7 +769,7 @@ impl App {
                     None => self.status = "Drop a transition on a clip: near its start or its end".into(),
                 },
                 DragNew::Asset(a) => {
-                    let t = self.snap(x2t(p.x).max(0.0), None, 0.0);
+                    let t = self.snap(x2t(p.x).max(0.0), &[], 0.0);
                     self.add_asset_at(a, t, track_at(p.y));
                 }
             }
@@ -863,7 +888,13 @@ impl App {
                         self.seek(self.on_frame(x2t(p.x)));
                     }
                 } else if let Some((ti, id, edge)) = hit(self, p) {
-                    self.selected = Some(id);
+                    // (one of several: all of them stay selected, and move)
+                    if self.is_selected(id) && edge == 0 {
+                        let all = self.selection();
+                        self.select(Some(id), all);
+                    } else {
+                        self.click_clip(id, egui::Modifiers { shift: false, ..ui.input(|i| i.modifiers) });
+                    }
                     self.sel_anim = None;
                     // (it is under the pointer: no scrolling away from it)
                     self.shown_sel = Some(id);
@@ -875,11 +906,15 @@ impl App {
                         self.tl.drag = Some(match edge {
                             -1 => Drag::TrimL { id },
                             1 => Drag::TrimR { id },
-                            _ => Drag::Move { id, grab: x2t(p.x) - c.start, to_track: ti, to_start: c.start },
+                            _ => Drag::Move { id, grab: x2t(p.x) - c.start, to_track: ti, to_start: c.start, ripple: shift },
                         });
                     }
                 } else if p.x >= lane_x0 {
-                    self.tl.drag = Some(Drag::Range { anchor: self.snap_frame(x2t(p.x).max(0.0)) });
+                    self.tl.drag = Some(if ui.input(|i| i.modifiers.command) {
+                        Drag::Box { t: x2t(p.x), track: track_at(p.y).unwrap_or(0) }
+                    } else {
+                        Drag::Range { anchor: self.snap_frame(x2t(p.x).max(0.0)) }
+                    });
                     self.selected = None;
                 }
             }
@@ -898,11 +933,20 @@ impl App {
                         let (a, b) = if t < anchor { (t, anchor) } else { (anchor, t) };
                         self.range = if b - a > 0.01 { Some((a, b)) } else { None };
                     }
-                    Drag::Move { id, grab, .. } => {
+                    Drag::Box { t: from, track } => {
+                        let to = track_at(p.y.clamp(rect.top() + ruler_h + 1.0, (rect.bottom() - 1.0).max(rect.top() + ruler_h + 1.0))).unwrap_or(0);
+                        let ids = self.inside(from.min(t), from.max(t), track.min(to), track.max(to));
+                        self.select(ids.first().copied(), ids);
+                        self.shown_sel = self.selected;
+                        let (a, b) = (lane_rect(track), lane_rect(to));
+                        let r = Rect::from_min_max(pos2(t2x(from.min(t)), a.top().min(b.top())), pos2(t2x(from.max(t)), a.bottom().max(b.bottom())));
+                        body_painter.rect(r, 3.0, ACCENT.linear_multiply(0.08), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                    }
+                    Drag::Move { id, grab, ripple, .. } => {
                         let dur = self.project.clip(id).map(|c| c.duration).unwrap_or(0.0);
-                        let start = self.snap((t - grab).max(0.0), Some(id), dur);
+                        let start = self.snap((t - grab).max(0.0), &self.moves_with(id, ripple), dur);
                         let to_track = track_at(p.y.clamp(rect.top() + ruler_h + 1.0, (rect.bottom() - 1.0).max(rect.top() + ruler_h + 1.0))).unwrap_or(0);
-                        self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start });
+                        self.tl.drag = Some(Drag::Move { id, grab, to_track, to_start: start, ripple });
                     }
                     Drag::EnvPoint { id, idx } => {
                         if let Some((_, cr, _)) = &env_geom {
@@ -974,6 +1018,16 @@ impl App {
                     self.range = None;
                 }
                 self.status = "Cancelled".into();
+            } else if let Some(Drag::Move { id, to_track, to_start, ripple, .. }) = self.tl.drag
+                && let ids = self.moves_with(id, ripple)
+                && (ripple || self.several() || !self.project.grouped(id).is_empty())
+                && let Some((ti, ci)) = self.project.find_clip(id)
+            {
+                let by = to_start - self.project.tracks[ti].clips[ci].start;
+                let up = self.lanes_up(&ids, by, to_track as isize - ti as isize);
+                if (by.abs() > 1e-9 || up != 0) && !self.project.move_several(&ids, by, up) {
+                    self.status = "There is no room for all of them there".into();
+                }
             } else if let Some(Drag::Move { id, to_track, to_start, .. }) = self.tl.drag
                 && self.project.clip(id).is_some_and(|c| (c.start - to_start).abs() > 1e-9 || self.project.find_clip(id).is_some_and(|(ti, _)| ti != to_track))
                 && !self.project.move_linked(id, to_start, to_track)
@@ -1009,7 +1063,7 @@ impl App {
                     self.selected = Some(id);
                     self.sel_anim = Some(an);
                 } else if let Some((_, id, _)) = hit(self, p) {
-                    self.selected = Some(id);
+                    self.click_clip(id, ui.input(|i| i.modifiers));
                     self.sel_anim = None;
                     // (it is under the pointer: no scrolling away from it)
                     self.shown_sel = Some(id);
@@ -1025,7 +1079,13 @@ impl App {
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            self.selected = hit(self, p).map(|h| h.1);
+            // (on one of several: about all of them)
+            let on = hit(self, p).map(|h| h.1);
+            match on {
+                Some(id) if self.is_selected(id) => {}
+                Some(id) => self.click_clip(id, Default::default()),
+                None => self.selected = None,
+            }
             if self.selected.is_some() {
                 self.range = None;
                 self.selected_zoom = None;
@@ -1051,12 +1111,20 @@ impl App {
                 if self.selected.is_some_and(|id| !self.project.linked(id).is_empty()) {
                     item(ui, "Unlink from its recording", "", "unlink", !locked);
                 }
+                item(ui, "Group", "Ctrl+G", "group", self.several());
+                if self.selection().iter().any(|id| self.project.clip(*id).is_some_and(|c| c.group != 0)) {
+                    item(ui, "Ungroup", "Ctrl+Shift+G", "ungroup", true);
+                }
+                item(ui, "Select what comes after on this track", "Shift+→", "after", true);
+                item(ui, "Select what comes after on all tracks", "Ctrl+Shift+→", "after-all", true);
                 ui.separator();
                 item(ui, "Delete", "Del", "delete", !locked);
                 item(ui, "Delete and close the gap on this track", "Shift+Del", "rippledel", !locked);
             } else {
                 item(ui, "Paste at playhead", "Ctrl+V", "paste", !self.clipboard.is_empty());
                 item(ui, "Split everything at playhead", "S", "split", true);
+                item(ui, "Select everything", "Ctrl+A", "all", true);
+                item(ui, "Select what comes after the playhead", "Ctrl+Shift+→", "after-all", true);
                 item(ui, "Add marker at playhead", "M", "marker", true);
             }
             let ctx = ui.ctx().clone();
@@ -1066,6 +1134,11 @@ impl App {
                 Some("copy") => self.copy_selected(&ctx),
                 Some("paste") => self.paste(),
                 Some("dup") => self.duplicate_selected(),
+                Some("group") => self.group_selection(),
+                Some("ungroup") => self.ungroup_selection(),
+                Some("all") => self.select_everything(),
+                Some("after") => self.select_after(false),
+                Some("after-all") => self.select_after(true),
                 Some("separate") => self.separate_audio(),
                 Some("unlink") => {
                     if let Some(id) = self.selected {
@@ -1091,13 +1164,19 @@ impl App {
         (t.max(0.0) * fps).round() / fps
     }
 
+    /// Can several clips go so many tracks up (or down) as well? Otherwise
+    /// they stay on their own.
+    fn lanes_up(&self, ids: &[Id], by: f64, up: isize) -> isize {
+        if self.project.room_for(ids, by, up).is_some() { up } else { 0 }
+    }
+
     /// [`Self::snap`], else to a whole frame.
     fn snap_frame(&self, t: f64) -> f64 {
-        let s = self.snap(t, None, 0.0);
+        let s = self.snap(t, &[], 0.0);
         if s == t { self.on_frame(t) } else { s }
     }
 
-    fn snap(&self, t: f64, ignore: Option<Id>, dur: f64) -> f64 {
+    fn snap(&self, t: f64, ignore: &[Id], dur: f64) -> f64 {
         if !self.snapping {
             return t.max(0.0);
         }
@@ -1105,7 +1184,7 @@ impl App {
         let mut cands = vec![0.0, self.playhead];
         for tr in &self.project.tracks {
             for c in &tr.clips {
-                if Some(c.id) != ignore {
+                if !ignore.contains(&c.id) {
                     cands.push(c.start);
                     cands.push(c.end());
                 }
@@ -1124,7 +1203,7 @@ impl App {
     }
 
     fn trim(&mut self, id: Id, t: f64, left: bool) {
-        let t = self.snap(t, Some(id), 0.0);
+        let t = self.snap(t, &[id], 0.0);
         let Some((ti, ci)) = self.project.find_clip(id) else { return };
         let c = self.project.tracks[ti].clips[ci].clone();
         let media_dur = c.media_id().and_then(|m| self.project.media(m)).filter(|m| m.kind != MediaKind::Image).map(|m| m.duration);
@@ -1321,6 +1400,8 @@ impl App {
             for x in [cr.left() + 2.0, cr.right() - 5.0] {
                 painter.rect_filled(Rect::from_min_size(pos2(x, cr.center().y - 8.0), vec2(3.0, 16.0)), 1.5, Color32::WHITE);
             }
+        } else if self.is_selected(c.id) {
+            painter.rect_stroke(cr, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
         } else {
             painter.rect_stroke(cr, 6.0, Stroke::new(1.0, Color32::from_black_alpha(140)), StrokeKind::Inside);
         }

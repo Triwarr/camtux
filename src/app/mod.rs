@@ -13,6 +13,8 @@ mod queue;
 mod import;
 mod playback;
 mod recording;
+mod select;
+pub use select::Fresh;
 mod shortcuts;
 mod toolbar;
 #[cfg(test)]
@@ -208,6 +210,8 @@ pub struct App {
     frame_base: Project,
 
     pub selected: Option<Id>,
+    /// (see `select`)
+    pub also: select::Also,
     pub selected_zoom: Option<Id>,
     pub playhead: f64,
     /// The instant playback started and where. Until picture and sound are
@@ -550,6 +554,7 @@ impl App {
             path: None,
             edit_base: None,
             selected: None,
+            also: Default::default(),
             selected_zoom: None,
             playhead: 0.0,
             playing: None,

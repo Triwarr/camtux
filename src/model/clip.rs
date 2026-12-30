@@ -33,6 +33,10 @@ pub struct Clip {
     /// the sounds of one recording. They are cut, moved and sped up together.
     #[serde(default, skip_serializing_if = "is_no_link")]
     pub link: u64,
+    /// Clips with the same number (not 0) are a group the user made: they are
+    /// selected and moved together.
+    #[serde(default, skip_serializing_if = "is_no_link")]
+    pub group: u64,
     /// Stays put while the picture is zoomed (watermarks, titles).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,

@@ -49,6 +49,9 @@ impl App {
     /// Split the selected clip at the playhead. If the playhead isn't on it:
     /// what is there on its track, else on every unlocked track.
     pub fn split_at_playhead(&mut self) {
+        if self.several() {
+            return self.split_several();
+        }
         let t = self.playhead;
         let under = |tr: &Track| tr.clips.iter().find(|c| c.active_at(t)).map(|c| c.id);
         let own = self.selected.and_then(|id| self.project.find_clip(id)).map(|(ti, _)| ti);
@@ -108,6 +111,8 @@ impl App {
             && self.selected.is_none()
         {
             self.status = "Nothing is selected".into();
+        } else if self.several() {
+            self.delete_several(false);
         } else if !self.selection_locked()
             && let Some(id) = self.selected.take()
         {
@@ -118,6 +123,8 @@ impl App {
     pub fn ripple_delete_selection(&mut self) {
         if self.range.is_some() {
             self.ripple_cut_range();
+        } else if self.several() {
+            self.delete_several(true);
         } else if !self.selection_locked()
             && let Some(id) = self.selected.take()
         {
@@ -144,12 +151,15 @@ impl App {
     }
 
     pub fn duplicate_selected(&mut self) {
+        if self.several() {
+            return self.duplicate_several();
+        }
         let Some(id) = self.selected else { return };
         let Some((ti, ci)) = self.project.find_clip(id) else { return };
         let mut c = self.project.tracks[ti].clips[ci].clone();
         c.id = self.project.new_id();
         c.start = c.end();
-        c.link = 0;
+        (c.link, c.group) = (0, 0);
         let nid = c.id;
         let ti = self.free_track_from(ti, c.start, c.duration);
         self.project.place_clip(c, ti);

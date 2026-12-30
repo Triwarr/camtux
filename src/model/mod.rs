@@ -157,8 +157,8 @@ pub struct Project {
 }
 
 /// Goes up when projects get to hold something older versions would lose or
-/// can't read.
-pub const FORMAT: u32 = 2;
+/// can't read. (3: groups of clips.)
+pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {

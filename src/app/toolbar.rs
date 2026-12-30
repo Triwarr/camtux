@@ -92,6 +92,21 @@ impl App {
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate").shortcut_text(crate::system::keys("Ctrl+D"))).clicked() {
                     self.duplicate_selected();
                 }
+                if ui.add_enabled(self.several(), egui::Button::new("Group").shortcut_text(crate::system::keys("Ctrl+G"))).clicked() {
+                    self.group_selection();
+                }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Ungroup").shortcut_text(crate::system::keys("Ctrl+Shift+G"))).clicked() {
+                    self.ungroup_selection();
+                }
+                if ui.add(egui::Button::new("Select everything").shortcut_text(crate::system::keys("Ctrl+A"))).clicked() {
+                    self.select_everything();
+                }
+                if ui.add(egui::Button::new("Select what comes after").shortcut_text(crate::system::keys("Shift+→"))).on_hover_text("From the selected clip on, on its track. Drag one of them, and all move.").clicked() {
+                    self.select_after(false);
+                }
+                if ui.add(egui::Button::new("…on all tracks").shortcut_text(crate::system::keys("Ctrl+Shift+→"))).on_hover_text("From the selected clip on, or from the playhead on if none is selected").clicked() {
+                    self.select_after(true);
+                }
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Separate video and audio")).clicked() {
                     self.separate_audio();
                 }

@@ -52,11 +52,20 @@ pub(super) fn upgrade_cut_arrows(anims: &mut [crate::motion::Anim]) {
 }
 
 impl Project {
+    /// The project as it is written to a file. Only what older versions of
+    /// CamTux would lose makes it a file that they refuse.
+    pub fn text(&self) -> anyhow::Result<String> {
+        let mut v = serde_json::to_value(self)?;
+        let new = self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.group != 0);
+        v["version"] = if new { FORMAT } else { 2 }.into();
+        Ok(serde_json::to_string_pretty(&v)?)
+    }
+
     /// Save atomically: write a temporary file next to the target, flush it
     /// to disk, then rename it over the target.
     pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
         use std::io::Write;
-        let s = serde_json::to_string_pretty(self)?;
+        let s = self.text()?;
         // write through a symlink to its target, keep the file's permissions
         let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());

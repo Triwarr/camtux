@@ -844,6 +844,10 @@ impl App {
             ui.label(RichText::new("Select a clip on the timeline or canvas to edit it.").weak());
             return;
         };
+        let n = self.selection().len();
+        if n > 1 {
+            ui.label(RichText::new(format!("{n} clips are selected. What you change here changes the one with the white grips:")).small().weak());
+        }
         let (pw, ph) = (self.project.width, self.project.height);
         // (fields of one clip are not those of the next: what is typed in
         // one never ends up in the other)

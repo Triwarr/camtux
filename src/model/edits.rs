@@ -40,6 +40,7 @@ impl Project {
             fade_out: 0.0,
             pinned: false,
             link: 0,
+            group: 0,
             trans_in: None,
             trans_out: None,
             audio_fx: AudioFx::default(),
@@ -407,6 +408,86 @@ impl Project {
     pub fn linked(&self, id: Id) -> Vec<Id> {
         let Some(link) = self.clip(id).map(|c| c.link).filter(|l| *l != 0) else { return vec![] };
         self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link == link && c.id != id).map(|c| c.id).collect()
+    }
+
+    /// The other clips of its group.
+    pub fn grouped(&self, id: Id) -> Vec<Id> {
+        let Some(g) = self.clip(id).map(|c| c.group).filter(|g| *g != 0) else { return vec![] };
+        self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.group == g && c.id != id).map(|c| c.id).collect()
+    }
+
+    pub fn group(&mut self, ids: &[Id]) {
+        let g = self.new_id();
+        for id in ids {
+            if let Some(c) = self.clip_mut(*id) {
+                c.group = g;
+            }
+        }
+    }
+
+    /// The groups these clips are in aren't groups any more.
+    pub fn ungroup(&mut self, ids: &[Id]) {
+        let gone: Vec<Id> = ids.iter().filter_map(|id| self.clip(*id)).map(|c| c.group).collect();
+        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| gone.contains(&c.group)) {
+            c.group = 0;
+        }
+    }
+
+    /// These clips and all that belongs with them: their groups, and what was
+    /// recorded together. (The first stays the first.)
+    pub fn company(&self, ids: &[Id]) -> Vec<Id> {
+        let mut all: Vec<Id> = vec![];
+        let mut todo: std::collections::VecDeque<Id> = ids.iter().copied().collect();
+        while let Some(id) = todo.pop_front() {
+            if !all.contains(&id) {
+                all.push(id);
+                todo.extend(self.grouped(id));
+                todo.extend(self.linked(id));
+            }
+        }
+        all
+    }
+
+    /// Where these clips are after moving them by `by` seconds and `up`
+    /// tracks. None: something is in the way, locked, or before the start.
+    pub fn room_for(&self, ids: &[Id], by: f64, up: isize) -> Option<Vec<(Id, usize, f64)>> {
+        let mut to: Vec<(Id, usize, f64, f64)> = vec![];
+        for id in ids {
+            let (ti, ci) = self.find_clip(*id)?;
+            let c = &self.tracks[ti].clips[ci];
+            let at = ti.checked_add_signed(up).filter(|t| *t < self.tracks.len())?;
+            if self.tracks[ti].locked || self.tracks[at].locked || c.start + by < -1e-6 {
+                return None;
+            }
+            to.push((*id, at, (c.start + by).max(0.0), c.duration));
+        }
+        for (_, at, start, dur) in &to {
+            let clash = self.tracks[*at].clips.iter().any(|o| !ids.contains(&o.id) && o.start < start + dur - 1e-6 && o.end() > start + 1e-6);
+            if clash {
+                return None;
+            }
+        }
+        Some(to.into_iter().map(|(id, at, start, _)| (id, at, start)).collect())
+    }
+
+    /// Move several clips at once, keeping their distances. Nothing moves
+    /// when one of them has no room.
+    pub fn move_several(&mut self, ids: &[Id], by: f64, up: isize) -> bool {
+        let Some(to) = self.room_for(ids, by, up) else { return false };
+        let was: Vec<Clip> = ids.iter().filter_map(|id| self.clip(*id).cloned()).collect();
+        for w in &was {
+            self.zooms_go(w, by);
+        }
+        for (id, at, start) in to {
+            if let Some(mut c) = self.remove_clip(id) {
+                c.start = start;
+                self.tracks[at].clips.push(c);
+            }
+        }
+        for t in &mut self.tracks {
+            t.sort();
+        }
+        true
     }
 
     /// Let the clips that belong with this one go their own way.
