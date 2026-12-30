@@ -67,6 +67,9 @@ impl Renderer {
             // the reader would report the decoder's age as its start-up time)
             let ms = d.first_after.load(Ordering::Relaxed);
             if ms > 1 {
+                // (only the newest counts, whatever size it was: one that was
+                // slow because the computer was busy says nothing about now)
+                self.startup.retain(|k, _| k.0 != d.src);
                 self.startup.insert((d.src.clone(), d.w, d.h), ms as f64 / 1000.0);
                 crate::log::slow("opening a video", std::time::Duration::from_millis(ms as u64), 1.0);
                 d.first_after.store(1, Ordering::Relaxed);
@@ -112,7 +115,8 @@ impl Renderer {
                 d.src = m.path.clone();
                 // (reading on is quicker than starting again: a lot, where
                 // starting takes long)
-                d.ahead = if want.proxy.is_some() { 0.75f64 } else { 3.0 }.max(self.takes(m) * 1.5) * want.speed.max(1.0);
+                // (but never far: every picture in between is decoded)
+                d.ahead = if want.proxy.is_some() { 0.75f64 } else { 3.0 }.max((self.takes(m) * 1.5).min(MOST_AHEAD)) * want.speed.max(1.0);
                 d.lead = if early { 1e-3 } else { lead };
                 d
             }

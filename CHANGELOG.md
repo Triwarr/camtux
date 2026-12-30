@@ -34,6 +34,8 @@ with it, and a lead programmer read the code. Nearly everything they ran into is
 **Fixed**
 - Cutting could leave an invisible sliver of a clip, which pushed its neighbour to another track after reopening
 - If an ffmpeg that was started in advance fails, the ordinary way takes over
+- **Jumping in a video could take 20 seconds** when that video had been slow to open once. CamTux read through
+  everything up to the new place; now it starts there ([#4](https://github.com/Triwarr/camtux/issues/4))
 
 ## 0.17.5 — 2026-12-30
 

@@ -376,3 +376,29 @@ fn hdr_videos_have_their_colours() {
     assert!((thumb[0] as i32 - 200).abs() < 25 && (thumb[1] as i32 - 60).abs() < 20, "{:?}", &thumb[..4]);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Issue #4: a video took very long to open once (its preview copy was being
+/// made at the same time). Jumping in it later must not mean reading through
+/// all the pictures up to there.
+#[test]
+fn one_slow_start_is_not_held_against_a_video() {
+    let d = dir("oneslow");
+    let v = clock_video(&d, 40);
+    let mut p = project(&[&v], 320, 180);
+    put(&mut p, 0, 0, 0.0, 0.0, 40.0);
+    let mut r = Renderer::for_preview(true);
+    r.startup.insert((v.clone(), 1920, 1080), 38.0);
+    assert!((time_of(&r.render(&p, 0.0, 320)) - 0.0).abs() < 0.4);
+    // (as the interface does all the time: this is where it notes how long
+    // the video has taken now)
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    r.render(&p, 0.1, 320);
+    STARTED.with(|n| n.set(0));
+    let seen: Vec<f64> = [18.0, 30.0, 8.0, 17.0].iter().map(|t| time_of(&r.render(&p, *t, 320)) - t).collect();
+    let started = STARTED.with(|n| n.get());
+    eprintln!("ONESLOW {started} started, takes {:.2} s", r.takes(&p.media[0]));
+    // (the clock in the picture begins again every 12.8 s)
+    let off = |o: f64| (o + 0.4).rem_euclid(12.81) - 0.4;
+    assert!(seen.iter().all(|o| off(*o).abs() < 0.4) && started == 4, "{seen:?} {started}");
+    let _ = std::fs::remove_dir_all(&d);
+}

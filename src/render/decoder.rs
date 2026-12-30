@@ -46,6 +46,9 @@ pub(super) const STARTUP_LIMIT: f64 = 40.0;
 /// Decoders are started at most this far ahead of the playhead, in seconds,
 /// however long they take to start.
 pub(super) const MOST_LEAD: f64 = 20.0;
+/// Seconds of video that are read through at most, rather than starting at
+/// the new place.
+pub(super) const MOST_AHEAD: f64 = 5.0;
 
 /// Wait for a stopped ffmpeg on another thread: a big one takes tens of
 /// milliseconds to go, a frame or two of the playback.
