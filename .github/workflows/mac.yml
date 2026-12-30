@@ -1,10 +1,15 @@
 name: Mac
 
 # Builds CamTux for the Mac and tries it on both kinds: tests, sound, screen
-# recording and the app itself. A release takes the package from here.
+# recording and the app itself.
+#
+# GitHub's Macs can be hard to get, so the Mac has a branch and a queue of its
+# own: Linux and Windows never wait for it. After a release `mac` is moved to
+# that version; once everything here is green, the Release workflow run on that
+# branch with "only" adds the package to it.
 on:
   push:
-    branches: [main]
+    branches: [mac]
   workflow_dispatch:
 
 permissions:

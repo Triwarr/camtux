@@ -11,7 +11,7 @@ on:
         description: 'The Mac package: with the others, later (once its tests are done), or only that one, added to the release'
         type: choice
         options: [with, later, only]
-        default: with
+        default: later
 
 permissions:
   contents: read
