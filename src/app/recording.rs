@@ -76,6 +76,8 @@ impl App {
     }
 
     pub fn begin_recording(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.area_on_one_screen();
         // not while a question about this project is open (its answer may
         // quit or replace the project)
         if self.pending.is_some() || self.recover.is_some() {

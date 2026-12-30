@@ -62,6 +62,19 @@ fn sized((x, y, w, h): Part, (nw, nh): (u32, u32), all: Part) -> Part {
     (at(x, w, nw, all.0, all.2), at(y, h, nh, all.1, all.3), nw, nh)
 }
 
+/// The area as it can be recorded on a Mac: all of it on the screen that has
+/// most of it.
+#[cfg(any(test, target_os = "macos"))]
+fn on_one_screen(p: Part, screens: &[Part]) -> Part {
+    let shared = |s: &&Part| {
+        let over = |a: i32, al: u32, b: i32, bl: u32| ((a + al as i32).min(b + bl as i32) - a.max(b)).max(0) as i64;
+        over(p.0, p.2, s.0, s.2) * over(p.1, p.3, s.1, s.3)
+    };
+    let Some(s) = screens.iter().max_by_key(shared) else { return p };
+    let (w, h) = (p.2.min(s.2) & !1, p.3.min(s.3) & !1);
+    (p.0.clamp(s.0, s.0 + (s.2 - w) as i32), p.1.clamp(s.1, s.1 + (s.3 - h) as i32), w, h)
+}
+
 /// What is under the pointer at `p`, for a frame that is seen at `f`.
 fn hold_at(f: Rect, p: Pos2) -> Hold {
     let near = (f.width().min(f.height()) / 3.0).clamp(4.0, 9.0);
@@ -159,12 +172,27 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         std::thread::spawn(move || {
             // (until the window is out of the picture)
-            std::thread::sleep(std::time::Duration::from_millis(if cfg!(target_os = "macos") { 1000 } else { 600 }));
+            std::thread::sleep(std::time::Duration::from_millis(if cfg!(target_os = "macos") { 1000 } else if cfg!(windows) { 350 } else { 600 }));
+            let t = std::time::Instant::now();
             let r = record::picture_of_desktop().and_then(|small| Ok((small, if full { record::pictures_of_screens()? } else { vec![] })));
+            crate::log::note(format!("pictures of the screens to choose an area on: {:.2} s", t.elapsed().as_secs_f64()));
             let _ = tx.send(r);
             ctx.request_repaint();
         });
         self.area_rx = Some(rx);
+    }
+
+    /// A Mac records one screen: an area that lies on two is moved onto one.
+    #[cfg(target_os = "macos")]
+    pub(super) fn area_on_one_screen(&mut self) {
+        if let record::Region::Area(x, y, w, h) = self.rec_settings.region {
+            let screens: Vec<Part> = crate::system::screens().iter().map(|s| s.area).collect();
+            let fits = on_one_screen((x, y, w, h), &screens);
+            if fits != (x, y, w, h) {
+                self.rec_settings.region = record::Region::Area(fits.0, fits.1, fits.2, fits.3);
+                self.status = "A Mac records one screen: the area was moved onto one.".into();
+            }
+        }
     }
 
     /// A check that is made of every CamTux before it is released: choosing an
@@ -343,6 +371,8 @@ impl App {
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        self.area_on_one_screen();
         self.restore_window = true;
     }
 }
@@ -392,5 +422,14 @@ mod tests {
         assert_eq!(hold_at(f, pos2(300.0, 150.0)), Hold::Side(1, 0));
         // a tiny frame can still be moved
         assert_eq!(hold_at(Rect::from_min_size(pos2(0.0, 0.0), vec2(14.0, 14.0)), pos2(7.0, 7.0)), Hold::Move);
+    }
+
+    #[test]
+    fn an_area_fits_on_one_screen() {
+        let screens = [(0, 0, 1512, 982), (1512, 0, 1920, 1080)];
+        assert_eq!(on_one_screen((100, 50, 640, 360), &screens), (100, 50, 640, 360));
+        assert_eq!(on_one_screen((1400, 100, 800, 400), &screens), (1512, 100, 800, 400));
+        assert_eq!(on_one_screen((-50, 900, 3000, 400), &screens), (1512, 680, 1920, 400));
+        assert_eq!(on_one_screen((5, 5, 20, 20), &[]), (5, 5, 20, 20));
     }
 }

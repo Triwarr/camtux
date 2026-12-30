@@ -171,7 +171,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
             "-v",
             "error",
             "-show_entries",
-            &format!("format=duration:stream=codec_type,duration,channels,color_transfer,{SIZE_ENTRIES}:stream_disposition=attached_pic"),
+            &format!("format=duration,start_time:stream=codec_type,duration,channels,color_transfer,{SIZE_ENTRIES}:stream_disposition=attached_pic"),
             "-of",
             "json",
         ])
@@ -220,6 +220,7 @@ pub fn probe(path: &Path, id: Id) -> Result<MediaItem> {
         }
     }
     // (what playback asks about it later is known now)
+    BEGINS.note(path, begins(&v));
     if let Some(one) = one {
         MONO.note(path, one);
     }
@@ -263,24 +264,29 @@ pub const HOLD_LAST: &str = "tpad=stop=-1:stop_mode=clone";
 type FactKey = (PathBuf, u64);
 
 /// Something about files that ffprobe has to be asked for, remembered.
-struct Fact(std::sync::Mutex<std::collections::BTreeMap<FactKey, bool>>);
+struct Fact<T = bool>(std::sync::Mutex<std::collections::BTreeMap<FactKey, T>>);
 
 static MONO: Fact = Fact::new();
 static HDR: Fact = Fact::new();
+/// The time of its first moment: not always 0. (None: it doesn't say.)
+static BEGINS: Fact<Option<f64>> = Fact::new();
 
-impl Fact {
+impl<T: Copy> Fact<T> {
     const fn new() -> Self {
         Self(std::sync::Mutex::new(std::collections::BTreeMap::new()))
     }
     fn key(path: &Path) -> FactKey {
         (path.to_path_buf(), std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
     }
-    fn note(&self, path: &Path, yes: bool) {
+    fn note(&self, path: &Path, yes: T) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(Self::key(path), yes);
     }
-    fn known(&self, path: &Path) -> Option<bool> {
+    fn known(&self, path: &Path) -> Option<T> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&Self::key(path)).copied()
     }
+}
+
+impl Fact {
     /// The answer; `ask` finds it out (which can take long: a helper program
     /// has to start) unless this is the interface's own thread.
     fn get(&self, path: &Path, ask: impl FnOnce() -> bool) -> bool {
@@ -297,6 +303,37 @@ impl Fact {
     }
 }
 
+/// ffprobe's answer to what playback wants to know about a file, all at once:
+/// a helper program can take long to start.
+fn find_out(path: &Path) {
+    let mut c = ffprobe();
+    c.args(["-v", "error", "-show_entries", "format=start_time:stream=codec_type,channels,color_transfer:stream_disposition=attached_pic", "-of", "json"]).arg(path);
+    let Ok(o) = output_within(c, READ_LIMIT) else { return };
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    let none = vec![];
+    let streams = v["streams"].as_array().unwrap_or(&none);
+    let first = |what: &str| streams.iter().find(|s| s["codec_type"] == what && s["disposition"]["attached_pic"].as_i64() != Some(1));
+    MONO.note(path, first("audio").is_some_and(|s| s["channels"].as_i64() == Some(1)));
+    HDR.note(path, first("video").is_some_and(|s| is_hdr(s["color_transfer"].as_str().unwrap_or(""))));
+    BEGINS.note(path, begins(&v));
+}
+
+fn begins(v: &serde_json::Value) -> Option<f64> {
+    v["format"]["start_time"].as_str()?.parse().ok()
+}
+
+/// The time of a file's first moment, if that has been looked up. (Kinds of
+/// files that don't say begin at 0.)
+pub fn begins_at(path: &Path) -> Option<f64> {
+    BEGINS.known(path).map(|b| b.unwrap_or(0.0))
+}
+
+/// A preview copy: made by CamTux, so there is nothing to find out.
+pub fn is_a_copy(path: &Path) {
+    HDR.note(path, false);
+    BEGINS.note(path, Some(0.0));
+}
+
 /// Tests: pretend a helper program takes long to start for this file
 /// ("takes-long-1200.mp4": 1.2 seconds).
 #[cfg(test)]
@@ -308,9 +345,11 @@ pub fn test_delay(path: &str) {
 
 #[cfg(test)]
 pub fn forget_facts(path: &Path) {
+    let key = Fact::<bool>::key(path);
     for f in [&MONO, &HDR] {
-        f.0.lock().unwrap().remove(&Fact::key(path));
+        f.0.lock().unwrap().remove(&key);
     }
+    BEGINS.0.lock().unwrap().remove(&key);
 }
 
 thread_local! {
@@ -332,9 +371,8 @@ pub fn sound_known(path: &Path) -> bool {
 /// everything else. Ends in a comma.
 pub fn mono(path: &Path) -> &'static str {
     let one = MONO.get(path, || {
-        let mut c = ffprobe();
-        c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0"]).arg(path);
-        output_within(c, READ_LIMIT).is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',') == "1")
+        find_out(path);
+        MONO.known(path) == Some(true)
     });
     if one { "pan=stereo|c0=c0|c1=c0," } else { "" }
 }
@@ -349,9 +387,8 @@ fn is_hdr(transfer: &str) -> bool {
 pub fn sdr(path: &Path) -> &'static str {
     static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let hdr = HDR.get(path, || {
-        let mut c = ffprobe();
-        c.args(["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0"]).arg(path);
-        output_within(c, READ_LIMIT).is_ok_and(|o| is_hdr(&String::from_utf8_lossy(&o.stdout)))
+        find_out(path);
+        HDR.known(path) == Some(true)
     });
     // (an ffmpeg built without zimg can't do it)
     if hdr && *CAN.get_or_init(|| ffmpeg().arg("-filters").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(" zscale "))) {

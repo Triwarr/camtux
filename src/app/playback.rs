@@ -10,6 +10,8 @@ pub(super) struct Ahead {
     gate: Arc<Gate>,
     /// (see `App::sound_facts`)
     facts: Option<Receiver<()>>,
+    /// The videos were asked for, too.
+    picture: bool,
 }
 
 /// Look up what playing the sound of these files needs to know. (Never on
@@ -35,7 +37,7 @@ impl App {
     /// there, so that Space plays at once. On a computer where that takes
     /// seconds it is done before anyone notices.
     pub(super) fn get_ready(&mut self, ctx: &egui::Context) {
-        const RESTS: f64 = 0.5;
+        const RESTS: f64 = 0.3;
         const AWAY: f64 = 120.0;
         if ctx.input(|i| !i.events.is_empty()) {
             self.active = Instant::now();
@@ -51,7 +53,12 @@ impl App {
                 a.facts = None;
                 self.audio.ahead(&a.project, a.t, &a.gate);
             }
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if a.facts.is_some() { 0.1 } else { AWAY - away + 0.5 }));
+            // (first the picture that is to be seen now)
+            if !a.picture && !self.preview.waiting() {
+                a.picture = true;
+                self.preview.ahead(a.project.clone(), a.t, a.gate.clone(), a.width);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if a.facts.is_some() || !a.picture { 0.1 } else { AWAY - away + 0.5 }));
             return;
         }
         let end = self.project.duration();
@@ -59,7 +66,7 @@ impl App {
             return;
         }
         let rests = self.still_since.elapsed().as_secs_f64();
-        if rests < RESTS || self.preview.waiting() || ctx.input(|i| i.pointer.any_down()) {
+        if rests < RESTS || ctx.input(|i| i.pointer.any_down()) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64((RESTS - rests).max(0.05)));
             return;
         }
@@ -75,9 +82,8 @@ impl App {
         } else {
             Some(look_up(ask))
         };
-        self.preview.ahead(project.clone(), t, gate.clone(), self.preview_width);
-        self.ahead = Some(Ahead { project, t, width: self.preview_width, gate, facts });
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        self.ahead = Some(Ahead { project, t, width: self.preview_width, gate, facts, picture: false });
+        ctx.request_repaint_after(std::time::Duration::from_millis(20));
     }
 
     /// Something has changed: what was made ready isn't it any more.

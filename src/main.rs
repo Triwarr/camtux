@@ -44,6 +44,7 @@ mod theme;
 mod timeline;
 mod transitions;
 mod update;
+mod warm;
 #[cfg(target_os = "linux")]
 mod wayland_dnd;
 
@@ -239,7 +240,10 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     mac::before_window();
     let file = open.clone();
-    let r = eframe::run_native("CamTux", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open)))));
+    let r = eframe::run_native("CamTux", options, Box::new(move |cc| {
+        warm::look();
+        Ok(Box::new(app::App::new(cc, open)))
+    }));
     log::end();
     if let Err(e) = &r {
         // no Direct3D (an old computer, a remote desktop): once more, with

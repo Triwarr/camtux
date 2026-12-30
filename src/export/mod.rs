@@ -202,7 +202,11 @@ pub fn export_to(
         Ok(Ok(())) if !job.cancelled() => put_in_place(&tmp, out),
         Ok(Ok(())) => Err(CANCELLED.into()),
         Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err("internal error while exporting (please report it)".into()),
+        Err(e) => {
+            let why = e.downcast_ref::<String>().map(String::as_str).or_else(|| e.downcast_ref::<&str>().copied()).unwrap_or("no reason given");
+            crate::log::note(format!("export broke off: {why}"));
+            Err(format!("internal error while exporting: {why} (please report it)"))
+        }
     };
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);

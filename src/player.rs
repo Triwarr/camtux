@@ -260,7 +260,8 @@ fn feed_part(p: &Part, mut at: i64, end: i64, rate: u32, me: &Turn) -> bool {
             .args(["-map", "[aout]", "-f", "s16le", "-ar", &rate.to_string(), "-ac", "2", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut spawned = crate::system::spawn_helper(c).ok();
+        let waited = crate::warm::which_sound(&p.graph).and_then(|w| crate::warm::start(&crate::warm::sound(rate), &w));
+        let mut spawned = waited.or_else(|| crate::system::spawn_helper(c).ok());
         let out = spawned.as_mut().and_then(|c| c.stdout.take());
         {
             // (under the ring's lock, so a stop can't miss it)

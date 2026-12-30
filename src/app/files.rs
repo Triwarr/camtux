@@ -238,7 +238,7 @@ impl App {
     }
 
     pub fn remember_settings(&self) {
-        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial) }.save();
+        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial), caption_lang: self.caption_lang.clone() }.save();
     }
 
     /// The file name chosen in a save window, with the right ending. That

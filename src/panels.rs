@@ -206,6 +206,21 @@ impl App {
         }
         section(ui, "Captions");
         let busy = self.jobs.captions.is_some();
+        ui.horizontal(|ui| {
+            ui.label("Spoken language");
+            let name = |c: &Option<String>| c.as_ref().and_then(|c| crate::extras::SPOKEN.iter().find(|l| l.0 == c)).map_or("Find out", |l| l.1);
+            let was = self.caption_lang.clone();
+            let r = egui::ComboBox::from_id_salt("caption-lang").selected_text(name(&was)).height(320.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.caption_lang, None, "Find out");
+                for (code, name) in crate::extras::SPOKEN {
+                    ui.selectable_value(&mut self.caption_lang, Some(code.to_string()), name);
+                }
+            });
+            r.response.on_hover_text("Whisper listens to the beginning to find out what is spoken. When it gets that wrong, the captions come out in English: choose the language here.");
+            if self.caption_lang != was {
+                self.remember_settings();
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             if busy {
                 ui.spinner();

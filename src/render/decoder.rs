@@ -171,17 +171,22 @@ impl VideoDecoder {
             // have come long before, in a recording that stood still)
             cmd.args(["-noaccurate_seek", "-ss", &format!("{start:.6}")]);
         }
+        // the last picture stays for as long as anyone asks
+        let filter = format!("{},fps={fps:.6}:start_time=0,scale={w}:{h}:flags=bilinear,{}format=rgba", media::HOLD_LAST, media::sdr(path));
+        // (one that was started in advance, where starting takes long)
+        let waited = (!realtime && ahead > 0).then(|| crate::warm::which_picture(path, start)).flatten().and_then(|which| crate::warm::start(&crate::warm::picture(&filter), &which));
         cmd.args(["-protocol_whitelist", media::PROTOCOLS, "-i"])
             .arg(path)
-            .args(["-an", "-sn", "-vf"])
-            // the last picture stays for as long as anyone asks
-            .arg(format!("{},fps={fps:.6}:start_time=0,scale={w}:{h}:flags=bilinear,{}format=rgba", media::HOLD_LAST, media::sdr(path)))
+            .args(["-an", "-sn", "-vf", &filter])
             .args(["-f", "rawvideo", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(test)]
         STARTED.with(|n| n.set(n.get() + 1));
-        let mut child = crate::system::spawn_helper(cmd).ok()?;
+        let mut child = match waited {
+            Some(c) => c,
+            None => crate::system::spawn_helper(cmd).ok()?,
+        };
         let stdout = child.stdout.take()?;
         let first_after = Arc::new(AtomicU32::new(0));
         Some(Self {

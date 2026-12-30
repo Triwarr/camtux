@@ -1352,6 +1352,11 @@ fn whole_desktop(s: &[crate::system::Screen]) -> Option<(i32, i32, u32, u32)> {
 #[cfg(not(target_os = "macos"))]
 fn picture((x, y, dw, dh): (i32, i32, u32, u32), w: usize) -> Result<DesktopPicture, String> {
     let h = ((w as f64 * dh as f64 / dw as f64).round() as usize).clamp(16, 8192);
+    // (at once, without starting a program: on some computers that takes seconds)
+    #[cfg(windows)]
+    if let Some(px) = win::picture((x, y, dw, dh)) {
+        return Ok((w, h, shrink(px, (dw as usize, dh as usize), (w, h)), (x, y, dw, dh)));
+    }
     let mut c = crate::media::ffmpeg();
     let size = format!("{dw}x{dh}");
     if cfg!(windows) {
@@ -1366,6 +1371,32 @@ fn picture((x, y, dw, dh): (i32, i32, u32, u32), w: usize) -> Result<DesktopPict
         return Err("No picture of the screen could be taken".into());
     }
     Ok((w, h, o.stdout, (x, y, dw, dh)))
+}
+
+/// Make a picture smaller: each new point is the average of what it covers.
+#[cfg(any(windows, all(test, not(target_os = "macos"))))]
+fn shrink(px: Vec<u8>, (w, h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
+    if (w, h) == (nw, nh) {
+        return px;
+    }
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        let (a, b) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1).min(h));
+        for x in 0..nw {
+            let (l, r) = (x * w / nw, ((x + 1) * w / nw).max(x * w / nw + 1).min(w));
+            let mut sum = [0u32; 4];
+            for row in a..b {
+                for p in px[(row * w + l) * 4..(row * w + r) * 4].as_chunks::<4>().0 {
+                    for (s, v) in sum.iter_mut().zip(p) {
+                        *s += *v as u32;
+                    }
+                }
+            }
+            let n = ((b - a) * (r - l)) as u32;
+            out.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    out
 }
 
 /// A small picture of the whole desktop, to choose an area on.
@@ -1919,9 +1950,19 @@ mod sound_tests {
             let quiet = s.chunks(96).filter(|c| c.iter().all(|x| x.abs() < 0.005)).count() as f64 * 0.002;
             (breaks, quiet, s.len() as f64 / 48000.0)
         };
+        // (also when something goes wrong here: they would go on for minutes)
+        struct Load(Vec<Child>);
+        impl Drop for Load {
+            fn drop(&mut self) {
+                for l in &mut self.0 {
+                    let _ = l.kill();
+                    let _ = l.wait();
+                }
+            }
+        }
         let mut all = vec![];
         for busy in [false, true] {
-            let mut load: Vec<Child> = (0..if busy { 3 } else { 0 }).map(|_| crate::media::ffmpeg().args(["-loglevel", "quiet", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60", "-t", "600", "-c:v", "libx264", "-preset", "medium", "-f", "null", "-"]).stdin(Stdio::null()).spawn().unwrap()).collect();
+            let load = Load((0..if busy { 3 } else { 0 }).map(|_| crate::media::ffmpeg().args(["-loglevel", "quiet", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60", "-t", "600", "-c:v", "libx264", "-preset", "medium", "-f", "null", "-"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()).collect());
             std::thread::sleep(Duration::from_secs(if busy { 3 } else { 0 }));
             let out = dir.join(format!("mic-{busy}.wav"));
             let gate = crate::player::Gate::new(1);
@@ -1933,10 +1974,7 @@ mod sound_tests {
             std::thread::sleep(Duration::from_secs(20));
             super::stop_narration(child);
             a.stop();
-            for l in &mut load {
-                let _ = l.kill();
-                let _ = l.wait();
-            }
+            drop(load);
             let (breaks, quiet, secs) = look(&out);
             eprintln!("BUSY {busy}: {secs:.1} s of sound, it breaks off {breaks} times, {:.0} ms silent ({})", quiet * 1000.0, m.said());
             all.push((busy, breaks, quiet, secs));
@@ -1952,6 +1990,17 @@ mod sound_tests {
 #[cfg(test)]
 mod take_tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn pictures_are_made_smaller() {
+        // left half red, right half blue, any size
+        let px: Vec<u8> = (0..30 * 20).flat_map(|i| if i % 30 < 15 { [200, 0, 0, 255] } else { [0, 0, 200, 255] }).collect();
+        let s = super::shrink(px.clone(), (30, 20), (10, 7));
+        assert_eq!(s.len(), 10 * 7 * 4);
+        assert!(s[..4] == [200, 0, 0, 255] && s[9 * 4..40] == [0, 0, 200, 255] && s[5 * 4..24] == [0, 0, 200, 255]);
+        assert_eq!(super::shrink(px.clone(), (30, 20), (30, 20)), px);
+    }
 
     /// Not a test by itself: what `audio_cmd` starts while testing.
     #[test]

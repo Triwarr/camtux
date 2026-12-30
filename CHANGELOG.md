@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.17.5 — 2026-12-30
+
+**For computers where everything takes long to start.** A tester's log showed it: on his laptop every start of ffmpeg
+took about 5 seconds, on his desktop next to nothing. ([#4](https://github.com/Triwarr/camtux/issues/4),
+[#7](https://github.com/Triwarr/camtux/issues/7), [#12](https://github.com/Triwarr/camtux/issues/12))
+
+- **Space on such a computer:** CamTux now measures how long ffmpeg takes to start. Where that is long, it keeps a few
+  of them waiting with everything loaded, and only tells them which file. On a computer that we made just as slow,
+  playing began after 5.2 seconds before, and mostly within 0.1 to 1.8 now. Pressed many times in a row it can still
+  take longer once
+- **"Choose on the screen…" on Windows** takes its picture of the screens itself, without starting ffmpeg for each
+- **Automatic captions:** choose the language that is spoken. When Whisper guessed wrong, everything came out in English
+- **Mac:** an area that lies on two screens is moved onto one before it is recorded, and CamTux says so. It used to be
+  cut off without a word
+- When an autosave fails (a full disk), CamTux tells you
+- When an export breaks off, the message says why, and at which moment
+
 ## 0.17.4 — 2026-12-26
 
 **The Boxing Day patch: fixes a crash on Windows. Please update.** Our penguin ate too much, sat on the "Choose on the

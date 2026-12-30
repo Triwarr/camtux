@@ -98,7 +98,7 @@ fn draw_with(hands: usize, p: &Project, from: f64, n: u64, w: u32, to: &mut dyn 
                     // (the threads end by themselves: nobody frees them)
                     _ => {
                         drop(free);
-                        panic!("a picture could not be drawn");
+                        panic!("the picture at {:.2} s could not be drawn", at(i));
                     }
                 }
             };

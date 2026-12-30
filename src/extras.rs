@@ -66,6 +66,9 @@ pub fn config_dir() -> PathBuf {
 /// Autosaves are written one at a time, in the background; one that was
 /// started before the last save, close or discard is dropped.
 static AUTOSAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Why the last autosave failed, until the window has shown it.
+static AUTOSAVE_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 static AUTOSAVE_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn whisper_model_path() -> PathBuf {
@@ -227,6 +230,16 @@ thread_local! {
 
 /// Seconds between autosaves: that much work a crash can take at most.
 pub const AUTOSAVE_SECS: u64 = 15;
+
+/// What Whisper can be told is spoken, the most asked for first.
+pub const SPOKEN: [(&str, &str); 45] = [
+    ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("pt", "Portuguese"), ("it", "Italian"), ("nl", "Dutch"), ("ru", "Russian"),
+    ("uk", "Ukrainian"), ("pl", "Polish"), ("tr", "Turkish"), ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ar", "Arabic"), ("hi", "Hindi"),
+    ("af", "Afrikaans"), ("bn", "Bengali"), ("bg", "Bulgarian"), ("ca", "Catalan"), ("hr", "Croatian"), ("cs", "Czech"), ("da", "Danish"), ("et", "Estonian"),
+    ("fi", "Finnish"), ("el", "Greek"), ("he", "Hebrew"), ("hu", "Hungarian"), ("is", "Icelandic"), ("id", "Indonesian"), ("lv", "Latvian"), ("lt", "Lithuanian"),
+    ("ms", "Malay"), ("no", "Norwegian"), ("fa", "Persian"), ("ro", "Romanian"), ("sr", "Serbian"), ("sk", "Slovak"), ("sl", "Slovenian"), ("sv", "Swedish"),
+    ("ta", "Tamil"), ("th", "Thai"), ("ur", "Urdu"), ("vi", "Vietnamese"), ("cy", "Welsh"),
+];
 
 impl App {
     // ------------------------------------------------------------ markers
@@ -454,6 +467,7 @@ impl App {
         }
         let p = self.project.clone();
         let range = self.range;
+        let lang = self.caption_lang.clone().unwrap_or_else(|| "auto".into());
         let (tx, rx) = channel();
         guarded(tx, move || {
             let r = (|| -> anyhow::Result<Vec<(f64, f64, String)>> {
@@ -465,6 +479,9 @@ impl App {
                 let srt = if engine == "whisper" {
                     let mut c = crate::proc::command("whisper");
                     c.arg(&wav).args(["--model", "base", "--output_format", "srt", "--output_dir"]).arg(&dir);
+                    if lang != "auto" {
+                        c.args(["--language", &lang]);
+                    }
                     let out = crate::system::run(c)?;
                     if !out.status.success() {
                         anyhow::bail!("whisper failed: {}", String::from_utf8_lossy(&out.stderr));
@@ -473,7 +490,7 @@ impl App {
                 } else {
                     let base = dir.join("speech");
                     let mut c = crate::proc::command(engine);
-                    c.arg("-m").arg(&model).arg("-f").arg(&wav).args(["-l", "auto", "-osrt", "-of"]).arg(&base);
+                    c.arg("-m").arg(&model).arg("-f").arg(&wav).args(["-l", &lang, "-osrt", "-of"]).arg(&base);
                     let out = crate::system::run(c)?;
                     if !out.status.success() {
                         anyhow::bail!("{engine} failed: {}", String::from_utf8_lossy(&out.stderr));
@@ -986,7 +1003,11 @@ impl App {
             if AUTOSAVE_TURN.load(Ordering::SeqCst) != turn {
                 return; // saved, closed or discarded meanwhile
             }
-            let _ = project.save(&path);
+            if let Err(e) = project.save(&path) {
+                crate::log::note("the autosave failed");
+                *AUTOSAVE_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+                return;
+            }
             match origin {
                 Some(p) => {
                     let _ = std::fs::write(path.with_extension("origin"), p.to_string_lossy().as_bytes());
@@ -999,6 +1020,9 @@ impl App {
     }
 
     pub fn autosave_tick(&mut self) {
+        if let Some(e) = AUTOSAVE_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            self.status = format!("Autosave failed ({e}): save the project yourself, perhaps on another disk.");
+        }
         // (see AUTOSAVE_TURN for what stops one that is on its way)
         if self.recover.is_some() || self.last_autosave.elapsed().as_secs() < AUTOSAVE_SECS {
             return; // never touch autosaves while a recovery is being offered

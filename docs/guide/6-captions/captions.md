@@ -10,7 +10,7 @@ CamTux can write down what you say with Whisper. It runs on your own computer, a
 
 1. The first time you need Whisper itself. Click **Auto captions**, and CamTux tells you how to get it on your system.
 2. Click **Download speech model** if that button is there (about 150 MB, once).
-3. Click **Auto captions**. It takes a while.
+3. Choose the **Spoken language**, then click **Auto captions**. It takes a while. (With *Find out*, Whisper listens to the beginning. When it gets that wrong, the captions come out in English.)
 4. Read them through, and correct them in **Properties**.
 
 Only a part? Select it first: hold **Shift** and drag in the row of times.

@@ -107,7 +107,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 - An area is drawn, moved and resized on the screen itself, or on a small picture of it
 - Large screens (4K) are encoded by the graphics card where possible. On Windows CamTux tries out several ways on your
   computer and takes the quickest; with Intel and AMD graphics the pictures then never have to leave the card
-- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen)
+- Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen; a Mac records one screen or a part of it)
 - Microphone, **system audio** and webcam, each on its own track and kept in step for hours; countdown and auto-minimise
 - **Pause and go on**: picture, sound, camera and pointer stop together, and each is one file without a gap afterwards
 - **Shows your keyboard shortcuts** as keycaps, if you want it: only shortcuts and keys like F5, never what you type, and nothing during a pause
@@ -164,7 +164,7 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 
 **Captions**
 - Caption clips on a Captions track, SRT and VTT import, SRT export (burned into video exports too)
-- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper); nothing leaves your computer
+- **Auto captions** with local Whisper speech recognition (whisper.cpp or openai-whisper), in the language you choose; nothing leaves your computer
 
 **Export**
 - **Ready-made**: YouTube 1080p and 4K, Discord under 10 or 25 MB, Vertical 9:16 with a choice of what is in the picture

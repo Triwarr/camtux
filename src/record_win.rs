@@ -483,6 +483,44 @@ pub fn ipc_listen(on_msg: impl Fn() + Send + 'static) -> Receiver<String> {
     rx
 }
 
+/// What is on the screens now in this part of the desktop (RGBA), taken by
+/// Windows itself.
+pub(super) fn picture((x, y, w, h): (i32, i32, u32, u32)) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    // SAFETY: everything that is asked for is given back below; `px` is as
+    // large as the picture that is described.
+    let ok = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w as i32, h as i32);
+        let old = SelectObject(mem, bmp as _);
+        let took = BitBlt(mem, 0, 0, w as i32, h as i32, screen, x, y, SRCCOPY | CAPTUREBLT) != 0;
+        SelectObject(mem, old);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            // (from the top down)
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let rows = GetDIBits(mem, bmp, 0, h, px.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        DeleteObject(bmp as _);
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        took && rows == h as i32
+    };
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+        p[3] = 255;
+    }
+    ok.then_some(px)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -135,6 +135,9 @@ pub struct Settings {
     pub never_report: bool,
     /// The "?" marks (None: not asked yet).
     pub tutorial: Option<bool>,
+    /// What is spoken, for automatic captions ("fr"). None: Whisper finds out.
+    #[serde(default)]
+    pub caption_lang: Option<String>,
 }
 
 impl Settings {
@@ -379,6 +382,8 @@ pub struct App {
     pub sel_anim: Option<u64>,
     pub cursor_layer_cache: HashMap<Id, bool>,
     pub narration: Option<crate::studio::Narration>,
+    /// (see `Settings`)
+    pub caption_lang: Option<String>,
     pub narr_mic: Option<String>,
     pub narr_mute: bool,
     pub emoji_index: Option<Vec<crate::emoji::Entry>>,
@@ -664,6 +669,7 @@ impl App {
             sel_anim: None,
             cursor_layer_cache: HashMap::new(),
             narration: None,
+            caption_lang: Settings::load().caption_lang,
             narr_mic: Settings::load().narration_mic,
             narr_mute: !Settings::load().narration_plays,
             emoji_index: None,

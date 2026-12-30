@@ -130,7 +130,11 @@ pub fn ready(src: &Path) -> Option<Proxy> {
     let Some((st, State::Ready(p))) = g.known.get(src) else { return None };
     let (st, p) = (*st, p.clone());
     drop(g);
-    (stamp(src) == Some(st) && p.path.is_file()).then_some(p)
+    let there = stamp(src) == Some(st) && p.path.is_file();
+    if there && media::begins_at(&p.path).is_none() {
+        media::is_a_copy(&p.path);
+    }
+    there.then_some(p)
 }
 
 /// Make sure `src` has (or gets) a preview copy.
