@@ -193,7 +193,7 @@ impl App {
             self.ripple_cut_range();
         } else if self.selected.is_some() && !self.selection_locked() {
             // (exactly what goes away then)
-            let ids = self.silent_piece().map_or_else(|| self.picked().into_iter().filter(|id| !self.project.is_locked(*id)).collect(), |id| vec![id]);
+            let ids = self.silent_piece().map_or_else(|| self.going(), |id| vec![id]);
             self.copy_clips(ctx, ids);
             self.delete_selection();
         }

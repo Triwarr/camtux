@@ -1078,7 +1078,15 @@ fn a_locked_clip_takes_nothing_along() {
     // the picture can go; its locked sound stays, and that is said
     u.a.click_clip(ids[0], NONE);
     u.a.delete_selection();
-    assert!(u.a.project.clip(ids[0]).is_none() && u.a.project.clip(ids[1]).is_some() && u.a.status.contains("1 on locked tracks not"), "{}", u.a.status);
+    assert!(u.a.project.clip(ids[0]).is_none() && u.a.project.clip(ids[1]).is_some() && u.a.status.starts_with("1 clip deleted. 1 clip on a locked track stayed"), "{}", u.a.status);
+    // together with another clip: only what goes is cut
+    u.a.project = was.clone();
+    u.text("a", 2, 0.0, 4.0);
+    let title = u.a.project.tracks[2].clips[0].id;
+    u.a.project.tracks[1].locked = true;
+    u.a.click_clip(title, NONE);
+    u.a.click_clip(ids[1], CTRL);
+    assert_eq!(u.a.going(), [title]);
     for shift in [false, true] {
         u.a.project = was.clone();
         u.a.project.silence_range(3.0, 5.0);
@@ -1096,6 +1104,31 @@ fn a_locked_clip_takes_nothing_along() {
     }
 }
 
+/// "Delete them now", after playing and then changing the sound: nothing
+/// starts to play by itself.
+#[test]
+fn deleting_working_files_plays_nothing() {
+    let mut u = User::new();
+    u.text("One", 0, 0.0, 9.0);
+    let other = Arc::new(Project::default());
+    let id = u.a.project.new_id();
+    u.a.project.media.push(MediaItem { id, path: "/r/a.wav".into(), kind: MediaKind::Audio, duration: 5.0, width: 0, height: 0, has_audio: true, cursor_log: None, cursor_layer: false });
+    let c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 5.0);
+    let ti = u.a.project.add_track();
+    u.a.project.tracks[ti].clips.push(c);
+    u.a.play_base = Some((other.clone(), Arc::new(Project::default())));
+    let deleting = u.a.cache_size.deleting.clone();
+    deleting.store(true, std::sync::atomic::Ordering::Relaxed);
+    u.wait(4);
+    assert!(u.a.playing.is_none() && u.a.gate.is_none());
+    // closing the settings meanwhile doesn't end it
+    u.a.settings = Some(settings::Page::General);
+    u.wait(2);
+    u.a.settings = None;
+    u.wait(2);
+    assert!(Arc::ptr_eq(&deleting, &u.a.cache_size.deleting));
+}
+
 /// Start was pressed while the last recording was still being thrown away,
 /// and then CamTux is closed: nothing begins any more.
 #[test]
@@ -1107,6 +1140,11 @@ fn nothing_begins_while_camtux_closes() {
         u.a.rec_dialog = true;
         u.a.begin_recording();
         assert!(u.a.rec_again && !u.a.rec_dialog);
+        // (the shortcut: rather not; once more: yes)
+        for on in [false, true] {
+            u.a.toggle_recording();
+            assert_eq!((u.a.rec_again, u.a.status.starts_with("Starting")), (on, on));
+        }
         u.a.allow_close = closing;
         tx.send(()).unwrap();
         u.wait(3);
@@ -2108,7 +2146,9 @@ fn a_first_recording_in_a_size_of_ones_own() {
     // over before the countdown was: no crumb of it on the timeline
     u.a.project = Project::default();
     let take = record::Take { source: record::Source::Screen, file: v.clone(), offset: 0.0, speed: 1.0 };
+    u.a.rec_report = vec!["Screen kept stopping".into()];
     u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take.clone(), media::probe(&v, 1).map_err(|e| e.to_string()))], begins: 2.3, fps: 30 });
+    assert!(u.a.rec_report.is_empty() && u.a.error.as_ref().is_some_and(|e| e.contains("Screen kept stopping")), "{:?}", u.a.error);
     assert!(u.a.project.tracks.iter().all(|t| t.clips.is_empty()) && u.a.project.media.is_empty() && u.a.error.as_ref().is_some_and(|e| e.contains("over before")));
     // only the screen was: the sound is there, no empty track, and it is told
     u.a.error = None;

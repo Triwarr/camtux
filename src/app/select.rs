@@ -194,21 +194,31 @@ impl App {
         self.status = "Not a group any more".into();
     }
 
+    /// What goes when the selection is deleted. What is locked doesn't, and
+    /// takes nothing along either.
+    pub(super) fn going(&self) -> Vec<Id> {
+        let mut free = self.selection();
+        free.retain(|id| !self.project.is_locked(*id));
+        if free.first().is_some_and(|id| self.moves_alone(*id)) {
+            return free;
+        }
+        free = self.project.company(&free, false);
+        free.retain(|id| !self.project.is_locked(*id));
+        free
+    }
+
     /// Delete everything that is selected and not locked. `close`: what
     /// comes after moves up.
     pub(super) fn delete_several(&mut self, close: bool) {
-        // (what is locked doesn't go, and takes nothing along either)
         let sel = self.selection();
-        let free: Vec<Id> = sel.iter().copied().filter(|id| !self.project.is_locked(*id)).collect();
-        if free.is_empty() {
+        let ids = self.going();
+        if ids.is_empty() {
             self.status = "That clip's track is locked".into();
             return;
         }
         let one = sel.len() == 1;
-        let mut ids = if free.first().is_some_and(|id| self.moves_alone(*id)) { free.clone() } else { self.project.company(&free, false) };
-        let kept = sel.iter().filter(|id| !free.contains(id) && !ids.contains(id)).count();
-        let all = ids.len() + kept;
-        ids.retain(|id| !self.project.is_locked(*id));
+        // (with what stays because it is locked)
+        let all = ids.len() + sel.iter().copied().chain(self.picked()).filter(|id| self.project.is_locked(*id)).collect::<std::collections::BTreeSet<_>>().len();
         let n = ids.len();
         let mut closed = Closed::All;
         let count = |a: &App| a.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.media_id().is_none()).count();
@@ -223,6 +233,7 @@ impl App {
         }
         self.select(None, vec![]);
         self.status = match all - n {
+            k if k > 0 && closed == Closed::GapStays => "Deleted. What is on a locked track stays, and so does the gap: picture and sound would get out of step".into(),
             _ if closed != Closed::All => said(closed, self.project.tracks.iter().any(|t| t.locked)).into(),
             _ if before > count(self) + titles => match before - count(self) - titles {
                 1 => "Deleted, with 1 title or arrow that was about it".into(),
@@ -230,7 +241,10 @@ impl App {
             },
             0 if one => crate::system::keys("Deleted, with what was recorded with it. (Alt+click picks only one of them.)").to_string(),
             0 => format!("{n} clips deleted"),
-            k => format!("{n} clips deleted, {k} on locked tracks not"),
+            k => {
+                let clips = |n: usize| if n == 1 { "1 clip".to_string() } else { format!("{n} clips") };
+                format!("{} deleted. {} on a locked track stayed", clips(n), clips(k))
+            }
         };
     }
 

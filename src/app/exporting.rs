@@ -103,6 +103,11 @@ pub struct TallShot {
     tex: Option<egui::TextureHandle>,
 }
 
+/// An empty project of the same size.
+fn only_size(p: &Project) -> Project {
+    Project { width: p.width, height: p.height, fps: p.fps, ..Default::default() }
+}
+
 /// What comes of a video that has to stay under so many bytes.
 fn fits(ui: &mut egui::Ui, p: &Project, secs: f64, bytes: u64, most: u32) {
     let weak = |ui: &mut egui::Ui, s: String| {
@@ -165,7 +170,7 @@ impl App {
         // (one that can't be read is told about when it is its turn)
         if d.fit_mb > 0 {
             for f in &d.others {
-                self.others_secs.entry(f.clone()).or_insert_with(|| queue::other_project(f).map_or(0.0, |p| p.duration()));
+                self.others.entry(f.clone()).or_insert_with(|| queue::other_project(f).map_or_else(|_| Default::default(), |p| (p.duration(), only_size(&p))));
             }
         }
         ui.horizontal(|ui| {
@@ -188,14 +193,16 @@ impl App {
             let parts = if d.by_markers { queue::parts(&self.project) } else { vec![] };
             let part = parts.iter().map(|p| p.0.1 - p.0.0).reduce(f64::max);
             let secs = part.or(self.range.filter(|_| d.only_range).map(|r| r.1 - r.0)).unwrap_or(self.project.duration());
-            let other = d.others.iter().filter_map(|f| self.others_secs.get(f)).copied().reduce(f64::max).unwrap_or(0.0);
-            if other > secs {
+            let mut long = (secs, only_size(&self.project));
+            if let Some(o) = d.others.iter().filter_map(|f| self.others.get(f)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|o| o.0 > secs) {
                 ui.label(RichText::new("Every file gets that much. The longest of the other projects:").small().weak());
+                long.clone_from(o);
             }
-            let secs = secs.max(other);
-            // (only its size counts)
-            let (width, height) = if d.upright { (1080, 1920) } else { (self.project.width, self.project.height) };
-            fits(ui, &Project { width, height, fps: self.project.fps, ..Default::default() }, secs, d.fit_mb as u64 * 1_000_000, d.short.unwrap_or(0));
+            let (secs, mut p) = long;
+            if d.upright {
+                (p.width, p.height) = (1080, 1920);
+            }
+            fits(ui, &p, secs, d.fit_mb as u64 * 1_000_000, d.short.unwrap_or(0));
         }
     }
 

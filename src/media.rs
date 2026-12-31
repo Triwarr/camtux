@@ -257,17 +257,23 @@ pub fn cache_size(cache: &Path) -> u64 {
 }
 
 /// Is there nothing more to do in a folder that isn't used any more? (While
-/// its disk is away nobody knows.)
+/// it isn't there nobody knows: its disk may be away.)
 pub fn emptied(cache: &Path) -> bool {
-    if cache.is_dir() { cache_size(cache) == 0 } else { cache.parent().is_some_and(|p| p.is_dir()) }
+    cache.is_dir() && cache_size(cache) == 0
 }
 
 /// Delete it. How much there is room for now, in bytes.
 pub fn clear_cache(cache: &Path) -> u64 {
+    // (a folder of people's choice may be shared with another computer, whose
+    // programs nobody knows here)
+    clear(cache, cache == system_cache_dir())
+}
+
+fn clear(cache: &Path, only_here: bool) -> u64 {
     // (one that is just being written, here or by a second CamTux, is finished
     // first)
     let young = |f: &PathBuf, secs: u64| std::fs::metadata(f).ok().and_then(|m| m.modified().ok()).is_some_and(|t| t.elapsed().map_or(true, |a| a.as_secs() < secs));
-    let busy = |f: &PathBuf, secs: u64| young(f, secs) && whose(f).is_none_or(crate::system::is_there);
+    let busy = |f: &PathBuf, secs: u64| young(f, secs) && (!only_here || whose(f).is_none_or(crate::system::is_there));
     let mut all = made_again(cache);
     all.retain(|f| f.extension().is_none_or(|e| e != "part") || !busy(f, 600));
     all.extend(left_behind(cache).into_iter().filter(|f| !busy(f, 24 * 3600)));
@@ -978,7 +984,7 @@ mod tests {
         // what an export or auto captions left behind counts, too: at once when
         // the CamTux that made it is gone, else when it is a day old
         const GONE: u32 = 4_294_001;
-        assert!(emptied(&c) && emptied(&d.join("nowhere")) && !emptied(&d.join("no disk").join(WORK)));
+        assert!(emptied(&c) && !emptied(&d.join("no disk").join(WORK)));
         for (pid, goes) in [(GONE, true), (std::process::id(), false)] {
             let speech = c.join(format!("asr-{pid}"));
             std::fs::create_dir_all(&speech).unwrap();
@@ -987,7 +993,9 @@ mod tests {
                 std::fs::write(f, "1").unwrap();
                 assert_eq!(whose(f), Some(pid), "{}", f.display());
             }
-            assert_eq!((cache_size(&c), emptied(&c), clear_cache(&c)), (4, false, if goes { 4 } else { 0 }));
+            // (on a shared disk it could be another computer's)
+            assert_eq!((cache_size(&c), emptied(&c), clear_cache(&c)), (4, false, 0));
+            assert_eq!(clear(&c, true), if goes { 4 } else { 0 });
             assert!(left.iter().all(|f| f.exists() != goes) && speech.exists() != goes);
         }
         // the names before 0.19, in the folder that is CamTux's anyway: never

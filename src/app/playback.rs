@@ -344,7 +344,9 @@ impl App {
                 self.last_sent = Some((sent, self.playhead, self.preview_width, editing_zoom));
             }
             self.get_ready(ctx);
-        } else if let Some((shown, heard)) = &mut self.play_base {
+        } else if self.playing.is_some()
+            && let Some((shown, heard)) = &mut self.play_base
+        {
             // edits during playback: the picture follows at once…
             if **shown != self.project {
                 let p = Arc::new(self.project.clone());

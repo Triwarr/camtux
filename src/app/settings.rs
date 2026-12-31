@@ -47,7 +47,7 @@ impl App {
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(page) = self.settings else {
-            self.cache_size = Default::default();
+            self.cache_size = CacheSize { deleting: self.cache_size.deleting.clone(), ..Default::default() };
             return;
         };
         if page != Page::Keys {
@@ -167,7 +167,7 @@ impl App {
             if let Some((left, freed)) = c.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 (c.bytes, c.rx) = (Some(left), None);
                 if let Some(f) = freed {
-                    self.status = format!("Working files deleted: {} free again{}", size(f), if left > 0 { format!(". {} is in use just now and stays", size(left)) } else { String::new() });
+                    self.status = format!("Working files deleted: {} free again{}", size(f), if left > 0 { format!(". {} is in use or quite new, and stays", size(left)) } else { String::new() });
                 }
             }
             if ui.add_enabled(idle && c.bytes.is_some_and(|b| b > 0) && c.rx.is_none(), egui::Button::new("Delete them now")).on_hover_text("Your recordings and projects stay as they are").on_disabled_hover_text(if idle { "There is nothing to delete" } else { "Wait until the export and the preview copies are finished" }).clicked() {

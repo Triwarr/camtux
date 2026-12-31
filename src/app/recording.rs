@@ -42,12 +42,15 @@ pub(super) fn leftovers(root: PathBuf, ctx: egui::Context, secs: u64) -> Receive
 /// So long before the end of the countdown the recorders are started.
 const AHEAD: std::time::Duration = std::time::Duration::from_millis(2200);
 
+/// The last one is still being put away.
+const SOON: &str = "Starting in a moment… (Esc: rather not)";
+
 /// So long before the recording begins the countdown is gone, and CamTux's
 /// window begins to go: neither is part of the video. (Desktops let a window
 /// shrink or fly away, a Mac takes longest.)
 /// (Without the screen nothing of it can be seen.)
 fn before(goes: bool, screen: bool) -> std::time::Duration {
-    std::time::Duration::from_millis(if !screen { 0 } else if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 350 })
+    std::time::Duration::from_millis(if !screen { 0 } else if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 500 })
 }
 
 impl App {
@@ -105,7 +108,7 @@ impl App {
             if matches!(self.rec_state, RecState::Idle) && (self.rec_gone.is_some() || self.rec_rx.is_some()) {
                 self.rec_again = true;
                 self.rec_dialog = false;
-                self.status = "Starting in a moment… (Esc: rather not)".into();
+                self.status = SOON.into();
             }
             return;
         }
@@ -301,7 +304,10 @@ impl App {
             // (the shortcut also ends a narration)
             RecState::Idle if self.narration.is_some() => self.stop_narration(),
             // (once more: rather not)
-            RecState::Idle if self.recording_busy() => self.rec_again ^= true,
+            RecState::Idle if self.recording_busy() => {
+                self.rec_again ^= true;
+                self.status = if self.rec_again { SOON } else { "Recording cancelled" }.into();
+            }
             RecState::Idle => self.begin_recording(),
             RecState::Stopping => self.rec_again ^= true,
             _ => self.stop_recording(),
@@ -639,6 +645,15 @@ impl App {
 
     /// Put a recording on the timeline: everything at once, lined up, as one
     /// step to undo, and belonging together.
+    /// Nothing came of a recording: what went wrong belongs to this one, not to
+    /// the next.
+    fn why_nothing(&mut self) {
+        if !self.rec_report.is_empty() {
+            let t = std::mem::take(&mut self.rec_report).join("\n");
+            self.add_error(t);
+        }
+    }
+
     pub(super) fn place_recording(&mut self, a: Arrived) {
         use record::Source;
         let mut takes = vec![];
@@ -649,6 +664,7 @@ impl App {
             }
         }
         if takes.is_empty() {
+            self.why_nothing();
             return;
         }
         // an empty project becomes one for this recording
@@ -674,6 +690,7 @@ impl App {
         if takes.is_empty() {
             record::mark_finished(&a.dir);
             self.add_error(format!("The recording was over before the countdown was, so there is nothing to show. Its files are in {}.", a.dir.display()));
+            self.why_nothing();
             return;
         }
         early.retain(|s| takes.iter().all(|(t, _)| t.source.label() != *s));

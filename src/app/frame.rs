@@ -65,8 +65,10 @@ impl eframe::App for App {
             }
         }
         // window close with unsaved changes
-        if self.close_again && std::mem::take(&mut self.close_drawn) {
-            self.close_again = false;
+        // (some desktops don't say that it is minimised, and then nothing is
+        // drawn: it closes all the same)
+        if self.close_again.is_some_and(|t| self.close_drawn || t.elapsed().as_millis() > 1200) {
+            self.close_again = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
@@ -74,7 +76,8 @@ impl eframe::App for App {
             // (a number that is still being typed counts first)
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.memory_mut(|m| m.surrender_focus(f));
-            (self.close_again, self.close_drawn) = (true, false);
+            (self.close_again, self.close_drawn) = (Some(Instant::now()), false);
+            ctx.request_repaint_after(std::time::Duration::from_millis(1300));
             // (nothing is drawn while it is minimised)
             if ctx.input(|i| i.viewport().minimized) == Some(true) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

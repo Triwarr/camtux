@@ -312,11 +312,12 @@ pub struct App {
     /// while this one is drawn.
     typing_first: bool,
     /// The window is closed once more, for the same reason.
-    close_again: bool,
+    close_again: Option<Instant>,
     /// (That picture was drawn.)
     close_drawn: bool,
-    /// How long the other projects are that are to be exported, too.
-    others_secs: HashMap<PathBuf, f64>,
+    /// How long and how large the other projects are that are to be exported,
+    /// too.
+    others: HashMap<PathBuf, (f64, Project)>,
     /// The Mac's own menu keys are off: one is being chosen.
     #[cfg(target_os = "macos")]
     menu_quiet: bool,
@@ -655,9 +656,9 @@ impl App {
             export_began: None,
             after_typing: vec![],
             typing_first: false,
-            close_again: false,
+            close_again: None,
             close_drawn: false,
-            others_secs: HashMap::new(),
+            others: HashMap::new(),
             #[cfg(target_os = "macos")]
             menu_quiet: false,
             type_into: None,
