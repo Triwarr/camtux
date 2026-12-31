@@ -65,11 +65,20 @@ impl eframe::App for App {
             }
         }
         // window close with unsaved changes
-        // (some desktops don't say that it is minimised, and then nothing is
-        // drawn: it closes all the same)
-        if self.close_again.is_some_and(|t| self.close_drawn || t.elapsed().as_millis() > 1200) {
+        if self.close_again.is_some() && self.close_drawn {
             self.close_again = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.close_again.is_some_and(|t| t.elapsed().as_millis() > 1200) {
+            // (some desktops don't say that it is minimised, and then nothing
+            // is drawn: what was typed isn't lost, the question waits there)
+            self.close_again = None;
+            if self.recording_busy() || self.exporting() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.stop_playback();
+                self.pending = Some(Pending::Quit);
+                self.restore_window = true;
+            }
         }
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
         if closing && let Some(f) = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()) {

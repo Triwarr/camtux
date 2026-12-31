@@ -125,8 +125,13 @@ impl App {
             self.sel_anim = None;
             self.status = "Animation deleted".into();
         } else if let Some((a, b)) = self.range {
+            // (the gap stays, so nothing gets out of step)
+            let locked: Vec<String> = self.project.tracks.iter().filter(|t| t.locked && t.clips.iter().any(|c| c.start < b - 1e-6 && c.end() > a + 1e-6)).map(|t| format!("\"{}\"", t.name)).collect();
             self.project.cut_range(a, b, false);
             self.range = None;
+            if !locked.is_empty() {
+                self.status = format!("Deleted, but not on {}: {} locked", locked.join(", "), if locked.len() == 1 { "that track is" } else { "those tracks are" });
+            }
         } else if !self.selection_locked()
             && self.selected.is_none()
         {

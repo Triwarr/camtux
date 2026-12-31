@@ -45,6 +45,8 @@ const AHEAD: std::time::Duration = std::time::Duration::from_millis(2200);
 /// The last one is still being put away.
 const SOON: &str = "Starting in a moment… (Esc: rather not)";
 
+const NOT_AGAIN: &str = "No new recording, then";
+
 /// So long before the recording begins the countdown is gone, and CamTux's
 /// window begins to go: neither is part of the video. (Desktops let a window
 /// shrink or fly away, a Mac takes longest.)
@@ -294,7 +296,8 @@ impl App {
             RecState::Countdown(_) | RecState::Starting => self.call_off(),
             RecState::Recording(r) if r.waits() => self.call_off(),
             // (nor the one that was to come after the last)
-            _ => return std::mem::take(&mut self.rec_again),
+            _ if !std::mem::take(&mut self.rec_again) => return false,
+            _ => self.status = NOT_AGAIN.into(),
         }
         true
     }
@@ -306,7 +309,7 @@ impl App {
             // (once more: rather not)
             RecState::Idle if self.recording_busy() => {
                 self.rec_again ^= true;
-                self.status = if self.rec_again { SOON } else { "No new recording, then" }.into();
+                self.status = if self.rec_again { SOON } else { NOT_AGAIN }.into();
             }
             RecState::Idle => self.begin_recording(),
             RecState::Stopping => self.rec_again ^= true,
@@ -345,7 +348,7 @@ impl App {
         }
         while let Ok(cmd) = self.ipc_rx.try_recv() {
             // (on Wayland this is what the desktop's shortcuts do)
-            if matches!(cmd.as_str(), "toggle" | "pause") && self.choosing_taken(ctx) {
+            if matches!(cmd.as_str(), "toggle" | "pause" | "start" | "stop") && self.choosing_taken(ctx) {
                 continue;
             }
             match cmd.as_str() {

@@ -22,7 +22,26 @@ pub enum Chosen {
 
 static CHOSEN: Mutex<Vec<Chosen>> = Mutex::new(vec![]);
 
+/// Is a menu's key being held? (Undo goes on then, everything else is done
+/// once.)
+fn held() -> bool {
+    // SAFETY: documented queries, on the main thread; only the press of a key
+    // is asked whether it repeats.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let e: Option<Retained<AnyObject>> = msg_send![&*app, currentEvent];
+        e.is_some_and(|e| {
+            let kind: usize = msg_send![&*e, type];
+            let again: Bool = if kind == 10 { msg_send![&*e, isARepeat] } else { Bool::NO };
+            again.as_bool()
+        })
+    }
+}
+
 fn choose(c: Chosen) {
+    if !matches!(c, Chosen::Edit("undo" | "redo")) && held() {
+        return;
+    }
     if let Ok(mut v) = CHOSEN.lock() {
         v.push(c);
     }

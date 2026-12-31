@@ -954,6 +954,25 @@ fn a_recording_arrives_whole() {
     let _ = std::fs::remove_dir_all(d.parent().unwrap());
 }
 
+/// Deleting a part and leaving the gap: a locked track that has something
+/// there is named, another one isn't.
+#[test]
+fn deleting_a_part_names_what_is_locked() {
+    let mut u = User::new();
+    let ti = u.a.project.add_track();
+    u.text("a", 0, 0.0, 10.0);
+    u.text("b", ti, 3.0, 4.0);
+    u.a.project.tracks[ti].name = "Microphone".into();
+    u.a.project.tracks[ti].locked = true;
+    for (range, named) in [((0.5, 1.0), false), ((4.0, 5.0), true)] {
+        u.a.status.clear();
+        u.a.range = Some(range);
+        u.a.delete_selection();
+        assert_eq!(u.a.status.contains("not on \"Microphone\""), named, "{}", u.a.status);
+    }
+    assert_eq!(u.a.project.tracks[ti].clips.len(), 1);
+}
+
 /// Cutting a part out while a track is locked: that one stays, and it is said.
 #[test]
 fn a_locked_track_that_stays_behind_is_named() {
@@ -1144,6 +1163,13 @@ fn nothing_begins_while_camtux_closes() {
         for on in [false, true] {
             u.a.toggle_recording();
             assert_eq!((u.a.rec_again, u.a.status.starts_with("Starting")), (on, on));
+        }
+        if closing {
+            // (Esc says so, and it stays that way)
+            u.key(Key::Escape, NONE);
+            assert!(!u.a.rec_again && u.a.status.starts_with("No new recording"), "{}", u.a.status);
+            u.a.toggle_recording();
+            assert!(u.a.rec_again);
         }
         u.a.allow_close = closing;
         tx.send(()).unwrap();

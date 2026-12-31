@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.20.0 — not released yet
+
+**Recording: see what you record.** ([#15](https://github.com/Triwarr/camtux/issues/15), [#16](https://github.com/Triwarr/camtux/issues/16))
+
+**New**
+- **A red frame around the area you record**, and **how long you have been recording**, on the screen. Neither is in the
+  video: they are next to what you record. Is there no room, because all of your only screen is recorded? On Windows the
+  time is shown all the same and kept out of the video, elsewhere it is in the taskbar
+
+**Better and fixed**
+- **Vertical, filled:** an upright photo fills the picture, too, like an upright video already did
+- Deleting a selected part says so when a track is locked and stays as it is
+- **Mac:** pasting twice quickly from the menu pastes twice. A key that is held still pastes once
+- Esc while the next recording waits to begin says that there won't be one
+- **Wayland:** closing a minimised CamTux never loses a number you were still typing: the question waits in the window
+
 ## 0.19.1 — 2026-12-31
 
 **Small repairs, found by two more reviews of 0.19.**

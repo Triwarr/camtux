@@ -155,9 +155,9 @@ pub fn upright(p: &Project, f: Framing) -> Project {
         // the picture; what points at something stays where that is
         let size = match (&c.content, media) {
             (ClipContent::Text(t), _) => Some(text.measure(t)),
-            // (and so does the camera in its corner, but not a video that is
-            // simply narrow)
-            (_, Some(m)) if m.has_video() && (m.width as f32 * c.xform.scale) < pw * 0.5 && (m.kind == MediaKind::Image || (m.height as f32 * c.xform.scale) < ph * 0.6) => Some((m.width as f32, m.height as f32)),
+            // (and so does the camera in its corner, but not a video or photo
+            // that is simply narrow)
+            (_, Some(m)) if m.has_video() && (m.width as f32 * c.xform.scale) < pw * 0.5 && (m.height as f32 * c.xform.scale) < ph * 0.6 => Some((m.width as f32, m.height as f32)),
             _ => None,
         };
         for x in std::iter::once(&mut c.xform).chain(c.end_xform.as_mut()) {
@@ -357,8 +357,11 @@ mod tests {
         (phone.media[0].width, phone.media[0].height) = (1080, 1920);
         phone.tracks.last_mut().unwrap().clips.clear();
         phone.clip_mut(v).unwrap().xform.scale = 1080.0 / 1920.0;
-        let x = upright(&phone, Framing { fill: true, at: 0.5 }).clip(v).unwrap().xform;
-        assert!((1080.0 * x.scale - 1080.0).abs() < 1.0 && (x.cx - 540.0).abs() < 1.0 && (x.cy - 960.0).abs() < 1.0, "{x:?}");
+        for kind in [MediaKind::Video, MediaKind::Image] {
+            phone.media[0].kind = kind;
+            let x = upright(&phone, Framing { fill: true, at: 0.5 }).clip(v).unwrap().xform;
+            assert!((1080.0 * x.scale - 1080.0).abs() < 1.0 && (x.cx - 540.0).abs() < 1.0 && (x.cy - 960.0).abs() < 1.0, "{kind:?}: {x:?}");
+        }
         // one that is upright already only changes size
         let tall = Project { width: 720, height: 1280, ..Default::default() };
         assert_eq!(upright(&tall, Framing::default()).width, 1080);

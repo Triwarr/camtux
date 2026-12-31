@@ -153,11 +153,6 @@ impl App {
             return;
         }
         for f in file {
-            // (a menu's key that is held: the first repeat comes after half a
-            // second)
-            if f == "paste" && self.last_paste.replace(Instant::now()).is_some_and(|t| t.elapsed().as_millis() < 700) {
-                continue;
-            }
             self.act(f, ctx);
         }
         if ctx.egui_wants_keyboard_input() {
