@@ -241,7 +241,7 @@ impl App {
     }
 
     pub fn remember_settings(&self) {
-        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), export_own: self.export_own.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial), caption_lang: self.caption_lang.clone(), cache_dir: self.cache_dir.clone(), cache_left: self.cache_left.clone(), autosave_secs: self.autosave_every, keys: crate::keymap::chosen() }.save();
+        Settings { record: self.rec_settings.clone(), narration_mic: self.narr_mic.clone(), narration_plays: !self.narr_mute, export: self.last_export.clone(), export_own: self.export_own.clone(), never_report: self.never_report, tutorial: (!self.ask_tutorial).then_some(self.tutorial), caption_lang: self.caption_lang.clone(), cache_dir: self.cache_dir.clone(), cache_left: None, caches_left: self.caches_left.clone(), autosave_secs: self.autosave_every, keys: crate::keymap::chosen() }.save();
     }
 
     /// The file name chosen in a save window, with the right ending. That

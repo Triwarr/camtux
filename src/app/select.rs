@@ -197,9 +197,17 @@ impl App {
     /// Delete everything that is selected and not locked. `close`: what
     /// comes after moves up.
     pub(super) fn delete_several(&mut self, close: bool) {
-        let mut ids = self.picked();
-        let one = self.selection().len() == 1;
-        let all = ids.len();
+        // (what is locked doesn't go, and takes nothing along either)
+        let sel = self.selection();
+        let free: Vec<Id> = sel.iter().copied().filter(|id| !self.project.is_locked(*id)).collect();
+        if free.is_empty() {
+            self.status = "That clip's track is locked".into();
+            return;
+        }
+        let one = sel.len() == 1;
+        let mut ids = if free.first().is_some_and(|id| self.moves_alone(*id)) { free.clone() } else { self.project.company(&free, false) };
+        let kept = sel.iter().filter(|id| !free.contains(id) && !ids.contains(id)).count();
+        let all = ids.len() + kept;
         ids.retain(|id| !self.project.is_locked(*id));
         let n = ids.len();
         let mut closed = Closed::All;

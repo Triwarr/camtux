@@ -404,6 +404,32 @@ pub fn hotkey(pressed: impl Fn() + Send + Sync + 'static) -> Receiver<Hot> {
     rx
 }
 
+/// Is there a program with this number? (Then it may be a CamTux that is
+/// writing something.)
+#[cfg(unix)]
+pub fn is_there(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // SAFETY: signal 0 only asks whether it is there.
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(windows)]
+pub fn is_there(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: documented calls; the handle is only used while it is open.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0;
+        let runs = GetExitCodeProcess(h, &mut code) == 0 || code == 259;
+        CloseHandle(h);
+        runs
+    }
+}
+
 /// Tells a new press from a key that is held: that comes again and again,
 /// each time as if it had been let go for no time at all.
 #[cfg(target_os = "linux")]
@@ -525,6 +551,17 @@ mod tests {
         for (a, b) in [("Ctrl+Z", "⌘Z"), ("Ctrl+Shift+S", "⇧⌘S"), ("Shift+Cmd+2", "⇧⌘2"), ("Undo (Ctrl+Z)", "Undo (⌘Z)"), ("Shift+Del", "⇧⌫"), ("Delete (Del)", "Delete (⌫)"), ("S", "S"), ("Del", "⌫"), ("Redo (Ctrl+Y)", "Redo (⇧⌘Z)")] {
             assert_eq!(mac_keys(a), b);
         }
+    }
+
+    #[test]
+    fn programs_are_there_or_not() {
+        assert!(is_there(std::process::id()));
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        let mut c = c.arg("--list").stdout(std::process::Stdio::null()).spawn().unwrap();
+        c.wait().unwrap();
+        let gone = c.id();
+        drop(c);
+        assert!(!is_there(gone) && !is_there(u32::MAX - 3));
     }
 
     #[test]

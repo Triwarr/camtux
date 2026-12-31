@@ -176,7 +176,12 @@ fn of_an_export(name: &str, cache: &Path) -> bool {
         return is_work_file(name);
     }
     // (before 0.19 they had simpler names, but only in CamTux's own folder)
-    (name.starts_with("work-") || name.starts_with("graph-")) && cache == system_cache_dir() && is_work_file(&format!("camtux-{name}"))
+    // (and never what looks like a date)
+    let date = || {
+        let n: Vec<&str> = name.split('.').next().unwrap_or(name).split('-').skip(1).collect();
+        n.iter().any(|n| n.len() > 1 && n.starts_with('0')) || n.first().and_then(|y| y.parse().ok()).is_some_and(|y: u32| (1900..=2100).contains(&y))
+    };
+    (name.starts_with("work-") || name.starts_with("graph-")) && cache == system_cache_dir() && is_work_file(&format!("camtux-{name}")) && !date()
 }
 
 /// Is this a name that CamTux gives its working files? Only those are ever
@@ -217,26 +222,65 @@ fn made_again(cache: &Path) -> Vec<PathBuf> {
     [files(cache.join("preview")), files(cache.join("clicks")), files(cache.to_path_buf())].concat()
 }
 
+/// What exports and auto captions work with, or left behind.
+fn left_behind(cache: &Path) -> Vec<PathBuf> {
+    let mut all = vec![];
+    for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        let kind = e.file_type();
+        if of_an_export(&n, cache) && kind.as_ref().is_ok_and(|t| t.is_file()) {
+            all.push(e.path());
+        } else if of_speech(&n) && kind.is_ok_and(|t| t.is_dir()) {
+            all.extend(SPEECH.map(|f| e.path().join(f)).into_iter().filter(|f| f.is_file()));
+        }
+    }
+    all
+}
+
+/// Which CamTux is, or was, writing this file? (`….812-3.part`,
+/// `camtux-work-812-3.f32`, `asr-812/speech.wav`)
+fn whose(f: &Path) -> Option<u32> {
+    let n = f.file_name()?.to_string_lossy().to_string();
+    let first = |s: &str| s.split('-').next().and_then(|p| p.parse().ok());
+    if let Some(r) = n.strip_suffix(".part") {
+        return r.rsplit('.').next().and_then(first);
+    }
+    if SPEECH.contains(&n.as_str()) {
+        return f.parent()?.file_name()?.to_str()?.strip_prefix("asr-")?.parse().ok();
+    }
+    ["camtux-work-", "camtux-graph-", "work-", "graph-"].iter().find_map(|p| n.strip_prefix(p)).and_then(|r| first(r.split('.').next()?))
+}
+
 /// How much that is, in bytes.
 pub fn cache_size(cache: &Path) -> u64 {
-    made_again(cache).iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
+    [made_again(cache), left_behind(cache)].concat().iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
+}
+
+/// Is there nothing more to do in a folder that isn't used any more? (While
+/// its disk is away nobody knows.)
+pub fn emptied(cache: &Path) -> bool {
+    if cache.is_dir() { cache_size(cache) == 0 } else { cache.parent().is_some_and(|p| p.is_dir()) }
 }
 
 /// Delete it. How much there is room for now, in bytes.
 pub fn clear_cache(cache: &Path) -> u64 {
-    // (one that is just being written is finished first)
-    let busy = |f: &PathBuf| f.extension().is_some_and(|e| e == "part") && std::fs::metadata(f).ok().and_then(|m| m.modified().ok()).is_some_and(|t| t.elapsed().map_or(true, |a| a.as_secs() < 600));
-    made_again(cache).iter().filter(|f| !busy(f)).filter_map(|f| std::fs::metadata(f).ok().filter(|_| std::fs::remove_file(f).is_ok())).map(|m| m.len()).sum()
+    // (one that is just being written, here or by a second CamTux, is finished
+    // first)
+    let young = |f: &PathBuf, secs: u64| std::fs::metadata(f).ok().and_then(|m| m.modified().ok()).is_some_and(|t| t.elapsed().map_or(true, |a| a.as_secs() < secs));
+    let busy = |f: &PathBuf, secs: u64| young(f, secs) && whose(f).is_none_or(crate::system::is_there);
+    let mut all = made_again(cache);
+    all.retain(|f| f.extension().is_none_or(|e| e != "part") || !busy(f, 600));
+    all.extend(left_behind(cache).into_iter().filter(|f| !busy(f, 24 * 3600)));
+    let freed = all.iter().filter_map(|f| std::fs::metadata(f).ok().filter(|_| std::fs::remove_file(f).is_ok())).map(|m| m.len()).sum();
+    for d in all.iter().filter(|f| f.file_name().is_some_and(|n| SPEECH.iter().any(|s| n == *s))).filter_map(|f| f.parent()) {
+        // (only when nothing else is in it)
+        let _ = std::fs::remove_dir(d);
+    }
+    freed
 }
 
-/// Is there still something of an export (one that runs, or one that
-/// crashed)?
-pub fn has_export_files(cache: &Path) -> bool {
-    std::fs::read_dir(cache).into_iter().flatten().flatten().any(|e| {
-        let n = e.file_name().to_string_lossy().to_string();
-        of_an_export(&n, cache) || of_speech(&n)
-    })
-}
+/// What is in the folder of auto captions.
+const SPEECH: [&str; 2] = ["speech.wav", "speech.srt"];
 
 /// The folder of auto captions being made: `asr-812`.
 fn of_speech(name: &str) -> bool {
@@ -256,7 +300,7 @@ pub fn prune_work_files(cache: &Path) {
         if of_an_export(&name, cache) {
             let _ = std::fs::remove_file(e.path());
         } else if of_speech(&name) {
-            for f in ["speech.wav", "speech.srt"] {
+            for f in SPEECH {
                 let _ = std::fs::remove_file(e.path().join(f));
             }
             // (only when nothing else is in it)
@@ -910,7 +954,9 @@ mod tests {
         let d = std::env::temp_dir().join(format!("camtux-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let c = d.join(WORK);
-        let ours = ["preview/1f2e3d4c5b6a7988.v3.mp4", "preview/1f2e3d4c5b6a7988.v3.12.part", "clicks/00aa11bb22cc33dd-0.mka", "00aa11bb22cc33dd.v2.peaks"];
+        // (written by a CamTux that runs: this one)
+        let half = format!("preview/1f2e3d4c5b6a7988.v3.{}.part", std::process::id());
+        let ours = ["preview/1f2e3d4c5b6a7988.v3.mp4", &half, "clicks/00aa11bb22cc33dd-0.mka", "00aa11bb22cc33dd.v2.peaks"];
         let others = ["preview/holiday.mov", "preview/20261230.mp4", "my film.mp4", "notes.txt", "clicks/song.mp3", "clicks/song.flac", "work-meeting.mp4", "work-1.mp4", "work-2026-07.mp4", "work-2026-07.flac", "preview/20261230.v1.mp4", "camtux-work-1-2.mov", "graph-2026-12.png", "deadbeef.txt", "x.part"];
         std::fs::create_dir_all(&d).unwrap();
         work_folder(&d).unwrap();
@@ -929,14 +975,26 @@ mod tests {
         half.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(900)).unwrap();
         drop(half);
         assert_eq!((clear_cache(&c), cache_size(&c)), (5, 0));
-        // (one that is being written now stays, and an export's are known)
-        assert!(!has_export_files(&c.join("nowhere")));
-        let (part, mix) = (c.join("0123456789abcdef-0.812-3.part"), c.join("camtux-work-812-3.f32"));
-        std::fs::write(&part, "1").unwrap();
-        std::fs::write(&mix, "1").unwrap();
-        assert!(clear_cache(&c) == 0 && part.is_file() && has_export_files(&c));
-        std::fs::remove_file(&mix).unwrap();
-        assert!(!has_export_files(&c));
+        // what an export or auto captions left behind counts, too: at once when
+        // the CamTux that made it is gone, else when it is a day old
+        const GONE: u32 = 4_294_001;
+        assert!(emptied(&c) && emptied(&d.join("nowhere")) && !emptied(&d.join("no disk").join(WORK)));
+        for (pid, goes) in [(GONE, true), (std::process::id(), false)] {
+            let speech = c.join(format!("asr-{pid}"));
+            std::fs::create_dir_all(&speech).unwrap();
+            let left = [c.join(format!("0123456789abcdef-0.{pid}-3.part")), c.join(format!("camtux-work-{pid}-3.f32")), c.join(format!("camtux-work-{pid}-3.pass-0.log")), speech.join("speech.wav")];
+            for f in &left {
+                std::fs::write(f, "1").unwrap();
+                assert_eq!(whose(f), Some(pid), "{}", f.display());
+            }
+            assert_eq!((cache_size(&c), emptied(&c), clear_cache(&c)), (4, false, if goes { 4 } else { 0 }));
+            assert!(left.iter().all(|f| f.exists() != goes) && speech.exists() != goes);
+        }
+        // the names before 0.19, in the folder that is CamTux's anyway: never
+        // one that looks like a date
+        let s = system_cache_dir();
+        assert!(of_an_export("work-48213-3.mp4", &s) && of_an_export("graph-812-0.txt", &s));
+        assert!(["work-2026-07.mp4", "work-2026-12.mp4", "work-31-12.txt", "work-1999-1.mp4"].iter().all(|n| !of_an_export(n, &s)) && !of_an_export("work-48213-3.mp4", &c));
         assert!(others.iter().all(|f| c.join(f).exists()) && work_folder(&d).is_ok());
         // a folder of that name that somebody else made isn't taken
         std::fs::remove_file(c.join(OURS)).unwrap();

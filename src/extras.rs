@@ -734,6 +734,7 @@ impl App {
         } else {
             main.end()
         };
+        let stays = self.locked_after(at);
         self.project.insert_gap(at, secs);
         for (c, mut img) in clips.iter().zip(pictures) {
             let mid = self.project.new_id();
@@ -755,13 +756,16 @@ impl App {
             self.project.tracks[ti].sort();
             self.spawn_assets(img);
         }
-        self.status = format!("The picture stands still for {secs:.0} s, without sound; everything after it comes {secs:.0} s later");
+        self.status = stays.unwrap_or_else(|| format!("The picture stands still for {secs:.0} s, without sound; everything after it comes {secs:.0} s later"));
     }
 
     // ------------------------------------------------------------ clipboard
 
     pub fn copy_selected(&mut self, ctx: &eframe::egui::Context) {
-        let ids = self.picked();
+        self.copy_clips(ctx, self.picked());
+    }
+
+    pub fn copy_clips(&mut self, ctx: &eframe::egui::Context, ids: Vec<Id>) {
         if ids.len() > 1 {
             let of: Vec<(Id, String, Clip)> = self.project.tracks.iter().flat_map(|t| t.clips.iter().filter(|c| ids.contains(&c.id)).map(|c| (t.id, t.name.clone(), c.clone()))).collect();
             let from = of.iter().map(|o| o.2.start).fold(f64::MAX, f64::min);
@@ -770,7 +774,7 @@ impl App {
             self.clipboard = of.into_iter().map(|o| Clip { start: o.2.start - from, ..o.2 }).collect();
             return ctx.copy_text("camtux clips".into());
         }
-        if let Some(c) = self.selected.and_then(|id| self.project.clip(id)) {
+        if let Some(c) = ids.first().and_then(|id| self.project.clip(*id)) {
             self.clipboard_media = c.media_id().and_then(|m| self.project.media(m)).cloned().into_iter().collect();
             let from = self.project.find_clip(c.id).map(|(ti, _)| &self.project.tracks[ti]).map(|t| (t.id, t.name.clone())).unwrap_or_default();
             self.clipboard = vec![c.clone()];

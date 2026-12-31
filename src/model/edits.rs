@@ -321,6 +321,7 @@ impl Project {
                 c.group = if c.group == l && cut.contains(&l) { n } else { c.group };
             }
         }
+        self.tidy_groups();
         for z in &mut self.zooms {
             if z.time >= t {
                 z.time += dur;

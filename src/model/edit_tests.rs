@@ -510,6 +510,26 @@ fn a_pause_in_a_recording_makes_two() {
     assert!(p.tracks[0].clips.iter().all(|c| before.clip(c.id).unwrap().start == c.start), "the picture stays with its sound");
 }
 
+/// A later recording can't move up when its sound is on a locked track, also
+/// when that track has nothing to do with what is deleted.
+#[test]
+fn a_locked_track_holds_its_picture() {
+    let (mut p, [v, a, _]) = recording();
+    // a clip before it, on the picture's track only
+    let (ti, _) = p.find_clip(v).unwrap();
+    for t in &mut p.tracks {
+        for c in &mut t.clips {
+            c.start += 3.0;
+        }
+    }
+    let intro = texts(&mut p, &[(ti, 0.0, 3.0)])[0];
+    let at = p.find_clip(a).unwrap().0;
+    p.tracks[at].locked = true;
+    let was = p.clone();
+    assert_eq!(p.ripple_delete_several(&[intro]), Closed::GapStays);
+    assert!(p.tracks[at] == was.tracks[at] && p.clip(v).unwrap().start == was.clip(v).unwrap().start);
+}
+
 /// Every two clips that belong together.
 fn pairs(p: &Project) -> Vec<(Id, Id, Id)> {
     let all: Vec<&Clip> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link != 0).collect();

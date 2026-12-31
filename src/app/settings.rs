@@ -33,6 +33,8 @@ fn size(bytes: u64) -> String {
 pub(super) struct CacheSize {
     bytes: Option<u64>,
     rx: Option<Receiver<(u64, Option<u64>)>>,
+    /// They are being deleted: nobody opens one now.
+    pub(super) deleting: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl App {
@@ -132,22 +134,26 @@ impl App {
             let text = if chosen.as_ref().is_some_and(|d| d.parent().is_some_and(|d| !d.is_dir())) { "That folder isn't there now (is its disk connected?): the usual place is used." } else { "From the next start of CamTux on. Then the working files in the old folder are deleted, and nothing else." };
             ui.label(RichText::new(text).small().color(ACCENT));
         }
-        // (the one chosen before may be on a disk that isn't there now: that is
-        // where the files are)
-        if self.cache_dir != was
-            && let Some(d) = was.map(|d| d.join(crate::media::WORK)).filter(|d| *d != now && Some(d) != chosen.as_ref() && !d.is_dir())
-        {
-            self.cache_left = Some(d);
+        // the folder that is left is emptied at the next start, and so is one
+        // chosen before (whose disk isn't there now, perhaps)
+        let next = chosen.unwrap_or(usual);
+        let mut left = self.caches_left.clone();
+        let other = self.cache_dir != was;
+        left.extend(was.filter(|_| other).map(|d| d.join(crate::media::WORK)));
+        if next != now {
+            left.push(now.clone());
         }
-        let elsewhere = self.cache_left.as_ref().is_some_and(|d| *d != now && Some(d) != chosen.as_ref() && !d.is_dir());
-        let left = (chosen.as_ref().unwrap_or(&usual) != &now).then(|| now.clone());
-        // (one that is still to be emptied stays noted)
-        if !elsewhere && self.cache_left != left && (left.is_some() || self.cache_left.as_ref() == Some(&now)) {
-            self.cache_left = left;
+        let mut seen = vec![next];
+        left.retain(|d| !seen.contains(d) && {
+            seen.push(d.clone());
+            true
+        });
+        if left != self.caches_left {
+            self.caches_left = left;
             changed = true;
         }
         ui.horizontal(|ui| {
-            let idle = !self.exporting() && self.narration.is_none() && crate::proxy::status().0 == 0;
+            let idle = !self.exporting() && self.narration.is_none() && !self.jobs.busy() && crate::proxy::status().0 == 0;
             let c = &mut self.cache_size;
             if c.bytes.is_none() && c.rx.is_none() {
                 let (tx, rx) = channel();
@@ -169,6 +175,14 @@ impl App {
                 self.let_files_go();
                 let (tx, rx) = channel();
                 let ctx = ui.ctx().clone();
+                struct Done(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                self.cache_size.deleting.store(true, std::sync::atomic::Ordering::Relaxed);
+                let done = Done(self.cache_size.deleting.clone());
                 std::thread::spawn(move || {
                     let mut freed = 0;
                     for _ in 0..8 {
@@ -179,6 +193,7 @@ impl App {
                         }
                     }
                     let _ = tx.send((crate::media::cache_size(&now), Some(freed)));
+                    drop(done);
                     ctx.request_repaint();
                 });
                 self.cache_size.rx = Some(rx);

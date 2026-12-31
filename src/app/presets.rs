@@ -9,6 +9,10 @@ pub(super) trait Keep: Clone + PartialEq + Serialize + DeserializeOwned {
     const FILE: &'static str;
     /// Without what belongs to one time only, like the folder.
     fn bare(&self) -> Self;
+    /// Does CamTux bring one of that name?
+    fn brought(_name: &str) -> bool {
+        false
+    }
     /// Nothing out of bounds, whatever is in the file.
     fn tidy(&mut self) {}
     /// Put it on; what isn't part of it stays.
@@ -148,6 +152,10 @@ impl Keep for RecordSettings {
 }
 
 impl Keep for ExportDialog {
+    fn brought(name: &str) -> bool {
+        // (a project with nothing but sound doesn't show them)
+        crate::export::Preset::ALL.iter().any(|p| p.label().eq_ignore_ascii_case(name))
+    }
     const FILE: &'static str = "export-presets.json";
     fn bare(&self) -> Self {
         ExportDialog { only_range: false, by_markers: false, others: vec![], from: None, ..self.clone() }
@@ -273,7 +281,7 @@ pub(super) fn row<T: Keep>(ui: &mut egui::Ui, id: &str, kept: &mut Presets<T>, n
             let name = tidy(&n.name);
             let there = n.of.as_ref() != Some(&name) && kept.list.iter().any(|p| p.name == name);
             // (two of the same name in one list would be a riddle)
-            let brought = others.iter().any(|o| o.0.eq_ignore_ascii_case(&name));
+            let brought = T::brought(&name) || others.iter().any(|o| o.0.eq_ignore_ascii_case(&name));
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let may = !name.is_empty() && !brought && !(there && n.of.is_some());
             let text = if n.of.is_some() { "Rename" } else if there { "Replace" } else { "Save" };

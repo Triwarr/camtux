@@ -1049,6 +1049,72 @@ fn parts_of_a_recording_mind_their_own_business() {
     assert!(u.a.project.tracks.iter().all(|t| t.clips.is_empty()));
 }
 
+/// Delete on a clip whose track is locked does nothing, and what was recorded
+/// with it stays, too. Ctrl+X on a silent piece takes exactly that one.
+#[test]
+fn a_locked_clip_takes_nothing_along() {
+    let mut u = User::new();
+    let link = u.a.project.new_id();
+    let mut ids = vec![];
+    for (ti, kind) in [MediaKind::Video, MediaKind::Audio].into_iter().enumerate() {
+        while u.a.project.tracks.len() <= ti {
+            u.a.project.add_track();
+        }
+        let id = 9500 + ti as Id;
+        u.a.project.media.push(MediaItem { id, path: format!("/r/{ti}").into(), kind, duration: 10.0, width: 640, height: 360, has_audio: ti == 1, cursor_log: None, cursor_layer: false });
+        let mut c = u.a.project.make_clip(ClipContent::Media { media_id: id }, 0.0, 10.0);
+        c.link = link;
+        ids.push(c.id);
+        u.a.project.tracks[ti].clips.push(c);
+    }
+    let was = u.a.project.clone();
+    u.a.project.tracks[1].locked = true;
+    for close in [false, true] {
+        u.a.click_clip(ids[1], NONE);
+        if close { u.a.ripple_delete_selection() } else { u.a.delete_selection() }
+        assert!(u.a.project.clip(ids[0]).is_some() && u.a.project.clip(ids[1]).is_some(), "{}", u.a.status);
+        assert!(u.a.status.contains("locked"), "{}", u.a.status);
+    }
+    // the picture can go; its locked sound stays, and that is said
+    u.a.click_clip(ids[0], NONE);
+    u.a.delete_selection();
+    assert!(u.a.project.clip(ids[0]).is_none() && u.a.project.clip(ids[1]).is_some() && u.a.status.contains("1 on locked tracks not"), "{}", u.a.status);
+    for shift in [false, true] {
+        u.a.project = was.clone();
+        u.a.project.silence_range(3.0, 5.0);
+        let mid = u.a.project.tracks[1].clips.iter().find(|c| c.mute_audio).unwrap().id;
+        u.a.click_clip(mid, NONE);
+        if shift {
+            u.a.ripple_delete_selection();
+        } else {
+            let ctx = u.ctx.clone();
+            u.a.cut(&ctx);
+            assert_eq!(u.a.clipboard.iter().map(|c| c.id).collect::<Vec<_>>(), [mid]);
+        }
+        assert_eq!([0, 1].map(|i: usize| u.a.project.tracks[i].clips.len()), [1, 2]);
+        assert!(u.a.project.tracks[1].clips.iter().all(|c| was.clip(c.id).is_some() || c.start == 5.0), "nothing moved");
+    }
+}
+
+/// Start was pressed while the last recording was still being thrown away,
+/// and then CamTux is closed: nothing begins any more.
+#[test]
+fn nothing_begins_while_camtux_closes() {
+    for closing in [false, true] {
+        let mut u = User::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        u.a.rec_gone = Some(rx);
+        u.a.rec_dialog = true;
+        u.a.begin_recording();
+        assert!(u.a.rec_again && !u.a.rec_dialog);
+        u.a.allow_close = closing;
+        tx.send(()).unwrap();
+        u.wait(3);
+        assert_eq!(matches!(u.a.rec_state, RecState::Countdown(_)), !closing);
+        u.key(Key::Escape, NONE);
+    }
+}
+
 /// The range is gone while the export window is open: then it isn't "only
 /// the range" any more. And what was chosen there is still there later.
 #[test]
@@ -2042,8 +2108,16 @@ fn a_first_recording_in_a_size_of_ones_own() {
     // over before the countdown was: no crumb of it on the timeline
     u.a.project = Project::default();
     let take = record::Take { source: record::Source::Screen, file: v.clone(), offset: 0.0, speed: 1.0 };
-    u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take, media::probe(&v, 1).map_err(|e| e.to_string()))], begins: 2.3, fps: 30 });
-    assert!(u.a.project.tracks.iter().all(|t| t.clips.is_empty()) && u.a.error.as_ref().is_some_and(|e| e.contains("over before")));
+    u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take.clone(), media::probe(&v, 1).map_err(|e| e.to_string()))], begins: 2.3, fps: 30 });
+    assert!(u.a.project.tracks.iter().all(|t| t.clips.is_empty()) && u.a.project.media.is_empty() && u.a.error.as_ref().is_some_and(|e| e.contains("over before")));
+    // only the screen was: the sound is there, no empty track, and it is told
+    u.a.error = None;
+    let s = dir.join("late.wav");
+    assert!(media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "sine=d=6"]).arg(&s).status().unwrap().success());
+    let sound = record::Take { source: record::Source::Microphone, file: s.clone(), offset: 0.0, speed: 1.0 };
+    u.a.place_recording(Arrived { dir: dir.clone(), takes: vec![(take, media::probe(&v, 1).map_err(|e| e.to_string())), (sound, media::probe(&s, 2).map_err(|e| e.to_string()))], begins: 2.3, fps: 30 });
+    assert_eq!((u.a.project.media.len(), u.a.project.tracks.iter().filter(|t| t.name == record::Source::Screen.label()).count()), (1, 0));
+    assert!(u.a.error.as_ref().is_some_and(|e| e.contains("Screen: that had stopped")), "{:?}", u.a.error);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2077,13 +2151,20 @@ fn the_old_working_folder_is_remembered() {
     std::fs::create_dir_all(&d).unwrap();
     u.a.settings = Some(settings::Page::General);
     u.wait(3);
-    assert!(u.a.cache_left.is_none());
+    assert!(u.a.caches_left.is_empty());
     media::work_folder(&d).unwrap();
     u.a.cache_dir = Some(d.clone());
     u.wait(2);
-    assert_eq!(u.a.cache_left, Some(media::cache_dir()));
+    assert_eq!(u.a.caches_left, [media::cache_dir()]);
+    // one that is still to be emptied stays noted, next to the new one
+    u.a.caches_left.insert(0, d.join("old"));
+    u.wait(2);
+    assert_eq!(u.a.caches_left, [d.join("old"), media::cache_dir()]);
     u.a.cache_dir = None;
     u.wait(2);
-    assert!(u.a.cache_left.is_none());
+    assert_eq!(u.a.caches_left, [d.join("old")]);
+    // (0.19.0 knew one)
+    let s: Settings = serde_json::from_str("{\"cache_left\": \"/one\", \"caches_left\": [\"/two\"]}").unwrap();
+    assert_eq!(s.folders_left(), [PathBuf::from("/two"), "/one".into()]);
     let _ = std::fs::remove_dir_all(&d);
 }

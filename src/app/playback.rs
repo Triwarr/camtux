@@ -317,7 +317,8 @@ impl App {
             self.advance_playhead();
             ctx.request_repaint();
         }
-        if self.playing.is_none() {
+        // (the working files are being deleted: Windows can't while one is open)
+        if self.playing.is_none() && !self.cache_size.deleting.load(std::sync::atomic::Ordering::Relaxed) {
             let editing_zoom = self.selected_zoom.is_some() && self.left_tab == LeftTab::Zoom;
             // compare in place; only clone the project when it actually changed
             let stale = match &self.last_sent {

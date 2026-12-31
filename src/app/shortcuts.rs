@@ -234,6 +234,7 @@ impl App {
             "save" => {
                 self.save(false);
             }
+            "pack" => self.pack_dialog(),
             "saveas" => {
                 self.save(true);
             }

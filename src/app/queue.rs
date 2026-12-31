@@ -370,7 +370,7 @@ fn took(s: f64) -> String {
 }
 
 /// A project that isn't open, whole enough to be exported.
-fn other_project(f: &Path) -> Result<Project, String> {
+pub(super) fn other_project(f: &Path) -> Result<Project, String> {
     if crate::pack::is_packed(f) {
         return Err("it is packed together with its media. Open it first, and save it as a project.".into());
     }

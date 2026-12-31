@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.19.1 — 2026-12-31
+
+**Small repairs, found by two more reviews of 0.19.**
+
+- **Delete on a clip whose track is locked** does nothing. It used to take away what was recorded together with it
+- A silenced piece of sound goes by itself with *Delete + close gap* and Ctrl+X, too
+- **Freeze frame** says so when a locked track stays where it is and no longer fits the rest
+- **Closing CamTux from the taskbar while it is minimised** keeps a number you were still typing, and asks
+- **"Delete them now" on Windows** deletes the preview copies that were open as well. What a broken-off export or auto
+  captions left behind counts and goes along
+- Every folder that working files were in before is remembered until it is empty, also when its disk is away for a while
+- After cancelling, *Start recording* begins as soon as the last recording is gone, but never while CamTux closes
+- When only the screen stopped during the countdown, CamTux tells you, and leaves no empty track
+- *No larger than … MB* looks at the longest of all the projects you export together
+- The export window remembers your choices after a restart, also when you closed it without exporting
+- Choosing a new key: on Wayland the shortcuts for recording wait, and on a Mac ⌘Q, ⌘W and ⌘M do, too
+
 ## 0.19.0 — 2026-12-31
 
 **CamTux the way you want it.** Settings, your own keys and your own export presets.

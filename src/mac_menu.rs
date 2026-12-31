@@ -75,12 +75,35 @@ fn edits(action: &[u8]) -> Option<&'static str> {
         b"copy:" => "copy",
         b"paste:" => "paste",
         b"selectAll:" => "all",
+        b"terminate:" => "quit",
         _ => return None,
     })
 }
 
 /// Other keys were chosen: the menus show them.
 pub fn show_keys() {
+    keys(false);
+}
+
+/// While a key is being chosen the menu bar has none of its own: the
+/// settings hear of each.
+pub fn quiet(on: bool) {
+    keys(on);
+}
+
+/// The keys of macOS's own entries.
+fn native(action: &[u8]) -> Option<(&'static str, u64)> {
+    Some(match action {
+        b"performClose:" => ("w", COMMAND),
+        b"performMiniaturize:" => ("m", COMMAND),
+        b"hide:" => ("h", COMMAND),
+        b"hideOtherApplications:" => ("h", COMMAND | OPTION),
+        b"toggleFullScreen:" => ("f", COMMAND | CONTROL),
+        _ => return None,
+    })
+}
+
+fn keys(quiet: bool) {
     // SAFETY: on the main thread; documented queries, and only the entries
     // made below have these numbers together with that action.
     unsafe {
@@ -102,9 +125,12 @@ pub fn show_keys() {
                     let tag: isize = msg_send![&*it, tag];
                     let Some(e) = OWN.get(tag as usize / 100).and_then(|m| m.get(tag as usize % 100)) else { continue };
                     key_of(e)
+                } else if let Some((key, mods)) = action.and_then(|a| native(a.name().to_bytes())) {
+                    (key.into(), mods)
                 } else {
                     continue;
                 };
+                let (key, mods) = if quiet { (String::new(), 0) } else { (key, mods) };
                 let key = NSString::from_str(&key);
                 let _: () = msg_send![&*it, setKeyEquivalent: &*key];
                 let _: () = msg_send![&*it, setKeyEquivalentModifierMask: mods];

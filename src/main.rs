@@ -219,14 +219,12 @@ fn main() -> eframe::Result {
     let mut settings = app::Settings::load();
     keymap::set(std::mem::take(&mut settings.keys));
     // (the working files have another folder now: nobody needs the old ones.
-    // Next to a CamTux that runs, that one may: the next start does it.)
-    let old = if second { None } else { settings.cache_left.take_if(|d| *d != media::cache_dir()) };
-    // (what a crashed export left there is deleted when it is a day old: until
-    // then the folder stays noted. So it does while its disk isn't there)
-    if old.as_ref().is_some_and(|d| !d.is_dir() && !d.parent().is_some_and(|p| p.is_dir()) || media::has_export_files(d)) {
-        settings.cache_left.clone_from(&old);
-    } else if old.is_some() {
-        app::Settings { keys: keymap::chosen(), ..settings }.save();
+    // Next to a CamTux that runs, that one may: the next start does it. A
+    // folder stays noted until it is known to be empty)
+    let noted = settings.folders_left();
+    let old: Vec<_> = if second { vec![] } else { noted.iter().filter(|d| **d != media::cache_dir() && !media::emptied(d)).cloned().collect() };
+    if !second && old != noted {
+        app::Settings { keys: keymap::chosen(), cache_left: None, caches_left: old.clone(), ..settings }.save();
     }
     std::thread::spawn(move || {
         // (while the disk of the chosen folder was away, the usual one was used)
@@ -234,7 +232,7 @@ fn main() -> eframe::Result {
             media::clear_cache(&media::system_cache_dir());
             media::prune_work_files(&media::system_cache_dir());
         }
-        if let Some(d) = old {
+        for d in old {
             media::clear_cache(&d);
             media::prune_work_files(&d);
         }

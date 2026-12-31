@@ -65,7 +65,8 @@ impl eframe::App for App {
             }
         }
         // window close with unsaved changes
-        if std::mem::take(&mut self.close_again) {
+        if self.close_again && std::mem::take(&mut self.close_drawn) {
+            self.close_again = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
@@ -73,7 +74,11 @@ impl eframe::App for App {
             // (a number that is still being typed counts first)
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.memory_mut(|m| m.surrender_focus(f));
-            self.close_again = true;
+            (self.close_again, self.close_drawn) = (true, false);
+            // (nothing is drawn while it is minimised)
+            if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
             ctx.request_repaint();
         } else if closing {
             // a recording running, stopping, or its files still on their
@@ -129,7 +134,6 @@ impl eframe::App for App {
                     "tutorial" => self.set_tutorial(!self.tutorial),
                     "report" => crate::links::report(false),
                     "log" => self.save_log(),
-                    "pack" => self.pack_dialog(),
                     "settings" => self.settings = Some(settings::Page::General),
                     // (a number still being typed counts first; a window that
                     // has to be answered comes first, too)
@@ -142,6 +146,11 @@ impl eframe::App for App {
                     }
                     _ => {}
                 }
+            }
+            // (⌘Q and the like are the menu's, unless a key is being chosen)
+            if self.choosing.is_some() != self.menu_quiet {
+                self.menu_quiet = self.choosing.is_some();
+                crate::mac_menu::quiet(self.menu_quiet);
             }
             let files = crate::mac::opened();
             if !files.is_empty() {
@@ -223,6 +232,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.close_drawn = true;
         // files dropped from the desktop: X11 through egui, Wayland through
         // our own data-device listener
         let pointer = ctx.input(|i| i.pointer.latest_pos());

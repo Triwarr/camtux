@@ -132,9 +132,7 @@ impl App {
         {
             self.status = "Nothing is selected".into();
         } else if let Some(id) = self.silent_piece() {
-            self.project.remove_clip(id);
-            self.selected = None;
-            self.status = "Deleted the silent piece; the picture and the rest of the sound stay".into();
+            self.delete_silent(id);
         } else if self.picked().len() > 1 {
             self.delete_several(false);
         } else if !self.selection_locked()
@@ -144,9 +142,18 @@ impl App {
         }
     }
 
+    /// (Its gap can't be closed: the picture is still there.)
+    fn delete_silent(&mut self, id: Id) {
+        self.project.remove_clip(id);
+        self.selected = None;
+        self.status = "Deleted the silent piece; the picture and the rest of the sound stay".into();
+    }
+
     pub fn ripple_delete_selection(&mut self) {
         if self.range.is_some() {
             self.ripple_cut_range();
+        } else if let Some(id) = self.silent_piece() {
+            self.delete_silent(id);
         } else if self.picked().len() > 1 {
             self.delete_several(true);
         } else if !self.selection_locked()
@@ -174,9 +181,9 @@ impl App {
 
     /// What to say when everything after `t` moves up, but not what is on a
     /// locked track.
-    fn locked_after(&self, t: f64) -> Option<String> {
+    pub fn locked_after(&self, t: f64) -> Option<String> {
         let names: Vec<_> = self.project.tracks.iter().filter(|tr| tr.locked && tr.clips.iter().any(|c| c.end() > t + 1e-6)).map(|tr| format!("\"{}\"", tr.name)).collect();
-        (!names.is_empty()).then(|| format!("{} {} locked and stayed where {}: that no longer fits the rest. {}", names.join(", "), if names.len() == 1 { "is" } else { "are" }, if names.len() == 1 { "it is" } else { "they are" }, crate::keymap::hint("Undo ({undo}), unlock and cut again to keep them together.")))
+        (!names.is_empty()).then(|| format!("{} {} locked and stayed where {}: that no longer fits the rest. {}", names.join(", "), if names.len() == 1 { "is" } else { "are" }, if names.len() == 1 { "it is" } else { "they are" }, crate::keymap::hint("Undo ({undo}), unlock and do it again to keep them together.")))
     }
 
     /// Ctrl+X: the selected range (closing the gap), else the selected clip.
@@ -185,7 +192,9 @@ impl App {
             self.copy_range(ctx, a, b);
             self.ripple_cut_range();
         } else if self.selected.is_some() && !self.selection_locked() {
-            self.copy_selected(ctx);
+            // (exactly what goes away then)
+            let ids = self.silent_piece().map_or_else(|| self.picked().into_iter().filter(|id| !self.project.is_locked(*id)).collect(), |id| vec![id]);
+            self.copy_clips(ctx, ids);
             self.delete_selection();
         }
     }

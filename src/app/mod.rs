@@ -147,8 +147,10 @@ pub struct Settings {
     /// Where the working files go (a folder "camtux" in it). None: where the
     /// system wants them.
     pub cache_dir: Option<PathBuf>,
-    /// Where they were before: emptied at the next start.
+    /// Where they were before (0.19.0 knew one of those).
     pub cache_left: Option<PathBuf>,
+    /// All of them: emptied at the next start, and noted until they are.
+    pub caches_left: Vec<PathBuf>,
     /// Seconds between autosaves; 0: as CamTux comes.
     pub autosave_secs: u64,
     /// Keys people chose (see `keymap`).
@@ -156,6 +158,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The folders that working files were in before.
+    pub fn folders_left(&self) -> Vec<PathBuf> {
+        let mut v = self.caches_left.clone();
+        v.extend(self.cache_left.clone().filter(|d| !v.contains(d)));
+        v
+    }
     fn file() -> PathBuf {
         crate::extras::config_dir().join("settings.json")
     }
@@ -305,6 +313,13 @@ pub struct App {
     typing_first: bool,
     /// The window is closed once more, for the same reason.
     close_again: bool,
+    /// (That picture was drawn.)
+    close_drawn: bool,
+    /// How long the other projects are that are to be exported, too.
+    others_secs: HashMap<PathBuf, f64>,
+    /// The Mac's own menu keys are off: one is being chosen.
+    #[cfg(target_os = "macos")]
+    menu_quiet: bool,
     /// Put the keyboard in this clip's text box.
     pub type_into: Option<Id>,
     window: Option<Parent>,
@@ -438,7 +453,7 @@ pub struct App {
     choosing: Option<settings::Choosing>,
     cache_size: settings::CacheSize,
     pub cache_dir: Option<PathBuf>,
-    cache_left: Option<PathBuf>,
+    caches_left: Vec<PathBuf>,
     pub autosave_every: u64,
     pub show_about: bool,
     pub changelog: Option<crate::changelog::Changelog>,
@@ -641,6 +656,10 @@ impl App {
             after_typing: vec![],
             typing_first: false,
             close_again: false,
+            close_drawn: false,
+            others_secs: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            menu_quiet: false,
             type_into: None,
             window: Parent::of(cc),
             props_of: None,
@@ -742,7 +761,7 @@ impl App {
             choosing: None,
             cache_size: Default::default(),
             cache_dir: Settings::load().cache_dir,
-            cache_left: Settings::load().cache_left,
+            caches_left: Settings::load().folders_left(),
             autosave_every: Settings::load().autosave_secs,
             show_about: false,
             changelog: None,

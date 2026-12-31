@@ -102,7 +102,11 @@ impl App {
         }
         if self.recording_busy() {
             // (the last one was called off just now: as soon as it is gone)
-            self.rec_again |= matches!(self.rec_state, RecState::Idle) && (self.rec_gone.is_some() || self.rec_rx.is_some());
+            if matches!(self.rec_state, RecState::Idle) && (self.rec_gone.is_some() || self.rec_rx.is_some()) {
+                self.rec_again = true;
+                self.rec_dialog = false;
+                self.status = "Starting in a moment… (Esc: rather not)".into();
+            }
             return;
         }
         // macOS asks its questions first, while CamTux is still to be seen
@@ -317,10 +321,15 @@ impl App {
         }
     }
 
+    /// Is a key being chosen, and this one belongs to recordings?
+    fn choosing_taken(&mut self, ctx: &egui::Context) -> bool {
+        matches!(self.rec_state, RecState::Idle) && ctx.input(|i| i.viewport().focused != Some(false)) && self.choosing_no("That key starts, stops or pauses a recording, in every program.")
+    }
+
     pub(super) fn poll_recording(&mut self, ctx: &egui::Context) {
         while let Ok(k) = self.hotkey_rx.try_recv() {
             // (a key is being chosen: that one is taken)
-            if matches!(self.rec_state, RecState::Idle) && ctx.input(|i| i.viewport().focused != Some(false)) && self.choosing_no("That key starts, stops or pauses a recording, in every program.") {
+            if self.choosing_taken(ctx) {
                 continue;
             }
             match k {
@@ -329,6 +338,10 @@ impl App {
             }
         }
         while let Ok(cmd) = self.ipc_rx.try_recv() {
+            // (on Wayland this is what the desktop's shortcuts do)
+            if matches!(cmd.as_str(), "toggle" | "pause") && self.choosing_taken(ctx) {
+                continue;
+            }
             match cmd.as_str() {
                 "toggle" => self.toggle_recording(),
                 "stop" => self.stop_recording(),
@@ -360,6 +373,10 @@ impl App {
             self.pictures_came(ctx, r);
         }
         // the shortcut was pressed while the last recording was being finished
+        if self.allow_close || self.close_after_stop || self.pending.is_some() {
+            // (not while CamTux closes)
+            self.rec_again = false;
+        }
         if self.rec_again && !self.recording_busy() {
             self.rec_again = false;
             self.begin_recording();
@@ -645,6 +662,25 @@ impl App {
         // start of its track, everything begins with it (what the others have
         // from before is still in their clips)
         let zero = [Source::Microphone, Source::System].into_iter().filter_map(first).filter(|t| (0.0..=MOMENT).contains(&(t - screen))).fold(screen, f64::max).max(a.begins);
+        // (what was over before the countdown was has nothing to show)
+        let mut early = vec![];
+        takes.retain(|(t, m)| {
+            let there = t.offset - zero >= 0.0 || m.duration + (t.offset - zero) * t.speed >= 0.05;
+            if !there {
+                early.push(t.source.label());
+            }
+            there
+        });
+        if takes.is_empty() {
+            record::mark_finished(&a.dir);
+            self.add_error(format!("The recording was over before the countdown was, so there is nothing to show. Its files are in {}.", a.dir.display()));
+            return;
+        }
+        early.retain(|s| takes.iter().all(|(t, _)| t.source.label() != *s));
+        early.dedup();
+        if !early.is_empty() {
+            self.rec_report.push(format!("{}: that had stopped before the countdown was over, so it isn't in the recording.", early.join(", ")));
+        }
         // a project from a template has a place for it
         let mut slot = None;
         if self.project.slot().is_some() {
@@ -695,9 +731,6 @@ impl App {
                 let late = t.offset - zero;
                 if late >= 0.0 {
                     c.start = start + late;
-                } else if m.duration + late * t.speed < 0.05 {
-                    // (over before the countdown was)
-                    continue;
                 } else {
                     c.src_in = (-late * t.speed).min(m.duration - 0.05).max(0.0);
                     c.duration = (m.duration - c.src_in) / t.speed;
@@ -728,9 +761,6 @@ impl App {
                 self.project.tracks[ti].clips.push(c);
                 self.selected = Some(screen.unwrap_or(id));
             }
-        }
-        if self.project.tracks.iter().flat_map(|t| &t.clips).all(|c| c.link != link) {
-            self.add_error(format!("The recording was over before the countdown was, so there is nothing to show. Its files are in {}.", a.dir.display()));
         }
         for m in added {
             self.spawn_assets(m);
