@@ -355,6 +355,9 @@ pub struct App {
     rec_ready: Option<Box<record::Recording>>,
     /// One that was called off: its files are being deleted.
     rec_gone: Option<Receiver<()>>,
+    /// The frame and the timer on the screen. (Some(None): there is nothing
+    /// to show this time.)
+    marks: Option<Option<crate::marks::Marks>>,
     rec_looked: Instant,
     /// What went wrong while it ran.
     rec_troubles: Vec<String>,
@@ -681,6 +684,7 @@ impl App {
             rec_at: None,
             rec_ready: None,
             rec_gone: None,
+            marks: None,
             rec_looked: Instant::now(),
             rec_troubles: vec![],
             rec_report: vec![],

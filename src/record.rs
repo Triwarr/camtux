@@ -66,6 +66,8 @@ pub struct RecordSettings {
     pub cursor_layer: bool,
     /// Note the keyboard shortcuts, to show them in the video (see `keys`).
     pub keys: bool,
+    /// Show a frame around the area and the time on the screen (see `marks`).
+    pub marks: bool,
 }
 
 impl Default for RecordSettings {
@@ -85,6 +87,7 @@ impl Default for RecordSettings {
             region: Region::Screen(0),
             cursor_layer: true,
             keys: false,
+            marks: true,
         }
     }
 }

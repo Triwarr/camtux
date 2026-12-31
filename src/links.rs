@@ -89,20 +89,8 @@ pub fn system() -> String {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
-        // (the usual question gets an old answer from Windows)
-        #[link(name = "ntdll")]
-        unsafe extern "system" {
-            fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
-        }
-        // SAFETY: plain data, with its size filled in as documented.
-        let v = unsafe {
-            let mut v: OSVERSIONINFOW = std::mem::zeroed();
-            v.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
-            RtlGetVersion(&mut v);
-            v
-        };
-        format!("Windows {} (build {})", if v.dwBuildNumber >= 22000 { 11 } else { v.dwMajorVersion }, v.dwBuildNumber)
+        let (major, build) = crate::system::windows_version();
+        format!("Windows {} (build {build})", if build >= 22000 { 11 } else { major })
     }
     #[cfg(target_os = "macos")]
     {

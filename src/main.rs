@@ -23,6 +23,7 @@ mod log;
 mod mac;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+mod marks;
 mod media;
 mod model;
 mod motion;

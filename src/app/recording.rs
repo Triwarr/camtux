@@ -42,6 +42,12 @@ pub(super) fn leftovers(root: PathBuf, ctx: egui::Context, secs: u64) -> Receive
 /// So long before the end of the countdown the recorders are started.
 const AHEAD: std::time::Duration = std::time::Duration::from_millis(2200);
 
+const ON_SCREEN: &str = if cfg!(windows) {
+    "A red frame around the area, and how long you have been recording. Neither is in the video."
+} else {
+    "A red frame around the area, and how long you have been recording. Neither is in the video: they are next to what you record. Recording all of your only screen? Then the time is in the taskbar."
+};
+
 /// The last one is still being put away.
 const SOON: &str = "Starting in a moment… (Esc: rather not)";
 
@@ -575,12 +581,27 @@ impl App {
         if matches!(self.rec_state, RecState::Stopping) || self.importing > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        self.sync_marks();
         // a recording has the processor to itself
         crate::proxy::hold(!matches!(self.rec_state, RecState::Idle));
         // …and so has a playback
         crate::proxy::rest(self.playing.is_some());
         if crate::proxy::status().0 > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// The frame and the timer on the screen come and go with a recording.
+    fn sync_marks(&mut self) {
+        use crate::marks::{Marks, Time};
+        let on = matches!(self.rec_state, RecState::Countdown(_) | RecState::Recording(_) | RecState::Resuming);
+        if !on || !self.rec_settings.marks || !self.rec_settings.record_screen || cfg!(test) {
+            self.marks = None;
+            return;
+        }
+        let marks = self.marks.get_or_insert_with(|| Marks::show(self.rec_settings.region.area()));
+        if let (Some(m), RecState::Recording(r)) = (marks, &self.rec_state) {
+            m.tell((!r.waits() || r.shown_length().as_secs() > 0).then(|| Time { secs: r.shown_length().as_secs(), paused: r.paused() }));
         }
     }
 
@@ -912,6 +933,11 @@ impl App {
             ui.label("Window");
             ui.checkbox(&mut self.rec_settings.minimize, "Minimise CamTux while recording");
             ui.end_row();
+            if !wayland {
+                ui.label("On screen");
+                ui.add_enabled(screen_on, egui::Checkbox::new(&mut self.rec_settings.marks, "Red frame and timer")).on_hover_text(ON_SCREEN);
+                ui.end_row();
+            }
             // (an editable cursor layer needs X11's cursor images)
             if cfg!(target_os = "linux") && !record::is_wayland() {
                 ui.label("Cursor");
