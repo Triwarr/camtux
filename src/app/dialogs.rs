@@ -156,7 +156,8 @@ impl App {
             });
         }
         // record
-        if self.rec_dialog {
+        // (a message comes first: it would lie behind this)
+        if self.rec_dialog && self.error.is_none() {
             let mut open = true;
             egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
                 let room = (ctx.content_rect().height() - 160.0).max(160.0);
@@ -176,6 +177,9 @@ impl App {
                 egui::Frame::new().fill(Color32::from_black_alpha(200)).corner_radius(24.0).inner_margin(40.0).show(ui, |ui| {
                     ui.set_width(240.0);
                     ui.vertical_centered(|ui| {
+                        if self.status == super::recording::WINDOW_MOVED {
+                            ui.label(RichText::new(&self.status).color(Color32::WHITE));
+                        }
                         // (as long as it says something, nothing is lost)
                         if left > 0 {
                             ui.label(RichText::new(left.to_string()).size(120.0).color(Color32::WHITE));

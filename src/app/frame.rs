@@ -431,6 +431,10 @@ impl App {
     /// What was just said, for a few seconds where it can't be missed: over
     /// the timeline's edge. (It stays in the line at the bottom for longer.)
     fn say(&self, ctx: &egui::Context) {
+        // (the countdown stands in the same place, and says it itself)
+        if matches!(self.rec_state, RecState::Countdown(_)) {
+            return;
+        }
         const SHOWN: f32 = 4.0;
         let (text, since) = &self.status_was;
         let age = since.elapsed().as_secs_f32();
