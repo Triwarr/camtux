@@ -148,7 +148,9 @@ pub fn lies_over(id: u64) -> Option<String> {
     let all = window_list(true);
     let me = all.iter().position(|w| w.0.0 == id)?;
     let (a, pid) = (all[me].0.2, all[me].1);
-    let meets = |b: (i32, i32, u32, u32)| b.2 > 40 && b.3 > 40 && a.0 < b.0 + b.2 as i32 && b.0 < a.0 + a.2 as i32 && a.1 < b.1 + b.3 as i32 && b.1 < a.1 + a.3 as i32;
+    // (a tenth of it: small panels belong to it)
+    let along = |a: i32, al: u32, b: i32, bl: u32| ((a + al as i32).min(b + bl as i32) - a.max(b)).max(0) as i64;
+    let meets = |b: (i32, i32, u32, u32)| along(a.0, a.2, b.0, b.2) * along(a.1, a.3, b.1, b.3) * 10 >= a.2 as i64 * a.3 as i64;
     all[..me].iter().find(|w| w.1 == pid && meets(w.0.2)).map(|w| w.0.1.clone())
 }
 

@@ -508,10 +508,9 @@ impl App {
         let stays = self.rec_stays;
         std::thread::spawn(move || {
             if goes {
-                // (a desktop that didn't minimise it before won't now)
-                if !stays {
-                    crate::windows::wait_until_gone(GOES_WITHIN);
-                }
+                // (a desktop that didn't minimise it before won't now, unless
+                // it was only busy)
+                crate::windows::wait_until_gone(if stays { GOES_WITHIN / 4 } else { GOES_WITHIN });
                 std::thread::sleep(SHRINKS);
             }
             r.resume();
