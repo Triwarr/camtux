@@ -18,7 +18,7 @@ jobs:
         timeout-minutes: 12
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb openbox pulseaudio pulseaudio-utils fonts-noto-cjk libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+          sudo apt-get install -y ffmpeg xvfb openbox pulseaudio pulseaudio-utils fonts-noto-cjk libxkbcommon-x11-0 libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -79,7 +79,9 @@ jobs:
       - name: Recording, as a user does it
         if: always()
         shell: pwsh
-        run: python packaging/try-record.py ./target/release/camtux.exe
+        run: |
+          cargo build --release
+          python packaging/try-record.py ./target/release/camtux.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:

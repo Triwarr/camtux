@@ -509,7 +509,8 @@ mod tests {
         let mut wav = WavWriter::create(Path::new(NOWHERE), 8000, 1).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for v in [0i16, 0, -16384, 0, i16::MIN] {
+            // (a busy computer may put two of them together, but not five)
+            for v in [0i16, -16384, i16::MIN].into_iter().flat_map(|v| [v; 5]) {
                 let _ = tx.send(vec![v; 480]);
                 std::thread::sleep(Duration::from_millis(60));
             }
