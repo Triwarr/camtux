@@ -359,10 +359,10 @@ pub struct App {
     /// The frame and the timer on the screen. (Some(None): there is nothing
     /// to show this time.)
     marks: Option<Option<crate::marks::Marks>>,
-    /// The one window that is recorded: `rec_settings.region` is where it is.
-    rec_window: Option<crate::windows::Window>,
-    /// It was brought out of the taskbar just now.
-    rec_brought: bool,
+    /// When CamTux's own window was gone from the screen.
+    rec_clear: Option<Receiver<Option<Instant>>>,
+    /// The one window that is recorded instead of `rec_settings.region`.
+    rec_window: Option<recording::OneWindow>,
     /// The windows there are, and when that was looked up.
     windows: (Vec<crate::windows::Window>, Option<Instant>),
     /// How loud the microphone is, while the recording window is open.
@@ -695,7 +695,7 @@ impl App {
             rec_gone: None,
             marks: None,
             rec_window: None,
-            rec_brought: false,
+            rec_clear: None,
             windows: Default::default(),
             hearing: Default::default(),
             rec_looked: Instant::now(),

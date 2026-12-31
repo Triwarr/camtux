@@ -40,10 +40,11 @@ fn within(a: Part, b: Part) -> bool {
 
 /// `part`: what is recorded (None: every screen). `hidden`: can a window be
 /// kept out of the recording?
-pub fn places(part: Option<Part>, screens: &[Screen], hidden: bool) -> Places {
+/// `big`: how much larger than on an ordinary screen things are shown.
+pub fn places(part: Option<Part>, screens: &[Screen], hidden: bool, big: f32) -> Places {
     let main = screens.iter().find(|s| s.primary).or(screens.first());
     let on = part.and_then(|p| screens.iter().find(|s| meet(s.area, p))).or(main);
-    let scale = on.map_or(1, |s| if s.area.3 >= 1800 { 2 } else { 1 });
+    let scale = on.map_or(1, |s| if s.area.3 >= 1800 { 2 } else { 1 }).max((big + 0.25).round().clamp(1.0, 4.0) as u32);
     let (tw, th) = (SIZE.0 * scale, SIZE.1 * scale);
     let (w, h) = (tw as i32, th as i32);
     let corner = |s: &Screen| (s.area.0 + s.area.2 as i32 - w - 24, s.area.1 + 24, tw, th);
@@ -125,12 +126,12 @@ pub struct Marks {
 #[cfg(not(target_os = "macos"))]
 impl Marks {
     /// None: there is nothing to show, or nowhere to show it.
-    pub fn show(part: Option<Part>) -> Option<Marks> {
+    pub fn show(part: Option<Part>, big: f32) -> Option<Marks> {
         if crate::record::is_wayland() {
             // (there a program can't put anything over the others)
             return None;
         }
-        let p = places(part, &crate::system::screens(), can_hide());
+        let p = places(part, &crate::system::screens(), can_hide(), big);
         if p.frame.is_empty() && p.timer.is_none() {
             return None;
         }
@@ -156,16 +157,21 @@ impl Marks {
 }
 
 #[cfg(not(target_os = "macos"))]
-/// Wait for the next thing to draw. None: it is over.
-fn next(rx: &Receiver<Option<Time>>, time: &mut Option<Time>, lit: &mut bool) -> Option<()> {
-    match rx.recv_timeout(Duration::from_millis(500)) {
-        Ok(t) => {
-            *time = t;
-            *lit = true;
+/// Wait for the next thing to draw, for half a second at most. None: it is
+/// over. `meanwhile` is done several times.
+fn next(rx: &Receiver<Option<Time>>, time: &mut Option<Time>, lit: &mut bool, meanwhile: impl Fn()) -> Option<()> {
+    for _ in 0..10 {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(t) => {
+                *time = t;
+                *lit = true;
+                return Some(());
+            }
+            Err(RecvTimeoutError::Timeout) => meanwhile(),
+            Err(RecvTimeoutError::Disconnected) => return None,
         }
-        Err(RecvTimeoutError::Timeout) => *lit = !*lit,
-        Err(RecvTimeoutError::Disconnected) => return None,
     }
+    *lit = !*lit;
     Some(())
 }
 
@@ -220,7 +226,7 @@ fn x11(p: &Places, rx: &Receiver<Option<Time>>) -> Result<(), Box<dyn std::error
     }
     let mut draw = Draw { text: Default::default(), scale: p.scale };
     let (mut time, mut lit, mut there) = (None, true, false);
-    while next(rx, &mut time, &mut lit).is_some() {
+    while next(rx, &mut time, &mut lit, || ()).is_some() {
         if let (Some(w), Some(t)) = (timer, time)
             && let Some(pm) = draw.timer(t, lit)
         {
@@ -292,7 +298,14 @@ fn run(p: &Places, rx: &Receiver<Option<Time>>) -> Result<(), String> {
         }
         let mut draw = Draw { text: Default::default(), scale: p.scale };
         let (mut time, mut lit, mut there) = (None, true, false);
-        while next(rx, &mut time, &mut lit).is_some() {
+        // (whatever Windows tells every window is answered at once)
+        let answer = || {
+            let mut m: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&m);
+            }
+        };
+        while next(rx, &mut time, &mut lit, answer).is_some() {
             if let (Some(w), Some(t)) = (timer, time)
                 && let Some(pm) = draw.timer(t, lit)
             {
@@ -301,10 +314,7 @@ fn run(p: &Places, rx: &Receiver<Option<Time>>) -> Result<(), String> {
                     all.push(w);
                     there = true;
                 }
-                let mut m: MSG = std::mem::zeroed();
-                while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    DispatchMessageW(&m);
-                }
+                answer();
                 let (pw, ph) = (pm.width(), pm.height());
                 let data: Vec<u8> = pm.pixels().iter().flat_map(|p| [p.blue(), p.green(), p.red(), 255]).collect();
                 let mut i: BITMAPINFO = std::mem::zeroed();
@@ -313,10 +323,7 @@ fn run(p: &Places, rx: &Receiver<Option<Time>>) -> Result<(), String> {
                 SetDIBitsToDevice(dc, 0, 0, pw, ph, 0, 0, 0, ph, data.as_ptr().cast(), &i, DIB_RGB_COLORS);
                 ReleaseDC(w, dc);
             }
-            let mut m: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                DispatchMessageW(&m);
-            }
+            answer();
             for w in &all {
                 SetWindowPos(*w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
@@ -396,9 +403,10 @@ mod mac {
     }
 
     impl Marks {
-        pub fn show(part: Option<Part>) -> Option<Marks> {
+        /// (Points are as large on every screen.)
+        pub fn show(part: Option<Part>, _big: f32) -> Option<Marks> {
             let screens = crate::system::screens();
-            let p = places(part, &screens, false);
+            let p = places(part, &screens, false, 1.0);
             if p.frame.is_empty() && p.timer.is_none() {
                 return None;
             }
@@ -414,7 +422,8 @@ mod mac {
             });
             let size = p.timer.map_or(Two(0.0, 0.0), |t| Two(t.2 as f64, t.3 as f64));
             // (sharp on a Retina display)
-            Some(Marks { all, timer, draw: Draw { text: Default::default(), scale: p.scale * 2 }, size, shown: None, since: Instant::now() })
+            let text = TEXT.take();
+            Some(Marks { all, timer, draw: Draw { text, scale: p.scale * 2 }, size, shown: None, since: Instant::now() })
         }
 
         pub fn tell(&mut self, t: Option<Time>) {
@@ -444,8 +453,15 @@ mod mac {
         }
     }
 
+    thread_local! {
+        /// The fonts, from one recording to the next: reading them takes a
+        /// moment, and this is the window's thread.
+        static TEXT: std::cell::RefCell<crate::render::TextEngine> = Default::default();
+    }
+
     impl Drop for Marks {
         fn drop(&mut self) {
+            TEXT.set(std::mem::take(&mut self.draw.text));
             for w in self.all.iter().chain(self.timer.iter().map(|t| &t.0)) {
                 // SAFETY: as above.
                 let _: () = unsafe { msg_send![&**w, close] };
@@ -473,23 +489,24 @@ mod tests {
         let parts = [(400, 300, 640, 480), (0, 0, 1280, 720), (0, 0, 1920, 1080), (0, 0, 1920, 1000), (100, 0, 800, 1080), (1920, -200, 2560, 1440), (1800, 100, 600, 400), (1279, 359, 641, 721), (-50, -50, 300, 300)];
         for s in [&one, &two] {
             for p in parts {
-                let got = places(Some(p), s, false);
+                let got = places(Some(p), s, false, 1.0);
                 assert!(got.frame.iter().chain(&got.timer).all(|r| !meet(*r, p)), "{p:?}: {got:?}");
                 assert!(got.timer.is_none_or(|t| s.iter().any(|s| within(t, s.area))), "{p:?}: {got:?}");
-                assert!(places(Some(p), s, true).timer.is_some());
+                assert!(places(Some(p), s, true, 1.0).timer.is_some());
             }
-            assert_eq!(places(None, s, false), Places { scale: 1, ..Default::default() });
-            assert!(places(None, s, true).timer.is_some());
+            assert_eq!(places(None, s, false, 1.0), Places { scale: 1, ..Default::default() });
+            assert!(places(None, s, true, 1.0).timer.is_some());
         }
         // around an area, with the time above it
-        let got = places(Some((400, 300, 640, 480)), &one, false);
+        let got = places(Some((400, 300, 640, 480)), &one, false, 1.0);
         assert_eq!((got.frame.len(), got.timer), (4, Some((394, 262, 92, 28))));
         // the whole of one screen: no frame, and the time on the other
-        let got = places(Some((0, 0, 1920, 1080)), &two, false);
+        let got = places(Some((0, 0, 1920, 1080)), &two, false, 1.0);
         assert!(got.frame.is_empty() && got.timer.is_some_and(|t| t.0 > 1920));
-        assert_eq!(places(Some((0, 0, 1920, 1080)), &one, false).timer, None);
+        assert_eq!(places(Some((0, 0, 1920, 1080)), &one, false, 1.0).timer, None);
         // large screens: twice the size
-        assert_eq!(places(Some((400, 300, 640, 480)), &[screen((0, 0, 3840, 2160), true)], false).scale, 2);
+        assert_eq!(places(Some((400, 300, 640, 480)), &[screen((0, 0, 3840, 2160), true)], false, 1.0).scale, 2);
+        assert_eq!([1.0, 1.25, 1.5, 2.0, 3.0].map(|big| places(Some((400, 300, 640, 480)), &one, false, big).scale), [1, 2, 2, 2, 3]);
     }
 
     #[test]

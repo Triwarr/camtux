@@ -143,6 +143,12 @@ pub fn windows() -> Vec<MacWindow> {
     v.into_iter().filter(|w| w.1 != me).map(|w| w.0).collect()
 }
 
+/// Is a window of CamTux to be seen, other than the frame and the timer (which
+/// are above the ordinary ones)?
+pub fn own_window_shown() -> bool {
+    window_list(true).iter().any(|w| w.1 == std::process::id() as i32)
+}
+
 /// The program that window belongs to comes to the front, with it.
 pub fn raise_window(id: u64) {
     let Some(pid) = [true, false].into_iter().flat_map(window_list).find(|w| w.0.0 == id).map(|w| w.1) else { return };

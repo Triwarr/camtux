@@ -1406,7 +1406,9 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
                 c.args(&enc.before).args(["-f", "x11grab", "-draw_mouse", if layer { "0" } else { "1" }, "-framerate", &fps.to_string()])
                     .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                     .args(["-i", &format!("{display}+{x},{y}")])
-                    .args(["-vf", &enc.filter()])
+                    // (when it was held up, x11grab catches up with a burst of
+                    // pictures of the same moment: they only cost time)
+                    .args(["-vf", &format!("select='isnan(prev_selected_t)+gte(t-prev_selected_t,{:.4})',{}", 0.4 / fps as f64, enc.filter())])
                     .args(&enc.args)
                     .args(["-flush_packets", "1", "-movflags", mp4_flags()])
                     .arg(out);
@@ -1626,6 +1628,15 @@ impl Recording {
         // (should CamTux end now, that is known)
         self.noted = None;
         self.note_times();
+    }
+
+    /// It begins at that moment, if it was to begin earlier.
+    pub fn go_not_before(&mut self, at: Instant) -> bool {
+        let later = self.go.is_some_and(|g| g < at);
+        if later {
+            self.go(at);
+        }
+        later
     }
 
     fn begins(&self, first: Instant) -> f64 {

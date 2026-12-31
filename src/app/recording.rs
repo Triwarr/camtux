@@ -48,10 +48,37 @@ const ON_SCREEN: &str = if cfg!(windows) {
     "A red frame around the area, and how long you have been recording. Neither is in the video: they are next to what you record. Recording all of your only screen? Then the time is in the taskbar."
 };
 
+/// So long a window that is minimised can still be seen on its way.
+const SHRINKS: std::time::Duration = std::time::Duration::from_millis(350);
+
 /// The last one is still being put away.
 const SOON: &str = "Starting in a moment… (Esc: rather not)";
 
 const WINDOW_GONE: &str = "The window you chose to record isn't there any more. Choose another one in the recording window.";
+
+const WINDOW_STAYS: &str = "The window you chose to record didn't come out of the taskbar. Open it, and start again.";
+
+const WINDOW_MOVED: &str = "The window was moved: counting once more";
+
+/// A window that was chosen to be recorded.
+pub(super) struct OneWindow {
+    pub(super) id: u64,
+    pub(super) title: String,
+    /// What is recorded of the screen: where it is, or was when it began.
+    pub(super) part: crate::windows::Part,
+    /// It was brought out of the taskbar just now.
+    brought: bool,
+    looked: Instant,
+    /// It counted once more already, because the window was moved.
+    moved: bool,
+}
+
+#[cfg(test)]
+impl OneWindow {
+    pub(super) fn at(id: u64, part: crate::windows::Part) -> Self {
+        Self { id, title: "A window".into(), part, brought: false, looked: Instant::now(), moved: false }
+    }
+}
 
 const NOT_AGAIN: &str = "No new recording, then";
 
@@ -61,6 +88,16 @@ const NOT_AGAIN: &str = "No new recording, then";
 /// (Without the screen nothing of it can be seen.)
 fn before(goes: bool, screen: bool) -> std::time::Duration {
     std::time::Duration::from_millis(if !screen { 0 } else if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 500 })
+}
+
+/// What can be recorded of that window, where it is now.
+fn place_of(id: u64) -> Result<crate::windows::Part, &'static str> {
+    let w = crate::windows::find(id).ok_or(WINDOW_GONE)?;
+    let screens: Vec<_> = crate::system::screens().iter().map(|s| s.area).collect();
+    let part = crate::windows::recordable(w.area, &screens).filter(|_| !w.away).ok_or(WINDOW_STAYS)?;
+    #[cfg(target_os = "macos")]
+    let part = super::area::on_one_screen(part, &screens);
+    Ok(part)
 }
 
 /// A title that fits in a list.
@@ -87,7 +124,10 @@ impl App {
         self.want_devices = true;
         self.screens = if record::is_wayland() { vec![] } else { crate::system::screens() };
         self.rec_dialog = true;
-        record::prepare(&self.rec_settings);
+        if let Some(w) = &mut self.rec_window {
+            w.moved = false;
+        }
+        record::prepare(&self.to_record());
         #[cfg(target_os = "macos")]
         crate::mac::ask_early();
     }
@@ -150,30 +190,31 @@ impl App {
         if std::env::var_os("CAMTUX_REC_TEST").is_some()
             && let Ok(t) = std::env::var("CAMTUX_TRY_WINDOW")
         {
-            self.rec_window = crate::windows::all().into_iter().find(|w| w.title.contains(&t));
-            crate::log::note(format!("the window to record: {:?}", self.rec_window));
+            let found = crate::windows::all().into_iter().find(|w| w.title.contains(&t));
+            crate::log::note(format!("the window to record: {found:?}"));
+            self.rec_window = found.map(|w| OneWindow { id: w.id, title: w.title, part: w.area, brought: false, looked: Instant::now(), moved: false });
         }
         let mut moment = std::time::Duration::ZERO;
         if self.rec_settings.record_screen
-            && let Some(id) = self.rec_window.as_ref().map(|w| w.id)
+            && let Some(w) = &mut self.rec_window
         {
-            let Some(w) = crate::windows::find(id) else {
-                self.rec_window = None;
-                self.error = Some(WINDOW_GONE.into());
-                self.rec_dialog = true;
-                self.restore_window = true;
-                return;
-            };
-            if w.away {
-                // (it takes a moment to come out of the taskbar)
-                crate::windows::raise(id);
-                self.rec_brought = true;
-                moment = std::time::Duration::from_millis(700);
+            w.brought = false;
+            let id = w.id;
+            match crate::windows::find(id) {
+                None => return self.no_window(WINDOW_GONE),
+                Some(now) if now.away => {
+                    // (it takes a moment to come out of the taskbar)
+                    crate::windows::raise(id);
+                    w.brought = true;
+                    moment = std::time::Duration::from_millis(700);
+                }
+                Some(_) => _ = self.follow_window(),
             }
-            self.follow_window();
         }
+        // (the recorder has the microphone to itself)
+        self.hearing = Default::default();
         self.rec_dialog = false;
-        record::prepare(&self.rec_settings);
+        record::prepare(&self.to_record());
         self.stop_playback();
         self.remember_settings();
         self.rec_troubles.clear();
@@ -188,22 +229,74 @@ impl App {
         self.rec_state = if asks { RecState::Starting } else { RecState::Countdown(Instant::now() + long) };
     }
 
-    /// The part of the screen that is recorded is where the chosen window is
-    /// now. (Until the recorders start: from then on it stays.)
-    fn follow_window(&mut self) {
-        let Some(w) = &mut self.rec_window else { return };
-        let screens: Vec<_> = crate::system::screens().iter().map(|s| s.area).collect();
-        let Some(now) = crate::windows::find(w.id).filter(|w| !w.away) else { return };
-        let Some((x, y, wide, high)) = crate::windows::recordable(now.area, &screens) else { return };
-        *w = now;
-        let region = record::Region::Area(x, y, wide, high);
-        if self.rec_settings.region != region {
-            self.rec_settings.region = region;
-            #[cfg(target_os = "macos")]
-            self.area_on_one_screen();
+    /// The settings with the place of the chosen window in them.
+    pub(super) fn to_record(&self) -> RecordSettings {
+        let mut s = self.rec_settings.clone();
+        if let Some(w) = &self.rec_window {
+            s.region = record::Region::Area(w.part.0, w.part.1, w.part.2, w.part.3);
+        }
+        s
+    }
+
+    /// See where the chosen window is now: that part of the screen is
+    /// recorded. (Until the recorders start: from then on it stays.)
+    fn follow_window(&mut self) -> Result<(), &'static str> {
+        let Some(w) = &mut self.rec_window else { return Ok(()) };
+        let part = place_of(w.id)?;
+        if w.part != part {
+            w.part = part;
             // (the frame is somewhere else now)
             self.marks = None;
         }
+        Ok(())
+    }
+
+    /// The chosen window can't be recorded: say why, and let choose again.
+    fn no_window(&mut self, why: &str) {
+        if why == WINDOW_GONE {
+            self.rec_window = None;
+        }
+        self.error = Some(why.into());
+        self.rec_dialog = true;
+        self.restore_window = true;
+    }
+
+    /// The recorders are about to start (`false`), or to begin (`true`): the
+    /// chosen window has to be there, and still in its place.
+    fn window_ready(&mut self, runs: bool) -> bool {
+        let Some(w) = self.rec_window.as_mut().filter(|_| self.rec_settings.record_screen) else { return true };
+        if !runs {
+            // (when it came out of the taskbar it lies on the countdown)
+            self.restore_window |= std::mem::take(&mut w.brought);
+            if let Err(why) = self.follow_window() {
+                self.call_off();
+                self.no_window(why);
+                return false;
+            }
+            return true;
+        }
+        let again = match place_of(w.id) {
+            // (one that never stands still is recorded where it was)
+            Ok(p) if p == w.part || w.moved => {
+                w.moved = false;
+                return true;
+            }
+            Ok(_) => {
+                w.moved = true;
+                true
+            }
+            Err(why) => {
+                self.call_off();
+                self.no_window(why);
+                false
+            }
+        };
+        if again {
+            self.call_off();
+            self.begin_recording();
+            self.status = WINDOW_MOVED.into();
+        }
+        false
     }
 
     /// The windows to choose from, looked up again now and then.
@@ -219,14 +312,16 @@ impl App {
         ui.label(RichText::new("One window").small().weak());
         let chosen = self.rec_window.as_ref().map(|w| w.id);
         let mut new = None;
+        let screens: Vec<_> = self.screens.iter().map(|s| s.area).collect();
         for w in &self.windows.0 {
             if ui.selectable_label(chosen == Some(w.id), short(&w.title)).on_hover_text(&w.title).clicked() {
                 new = Some(w.clone());
             }
         }
-        if new.is_some() {
-            self.rec_window = new;
-            self.follow_window();
+        if let Some(w) = new
+            && let Some(part) = crate::windows::recordable(w.area, &screens)
+        {
+            self.rec_window = Some(OneWindow { id: w.id, title: w.title, part, brought: false, looked: Instant::now(), moved: false });
         }
     }
 
@@ -275,8 +370,17 @@ impl App {
         {
             crate::windows::raise(w.id);
         }
+        self.rec_clear = None;
         if goes {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            // (a busy computer takes longer than planned: then it begins later)
+            let (tx, rx) = channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::windows::wait_until_gone(std::time::Duration::from_secs(6)));
+                ctx.request_repaint();
+            });
+            self.rec_clear = Some(rx);
         } else if !self.rec_troubles.is_empty() {
             // something was asked for that isn't being recorded: say so now,
             // not afterwards
@@ -311,7 +415,7 @@ impl App {
             crate::mac::note_layout();
         }
         let (tx, rx) = channel();
-        let s = self.rec_settings.clone();
+        let s = self.to_record();
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record::start(&s).map_err(|e| format!("{e:#}")))).unwrap_or_else(|_| Err("internal error".into()));
             let _ = tx.send(r);
@@ -375,7 +479,10 @@ impl App {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(if goes { 350 } else { 0 }));
+            if goes {
+                crate::windows::wait_until_gone(std::time::Duration::from_secs(3));
+                std::thread::sleep(SHRINKS);
+            }
             r.resume();
             let _ = tx.send(Ok(*r));
             ctx.request_repaint();
@@ -527,16 +634,14 @@ impl App {
         }
         if self.rec_at.is_some_and(|t| Instant::now() >= t) {
             self.rec_at = None;
-            if self.rec_window.is_some() && self.rec_settings.record_screen {
-                self.follow_window();
-                // (when it came out of the taskbar it lies on the countdown)
-                self.restore_window |= std::mem::take(&mut self.rec_brought);
+            if self.window_ready(false) {
+                self.launch_recorder();
             }
-            self.launch_recorder();
         }
         if let RecState::Countdown(until) = self.rec_state {
             if Instant::now() + before(self.rec_settings.minimize, self.rec_settings.record_screen) >= until
                 && self.rec_ready.as_mut().is_some_and(|r| r.runs())
+                && self.window_ready(true)
                 && let Some(r) = self.rec_ready.take()
             {
                 self.go(r, until, ctx);
@@ -676,7 +781,17 @@ impl App {
         if matches!(self.rec_state, RecState::Stopping) || self.importing > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        self.sync_marks();
+        if let RecState::Recording(r) = &mut self.rec_state
+            && let Some(t) = self.rec_clear.as_ref().and_then(|rx| rx.try_recv().ok())
+        {
+            self.rec_clear = None;
+            if let Some(t) = t
+                && r.go_not_before(t + SHRINKS)
+            {
+                crate::log::note("CamTux's window took long to go: the recording begins after it");
+            }
+        }
+        self.sync_marks(ctx.pixels_per_point() / ctx.zoom_factor());
         self.sync_hearing(ctx);
         // a recording has the processor to itself
         crate::proxy::hold(!matches!(self.rec_state, RecState::Idle));
@@ -688,14 +803,16 @@ impl App {
     }
 
     /// The frame and the timer on the screen come and go with a recording.
-    fn sync_marks(&mut self) {
+    /// `big`: how much larger than on an ordinary screen things are here.
+    fn sync_marks(&mut self, big: f32) {
         use crate::marks::{Marks, Time};
         let on = matches!(self.rec_state, RecState::Countdown(_) | RecState::Recording(_) | RecState::Resuming);
         if !on || !self.rec_settings.marks || !self.rec_settings.record_screen || cfg!(test) {
             self.marks = None;
             return;
         }
-        let marks = self.marks.get_or_insert_with(|| Marks::show(self.rec_settings.region.area()));
+        let part = self.to_record().region.area();
+        let marks = self.marks.get_or_insert_with(|| Marks::show(part, big));
         if let (Some(m), RecState::Recording(r)) = (marks, &self.rec_state) {
             m.tell((!r.waits() || r.shown_length().as_secs() > 0).then(|| Time { secs: r.shown_length().as_secs(), paused: r.paused() }));
         }
@@ -899,6 +1016,16 @@ impl App {
         for m in added {
             self.spawn_assets(m);
         }
+        // the recorders don't stop in the same instant: what is heard after the
+        // last picture would be heard with a black screen
+        let end = |c: &&Clip| c.link == link && screens.contains(&c.id);
+        if let Some(e) = self.project.tracks.iter().flat_map(|t| &t.clips).filter(end).map(|c| c.end()).reduce(f64::max) {
+            for c in self.project.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.link == link && !screens.contains(&c.id)) {
+                if c.start + 0.05 < e && (e..e + 0.6).contains(&c.end()) {
+                    c.duration = e - c.start;
+                }
+            }
+        }
         for t in &mut self.project.tracks {
             t.sort();
         }
@@ -916,13 +1043,11 @@ impl App {
     pub(super) fn record_dialog_ui(&mut self, ui: &mut egui::Ui) {
         let dialog = self.plain_dialog("Where to save recordings");
         let wayland = record::is_wayland();
-        egui::Grid::new("rec").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        // (a table keeps the heights its rows once had: another one for each kind)
+        let kind = (self.rec_window.is_some(), matches!(self.rec_settings.region, record::Region::Area(..)), self.area_shot.is_some());
+        egui::Grid::new(("rec", kind)).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Preset");
-            let was = self.rec_settings.region;
             ui.vertical(|ui| self.presets_ui(ui));
-            if self.rec_settings.region != was {
-                self.rec_window = None;
-            }
             ui.end_row();
             ui.label("Screen");
             ui.vertical(|ui| {
@@ -949,38 +1074,37 @@ impl App {
                         Region::All => "All screens together".into(),
                         Region::Area(..) => "An area".into(),
                     };
-                    let before = self.rec_settings.region;
-                    let cur = self.rec_window.as_ref().map_or_else(|| name(before), |w| short(&w.title));
-                    egui::ComboBox::from_id_salt("region").width(260.0).height(360.0).selected_text(cur).show_ui(ui, |ui| {
-                        for i in 0..self.screens.len().max(1) {
-                            ui.selectable_value(&mut self.rec_settings.region, Region::Screen(i), name(Region::Screen(i)));
-                        }
+                    let now = self.rec_settings.region;
+                    let one = self.rec_window.as_ref().map(|w| (short(&w.title), w.part));
+                    egui::ComboBox::from_id_salt("region").width(260.0).height(360.0).selected_text(one.as_ref().map_or_else(|| name(now), |w| w.0.clone())).show_ui(ui, |ui| {
                         // (on a Mac each screen is recorded by itself)
-                        if self.screens.len() > 1 && !cfg!(target_os = "macos") {
-                            ui.selectable_value(&mut self.rec_settings.region, Region::All, name(Region::All));
+                        let all = self.screens.len() > 1 && !cfg!(target_os = "macos");
+                        for r in (0..self.screens.len().max(1)).map(Region::Screen).chain(all.then_some(Region::All)) {
+                            if ui.selectable_label(one.is_none() && now == r, name(r)).clicked() {
+                                (self.rec_settings.region, self.rec_window) = (r, None);
+                            }
                         }
-                        if self.rec_settings.region != before {
+                        let area = matches!(now, Region::Area(..));
+                        if ui.selectable_label(one.is_none() && area, "An area").clicked() {
                             self.rec_window = None;
-                        }
-                        let area = matches!(self.rec_settings.region, Region::Area(..));
-                        let picked = ui.selectable_label(area && self.rec_window.is_none(), "An area").clicked();
-                        if picked {
-                            // (where that window is, is a good beginning)
-                            self.rec_window = None;
-                        }
-                        if picked && !area {
-                            let (x, y) = self.screens.first().map(|s| (s.area.0, s.area.1)).unwrap_or((0, 0));
-                            let (w, h) = self.screens.iter().find(|s| (s.area.0, s.area.1) == (x, y)).map_or((1280, 720), |s| (s.area.2.min(1280), s.area.3.min(720)));
-                            self.rec_settings.region = Region::Area(x, y, w & !1, h & !1);
+                            if let Some((_, (x, y, w, h))) = one {
+                                // (where that window is, is a good beginning)
+                                self.rec_settings.region = Region::Area(x, y, w, h);
+                            } else if !area {
+                                let (x, y) = self.screens.first().map(|s| (s.area.0, s.area.1)).unwrap_or((0, 0));
+                                let (w, h) = self.screens.iter().find(|s| (s.area.0, s.area.1) == (x, y)).map_or((1280, 720), |s| (s.area.2.min(1280), s.area.3.min(720)));
+                                self.rec_settings.region = Region::Area(x, y, w & !1, h & !1);
+                            }
                         }
                         self.windows_ui(ui);
                     });
-                    if self.rec_window.is_some() {
-                        if self.windows.1.is_none_or(|t| t.elapsed().as_millis() > 500) {
-                            self.windows.1 = Some(Instant::now());
-                            self.follow_window();
+                    if let Some(w) = &mut self.rec_window {
+                        if w.looked.elapsed().as_millis() > 500 {
+                            w.looked = Instant::now();
+                            // (whether it is still there is asked when it begins)
+                            let _ = self.follow_window();
                         }
-                        let size = if let Region::Area(_, _, w, h) = self.rec_settings.region { format!("{w} × {h}. ") } else { String::new() };
+                        let size = self.rec_window.as_ref().map(|w| format!("{} × {}. ", w.part.2, w.part.3)).unwrap_or_default();
                         ui.set_max_width(260.0);
                         ui.label(RichText::new(format!("{size}It comes to the front when the recording begins. Leave it in its place then: that part of the screen is recorded.")).small().weak());
                     } else {

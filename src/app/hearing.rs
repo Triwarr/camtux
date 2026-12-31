@@ -17,6 +17,8 @@ const TOO_LOUD: f32 = 0.95;
 #[derive(Default)]
 pub(super) struct Hearing {
     ear: Option<Ear>,
+    /// It is being started. (Not on the window's thread: that can take long.)
+    soon: Option<Receiver<Option<Ear>>>,
     /// Which microphone that is, and since when.
     of: Option<(String, Instant)>,
     /// How far the bar is (0..1), and when it was last moved.
@@ -25,8 +27,9 @@ pub(super) struct Hearing {
     /// When something was heard last, and when it was too loud.
     heard: Option<Instant>,
     loud: Option<Instant>,
-    /// It gave up: try again then.
+    /// It gave up: try again then, and how often that was.
     again: Option<Instant>,
+    tries: u32,
     came: bool,
 }
 
@@ -56,9 +59,9 @@ impl Hearing {
         let (_, since) = self.of.as_ref()?;
         let long = |t: Instant| now.saturating_duration_since(t);
         if self.loud.is_some_and(|t| long(t) < Duration::from_secs(2)) {
-            return Some("Too loud: move back a little, or turn the microphone down.");
+            return Some("Too loud: move back, or turn it down.");
         }
-        (long(self.heard.unwrap_or(*since)) > PATIENCE).then_some("Nothing is heard. Is it switched off or muted, or is it another one?")
+        (long(self.heard.unwrap_or(*since)) > PATIENCE).then_some("Nothing is heard. Muted, or another one?")
     }
 
     pub(super) fn ui(&self, ui: &mut egui::Ui) {
@@ -87,10 +90,28 @@ impl Hearing {
     }
 }
 
+fn listen(mic: &str, ctx: &egui::Context) -> Receiver<Option<Ear>> {
+    let (tx, rx) = channel();
+    let (mic, ctx) = (mic.to_string(), ctx.clone());
+    let start = move || {
+        let _ = tx.send(Ear::listen(&mic));
+        ctx.request_repaint();
+    };
+    // (Linux ends a helper together with the thread that started it, and is
+    // quick at starting one)
+    if cfg!(target_os = "linux") {
+        start();
+    } else {
+        std::thread::spawn(start);
+    }
+    rx
+}
+
 impl App {
     /// Listen as long as the recording window is open.
     pub(super) fn sync_hearing(&mut self, ctx: &egui::Context) {
-        let mic = self.rec_settings.mic.as_ref().filter(|_| self.rec_dialog && !self.recording_busy() && !cfg!(test));
+        let away = ctx.input(|i| i.viewport().minimized) == Some(true);
+        let mic = self.rec_settings.mic.as_ref().filter(|_| self.rec_dialog && !self.recording_busy() && !away && !cfg!(test));
         let h = &mut self.hearing;
         let Some(mic) = mic else {
             if h.of.is_some() {
@@ -100,15 +121,23 @@ impl App {
         };
         let now = Instant::now();
         if h.of.as_ref().is_none_or(|(m, _)| m != mic) {
-            *h = Hearing { of: Some((mic.clone(), now)), ear: Ear::listen(mic), ..Default::default() };
+            *h = Hearing { of: Some((mic.clone(), now)), soon: Some(listen(mic, ctx)), ..Default::default() };
+        }
+        if let Some(e) = h.soon.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (h.ear, h.soon) = (e, None);
         }
         if h.ear.as_mut().is_some_and(|e| e.over()) {
             // (unplugged, or taken by another program)
             h.ear = None;
         }
-        if h.ear.is_none() && *h.again.get_or_insert(now + Duration::from_secs(2)) <= now {
-            h.again = None;
-            h.ear = Ear::listen(mic);
+        if h.ear.is_none() && h.soon.is_none() {
+            // (after 2, 4, 8 … seconds)
+            let wait = Duration::from_secs(2 << h.tries.min(4));
+            if *h.again.get_or_insert(now + wait) <= now {
+                h.again = None;
+                h.tries += 1;
+                h.soon = Some(listen(mic, ctx));
+            }
         }
         let level = h.ear.as_ref().and_then(|e| e.level());
         h.note(level, now);

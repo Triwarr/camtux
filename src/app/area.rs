@@ -65,7 +65,7 @@ fn sized((x, y, w, h): Part, (nw, nh): (u32, u32), all: Part) -> Part {
 /// The area as it can be recorded on a Mac: all of it on the screen that has
 /// most of it.
 #[cfg(any(test, target_os = "macos"))]
-fn on_one_screen(p: Part, screens: &[Part]) -> Part {
+pub(super) fn on_one_screen(p: Part, screens: &[Part]) -> Part {
     let shared = |s: &&Part| {
         let over = |a: i32, al: u32, b: i32, bl: u32| ((a + al as i32).min(b + bl as i32) - a.max(b)).max(0) as i64;
         over(p.0, p.2, s.0, s.2) * over(p.1, p.3, s.1, s.3)

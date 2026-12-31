@@ -317,8 +317,10 @@ impl App {
         }
     }
 
-    fn use_preset(&mut self, name: &str) {
+    pub(super) fn use_preset(&mut self, name: &str) {
         if self.rec_presets.apply(name, &mut self.rec_settings) {
+            // (it says what is recorded)
+            self.rec_window = None;
             record::prepare(&self.rec_settings);
         }
     }
