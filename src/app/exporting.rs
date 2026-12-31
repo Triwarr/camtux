@@ -342,6 +342,8 @@ impl App {
         }) && self.project.duration() > 0.0;
         // (as it was the last time, if that still makes sense)
         self.export_naming = None;
+        // (they may have been changed since)
+        self.others.clear();
         let mut last = self.last_export.clone();
         if let Some(d) = &mut last {
             // (an older CamTux noted some things differently)

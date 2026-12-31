@@ -306,7 +306,7 @@ impl App {
             // (once more: rather not)
             RecState::Idle if self.recording_busy() => {
                 self.rec_again ^= true;
-                self.status = if self.rec_again { SOON } else { "Recording cancelled" }.into();
+                self.status = if self.rec_again { SOON } else { "No new recording, then" }.into();
             }
             RecState::Idle => self.begin_recording(),
             RecState::Stopping => self.rec_again ^= true,
@@ -643,8 +643,6 @@ impl App {
         self.rec_done = Some(rx);
     }
 
-    /// Put a recording on the timeline: everything at once, lined up, as one
-    /// step to undo, and belonging together.
     /// Nothing came of a recording: what went wrong belongs to this one, not to
     /// the next.
     fn why_nothing(&mut self) {
@@ -654,6 +652,8 @@ impl App {
         }
     }
 
+    /// Put a recording on the timeline: everything at once, lined up, as one
+    /// step to undo, and belonging together.
     pub(super) fn place_recording(&mut self, a: Arrived) {
         use record::Source;
         let mut takes = vec![];
