@@ -33,6 +33,20 @@ In the recording window, choose **What › An area**, then **Choose on the scree
 </details>
 
 <details>
+<summary><b>How do I record only one window?</b></summary>
+
+In the recording window, click **What** and choose it under **One window**. Leave it in its place while you record. More: [Record your screen](2-record/screen.md)
+
+</details>
+
+<details>
+<summary><b>Is the red frame in my video?</b></summary>
+
+No, and neither is the time beside it: both are next to what you record. You can switch them off. More: [Record your screen](2-record/screen.md)
+
+</details>
+
+<details>
 <summary><b>Do I have to set everything again for each recording?</b></summary>
 
 No. CamTux remembers what you used last, and you can keep several settings as presets. More: [Record your screen](2-record/screen.md)
@@ -105,7 +119,7 @@ Yes: **File › Settings… › Keyboard shortcuts**. More: [Settings](8-help/se
 <details>
 <summary><b>Why is there no sound in my recording?</b></summary>
 
-Usually the wrong microphone is chosen, or the system doesn't let CamTux use it. See [Microphone, computer sound and camera](2-record/voice-sound-camera.md)
+Usually the wrong microphone is chosen, or the system doesn't let CamTux use it. Open **Record** and talk: the bar below **Microphone** has to move. See [Microphone, computer sound and camera](2-record/voice-sound-camera.md)
 
 </details>
 
