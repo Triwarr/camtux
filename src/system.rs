@@ -404,6 +404,25 @@ pub fn hotkey(pressed: impl Fn() + Send + Sync + 'static) -> Receiver<Hot> {
     rx
 }
 
+/// Which Windows: its version, and the build that tells them apart.
+#[cfg(windows)]
+pub fn windows_version() -> (u32, u32) {
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    // (the usual question gets an old answer from Windows)
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
+    }
+    // SAFETY: plain data, with its size filled in as documented.
+    let v = unsafe {
+        let mut v: OSVERSIONINFOW = std::mem::zeroed();
+        v.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+        RtlGetVersion(&mut v);
+        v
+    };
+    (v.dwMajorVersion, v.dwBuildNumber)
+}
+
 /// Is there a program with this number? (Then it may be a CamTux that is
 /// writing something.)
 #[cfg(unix)]
