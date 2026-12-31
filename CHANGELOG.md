@@ -8,6 +8,10 @@
 - **A red frame around the area you record**, and **how long you have been recording**, on the screen. Neither is in the
   video: they are next to what you record. Is there no room, because all of your only screen is recorded? On Windows the
   time is shown all the same and kept out of the video, elsewhere it is in the taskbar
+- **Record one window:** choose it from the list under *What*. It comes to the front when the recording begins, also out
+  of the taskbar, and CamTux records the place where it is then
+- **How loud is my microphone?** A bar in the recording window shows it before you begin, and CamTux says so when
+  nothing is heard or it is too loud. Nothing of it is kept
 
 **Better and fixed**
 - **Vertical, filled:** an upright photo fills the picture, too, like an upright video already did

@@ -6,8 +6,8 @@
 
 <img src="../images/record-window.png" alt="The New recording window with numbers" width="432">
 
-2. **What** (1): choose a screen, or **An area** to record only a part. How that works is under **Record a part of the screen** below.
-3. Choose what else to record: your **microphone** (2), the **sound of the computer** (3), and your **camera** (4).
+2. **What** (1): choose a screen, one **window**, or **An area**. More about the last two is below.
+3. Choose what else to record: your **microphone** (2; say something, and the bar shows how loud you are), the **sound of the computer** (3), and your **camera** (4).
 4. **Countdown** (5) is the time you have before it starts.
    Begin a moment after it is gone: everything is recorded from then on. **Esc** cancels.
 5. Click **Start recording** (6).
@@ -21,6 +21,26 @@ in them. Think of that when you give such a file to someone; an export doesn't h
 
 > [!NOTE]
 > **Linux with Wayland:** your desktop asks which screen or window CamTux may record. The shortcut doesn't work there by itself: see [Start, pause and stop from any program](shortcut.md).
+
+## While it records
+
+A **red frame** shows which part of the screen is recorded, and beside it you see **how long** you have been recording. Neither is in the video.
+
+<img src="../images/one-window.png" alt="A window with a red frame around it, and the time above it" width="600">
+
+- You record all of your only screen? Then there is no room beside it. On Windows you see the time anyway (from Windows 10, version 2004 on), elsewhere it is in the taskbar.
+- You don't want it? Switch off **On screen: Red frame and timer** in the recording window.
+- On Linux with Wayland a program can't put anything over the others, so there is no frame and no time.
+
+## Record one window
+
+1. Open the window you want to record.
+2. In the recording window, click **What** and choose it from the list under **One window**.
+3. Click **Start recording**. The window comes to the front by itself, also out of the taskbar.
+
+CamTux records the place where the window is when it begins. So leave it there, keep its size, and don't put other windows over it.
+
+On Linux with Wayland your desktop asks which window you mean, after you click **Start recording**.
 
 ## Record a part of the screen
 

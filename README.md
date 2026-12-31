@@ -27,7 +27,7 @@ clean-room implementation: no code, assets or branding from TechSmith or any oth
 ## Highlights
 
 - **Record** the screen on Linux (Wayland or X11), Windows or a Mac, together with the microphone,
-  system audio and webcam. Choose the area on the screen itself, keep your settings as presets,
+  system audio and webcam. Choose a screen, a window or an area, see how loud your microphone is, keep your settings as presets,
   pause whenever you like, and show the shortcuts you press. Each source gets its own track, ready to edit.
 - **Edit** on a multi-track timeline: trim, split, ripple-cut, speed, freeze frames,
   markers, undo, autosave and crash recovery. Drop a clip between two others, or change many at once.
@@ -89,7 +89,7 @@ projects. CamTux never sends anything by itself.
   </tr>
   <tr>
     <td><img src="docs/shots/audio.png" alt="Audio panel"><br><b>Audio</b>: speed, auto-duck, silence removal, separate audio</td>
-    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: presets, screen or area, mic, system audio, webcam, keyboard shortcuts, pause</td>
+    <td><img src="docs/shots/record.png" alt="New recording dialog" width="70%"><br><b>Recording</b>: presets, screen, window or area, microphone level, system audio, webcam, keyboard shortcuts, pause</td>
   </tr>
   <tr>
     <td><img src="docs/guide/images/area.png" alt="Choosing the area to record on the screen itself"><br><b>Area</b>: draw it on the screen, move it, pull its edges, or choose a size</td>
@@ -105,6 +105,9 @@ is original (clean room), and only open formats are used (.cube LUTs, SRT, ffmpe
 **Recording**
 - **Recording presets**: all settings under a name, to choose or start with one click
 - An area is drawn, moved and resized on the screen itself, or on a small picture of it
+- **One window**: chosen from a list, brought to the front, and recorded where it is
+- **A red frame and a timer on the screen** while it records, and neither in the video (not on Wayland)
+- **The level of your microphone** before you begin, with a word when nothing is heard or it is too loud
 - Large screens (4K) are encoded by the graphics card where possible. On Windows CamTux tries out several ways on your
   computer and takes the quickest; with Intel and AMD graphics the pictures then never have to leave the card
 - Screen capture on **Wayland** (xdg-desktop-portal ScreenCast + PipeWire), **X11**, **Windows** and **Mac** (one screen, all of them, or a part that you draw on a picture of the screen; a Mac records one screen or a part of it)
@@ -279,6 +282,7 @@ double-click a point to remove it.
 | `color.rs` | .cube 3D LUT parser + trilinear lookup, scope statistics |
 | `extras.rs` | Markers/chapters, captions + SRT + Whisper, auto-duck, freeze frame, clipboard, autosave, recents |
 | `record.rs` | Recorders (portal + PipeWire + GStreamer on Wayland, x11grab on X11, PulseAudio, V4L2) |
+| `marks.rs`, `windows.rs` | The red frame and the timer on the screen; the windows of other programs |
 | `record_screen.rs` | How a screen is encoded while it is recorded: the processor, or the graphics card for large ones, and trying out which way is quicker |
 | `record_pause.rs` | Pausing: the clock that stands still, and joining the pieces |
 | `keys.rs` | Keyboard shortcuts: noting them (and only them), and showing them |
