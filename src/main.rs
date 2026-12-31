@@ -49,6 +49,7 @@ mod timeline;
 mod transitions;
 mod update;
 mod warm;
+mod windows;
 #[cfg(target_os = "linux")]
 mod wayland_dnd;
 

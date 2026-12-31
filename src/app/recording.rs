@@ -51,6 +51,8 @@ const ON_SCREEN: &str = if cfg!(windows) {
 /// The last one is still being put away.
 const SOON: &str = "Starting in a moment… (Esc: rather not)";
 
+const WINDOW_GONE: &str = "The window you chose to record isn't there any more. Choose another one in the recording window.";
+
 const NOT_AGAIN: &str = "No new recording, then";
 
 /// So long before the recording begins the countdown is gone, and CamTux's
@@ -59,6 +61,12 @@ const NOT_AGAIN: &str = "No new recording, then";
 /// (Without the screen nothing of it can be seen.)
 fn before(goes: bool, screen: bool) -> std::time::Duration {
     std::time::Duration::from_millis(if !screen { 0 } else if !goes { 200 } else if cfg!(target_os = "macos") { 650 } else { 500 })
+}
+
+/// A title that fits in a list.
+fn short(title: &str) -> String {
+    let one = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= 48 { one } else { format!("{}…", one.chars().take(46).collect::<String>().trim_end()) }
 }
 
 impl App {
@@ -138,6 +146,32 @@ impl App {
                 return;
             }
         }
+        // (for packaging/try-record.py: the window with this in its title)
+        if std::env::var_os("CAMTUX_REC_TEST").is_some()
+            && let Ok(t) = std::env::var("CAMTUX_TRY_WINDOW")
+        {
+            self.rec_window = crate::windows::all().into_iter().find(|w| w.title.contains(&t));
+            crate::log::note(format!("the window to record: {:?}", self.rec_window));
+        }
+        let mut moment = std::time::Duration::ZERO;
+        if self.rec_settings.record_screen
+            && let Some(id) = self.rec_window.as_ref().map(|w| w.id)
+        {
+            let Some(w) = crate::windows::find(id) else {
+                self.rec_window = None;
+                self.error = Some(WINDOW_GONE.into());
+                self.rec_dialog = true;
+                self.restore_window = true;
+                return;
+            };
+            if w.away {
+                // (it takes a moment to come out of the taskbar)
+                crate::windows::raise(id);
+                self.rec_brought = true;
+                moment = std::time::Duration::from_millis(700);
+            }
+            self.follow_window();
+        }
         self.rec_dialog = false;
         record::prepare(&self.rec_settings);
         self.stop_playback();
@@ -147,11 +181,53 @@ impl App {
         // everything runs already when the countdown is over: a microphone can
         // take a second to wake up, and starting a program five. (On Wayland
         // the desktop asks its question first, and then it counts.)
-        let long = std::time::Duration::from_secs(self.rec_settings.countdown as u64);
+        let long = std::time::Duration::from_secs(self.rec_settings.countdown as u64).max(moment);
         let asks = record::is_wayland() && self.rec_settings.record_screen;
         self.rec_ready = None;
-        self.rec_at = Some(Instant::now() + if asks { Default::default() } else { long.saturating_sub(AHEAD) });
+        self.rec_at = Some(Instant::now() + if asks { Default::default() } else { long.saturating_sub(AHEAD).max(moment) });
         self.rec_state = if asks { RecState::Starting } else { RecState::Countdown(Instant::now() + long) };
+    }
+
+    /// The part of the screen that is recorded is where the chosen window is
+    /// now. (Until the recorders start: from then on it stays.)
+    fn follow_window(&mut self) {
+        let Some(w) = &mut self.rec_window else { return };
+        let screens: Vec<_> = crate::system::screens().iter().map(|s| s.area).collect();
+        let Some(now) = crate::windows::find(w.id).filter(|w| !w.away) else { return };
+        let Some((x, y, wide, high)) = crate::windows::recordable(now.area, &screens) else { return };
+        *w = now;
+        let region = record::Region::Area(x, y, wide, high);
+        if self.rec_settings.region != region {
+            self.rec_settings.region = region;
+            #[cfg(target_os = "macos")]
+            self.area_on_one_screen();
+            // (the frame is somewhere else now)
+            self.marks = None;
+        }
+    }
+
+    /// The windows to choose from, looked up again now and then.
+    fn windows_ui(&mut self, ui: &mut egui::Ui) {
+        if self.windows.1.is_none_or(|t| t.elapsed().as_millis() > 1500) {
+            self.windows = (crate::windows::all(), Some(Instant::now()));
+        }
+        ui.separator();
+        if self.windows.0.is_empty() {
+            ui.label(RichText::new("No other windows are open").small().weak());
+            return;
+        }
+        ui.label(RichText::new("One window").small().weak());
+        let chosen = self.rec_window.as_ref().map(|w| w.id);
+        let mut new = None;
+        for w in &self.windows.0 {
+            if ui.selectable_label(chosen == Some(w.id), short(&w.title)).on_hover_text(&w.title).clicked() {
+                new = Some(w.clone());
+            }
+        }
+        if new.is_some() {
+            self.rec_window = new;
+            self.follow_window();
+        }
     }
 
     /// The countdown is called off.
@@ -193,6 +269,12 @@ impl App {
         let late = if Instant::now() > until && goes { std::time::Duration::from_millis(200) } else { Default::default() };
         rec.go(until.max(Instant::now() + before(goes, screen) + late));
         self.rec_state = RecState::Recording(rec);
+        // (first, while CamTux still has the say about who is in front)
+        if screen
+            && let Some(w) = &self.rec_window
+        {
+            crate::windows::raise(w.id);
+        }
         if goes {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         } else if !self.rec_troubles.is_empty() {
@@ -282,6 +364,11 @@ impl App {
         crate::log::note("recording goes on");
         // the window goes first, so that it isn't in the recording
         let goes = self.rec_settings.minimize && self.rec_settings.record_screen;
+        if self.rec_settings.record_screen
+            && let Some(w) = &self.rec_window
+        {
+            crate::windows::raise(w.id);
+        }
         if goes {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -440,6 +527,11 @@ impl App {
         }
         if self.rec_at.is_some_and(|t| Instant::now() >= t) {
             self.rec_at = None;
+            if self.rec_window.is_some() && self.rec_settings.record_screen {
+                self.follow_window();
+                // (when it came out of the taskbar it lies on the countdown)
+                self.restore_window |= std::mem::take(&mut self.rec_brought);
+            }
             self.launch_recorder();
         }
         if let RecState::Countdown(until) = self.rec_state {
@@ -585,6 +677,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.sync_marks();
+        self.sync_hearing(ctx);
         // a recording has the processor to itself
         crate::proxy::hold(!matches!(self.rec_state, RecState::Idle));
         // …and so has a playback
@@ -825,7 +918,11 @@ impl App {
         let wayland = record::is_wayland();
         egui::Grid::new("rec").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Preset");
+            let was = self.rec_settings.region;
             ui.vertical(|ui| self.presets_ui(ui));
+            if self.rec_settings.region != was {
+                self.rec_window = None;
+            }
             ui.end_row();
             ui.label("Screen");
             ui.vertical(|ui| {
@@ -846,12 +943,15 @@ impl App {
                 ui.label("What");
                 ui.add_enabled_ui(screen_on, |ui| ui.vertical(|ui| {
                     use record::Region;
+                    let screens = self.screens.clone();
                     let name = |r: Region| match r {
-                        Region::Screen(n) => self.screens.get(n).or(self.screens.first()).map(|s| s.name.clone()).unwrap_or_else(|| "Whole screen".into()),
+                        Region::Screen(n) => screens.get(n).or(screens.first()).map(|s| s.name.clone()).unwrap_or_else(|| "Whole screen".into()),
                         Region::All => "All screens together".into(),
                         Region::Area(..) => "An area".into(),
                     };
-                    egui::ComboBox::from_id_salt("region").width(260.0).selected_text(name(self.rec_settings.region)).show_ui(ui, |ui| {
+                    let before = self.rec_settings.region;
+                    let cur = self.rec_window.as_ref().map_or_else(|| name(before), |w| short(&w.title));
+                    egui::ComboBox::from_id_salt("region").width(260.0).height(360.0).selected_text(cur).show_ui(ui, |ui| {
                         for i in 0..self.screens.len().max(1) {
                             ui.selectable_value(&mut self.rec_settings.region, Region::Screen(i), name(Region::Screen(i)));
                         }
@@ -859,14 +959,33 @@ impl App {
                         if self.screens.len() > 1 && !cfg!(target_os = "macos") {
                             ui.selectable_value(&mut self.rec_settings.region, Region::All, name(Region::All));
                         }
+                        if self.rec_settings.region != before {
+                            self.rec_window = None;
+                        }
                         let area = matches!(self.rec_settings.region, Region::Area(..));
-                        if ui.selectable_label(area, "An area").clicked() && !area {
+                        let picked = ui.selectable_label(area && self.rec_window.is_none(), "An area").clicked();
+                        if picked {
+                            // (where that window is, is a good beginning)
+                            self.rec_window = None;
+                        }
+                        if picked && !area {
                             let (x, y) = self.screens.first().map(|s| (s.area.0, s.area.1)).unwrap_or((0, 0));
                             let (w, h) = self.screens.iter().find(|s| (s.area.0, s.area.1) == (x, y)).map_or((1280, 720), |s| (s.area.2.min(1280), s.area.3.min(720)));
                             self.rec_settings.region = Region::Area(x, y, w & !1, h & !1);
                         }
+                        self.windows_ui(ui);
                     });
-                    self.area_ui(ui);
+                    if self.rec_window.is_some() {
+                        if self.windows.1.is_none_or(|t| t.elapsed().as_millis() > 500) {
+                            self.windows.1 = Some(Instant::now());
+                            self.follow_window();
+                        }
+                        let size = if let Region::Area(_, _, w, h) = self.rec_settings.region { format!("{w} × {h}. ") } else { String::new() };
+                        ui.set_max_width(260.0);
+                        ui.label(RichText::new(format!("{size}It comes to the front when the recording begins. Leave it in its place then: that part of the screen is recorded.")).small().weak());
+                    } else {
+                        self.area_ui(ui);
+                    }
                 }));
                 ui.end_row();
             }
@@ -885,11 +1004,14 @@ impl App {
                 .as_ref()
                 .and_then(|m| self.mics.iter().find(|x| &x.0 == m).map(|x| x.1.clone()).or(Some(m.clone())))
                 .unwrap_or_else(|| "Off".into());
-            egui::ComboBox::from_id_salt("mic").width(260.0).selected_text(cur).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.rec_settings.mic, None, "Off");
-                for (n, d) in &self.mics {
-                    ui.selectable_value(&mut self.rec_settings.mic, Some(n.clone()), d);
-                }
+            ui.vertical(|ui| {
+                egui::ComboBox::from_id_salt("mic").width(260.0).selected_text(cur).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.rec_settings.mic, None, "Off");
+                    for (n, d) in &self.mics {
+                        ui.selectable_value(&mut self.rec_settings.mic, Some(n.clone()), d);
+                    }
+                });
+                self.hearing.ui(ui);
             });
             ui.end_row();
             ui.label("System audio");

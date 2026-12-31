@@ -728,14 +728,16 @@ pub struct Monitor {
     asleep: Arc<AtomicBool>,
     /// Another microphone took over: when, and which.
     switched: Arc<std::sync::Mutex<Vec<(Instant, String)>>>,
+    /// The loudest since that was last asked (see [`Ear`]).
+    level: Arc<std::sync::Mutex<Option<f32>>>,
 }
 
 impl Monitor {
     fn of(child: &mut Child) -> Monitor {
-        let m = Monitor { first: Default::default(), clock: Default::default(), said: Default::default(), asleep: Default::default(), switched: Default::default() };
+        let m = Monitor { first: Default::default(), clock: Default::default(), said: Default::default(), asleep: Default::default(), switched: Default::default(), level: Default::default() };
         let Some(err) = child.stderr.take() else { return m };
         let (first, clock, said, switched) = (m.first.clone(), m.clock.clone(), m.said.clone(), m.switched.clone());
-        let asleep = m.asleep.clone();
+        let (asleep, level) = (m.asleep.clone(), m.level.clone());
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::BufReader::new(err).lines() {
@@ -751,6 +753,11 @@ impl Monitor {
                     }
                     continue;
                 };
+                if key == "level"
+                    && let (Ok(v), Ok(mut l)) = (v.trim().parse::<f32>(), level.lock())
+                {
+                    *l = Some(l.unwrap_or(0.0).max(v));
+                }
                 if key == "switched"
                     && let Ok(mut s) = switched.lock()
                 {
@@ -787,6 +794,48 @@ impl Monitor {
     pub fn switched(&self, began: Instant) -> Vec<String> {
         let all = self.switched.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
         all.into_iter().map(|(t, name)| format!("From {} on another microphone was used: {name}.", fmt_secs(t.saturating_duration_since(began).as_secs()))).collect()
+    }
+}
+
+/// Listens to a microphone, only to show how loud it is: nothing is written
+/// down. It ends with this.
+pub struct Ear {
+    child: Child,
+    heard: Monitor,
+}
+
+impl Ear {
+    /// None: this computer can't, or not now.
+    pub fn listen(mic: &str) -> Option<Ear> {
+        #[cfg(target_os = "linux")]
+        if !crate::sound_in::have_parec() {
+            return None;
+        }
+        // (never the one that makes macOS ask)
+        #[cfg(target_os = "macos")]
+        if crate::mac::undecided(crate::mac::Ask::Microphone) || !crate::mac::may(crate::mac::Ask::Microphone) {
+            return None;
+        }
+        let mut child = crate::system::spawn_tied(audio_cmd("mic", mic, Path::new(crate::sound_in::NOWHERE))).ok()?;
+        let heard = Monitor::of(&mut child);
+        Some(Ear { child, heard })
+    }
+
+    /// How loud it was since this was last asked (0..1). None: nothing came.
+    pub fn level(&self) -> Option<f32> {
+        self.heard.level.lock().ok()?.take()
+    }
+
+    pub fn over(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Ear {
+    fn drop(&mut self) {
+        // (it has nothing to finish)
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

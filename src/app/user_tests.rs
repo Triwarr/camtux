@@ -2234,3 +2234,21 @@ fn the_old_working_folder_is_remembered() {
     assert_eq!(s.folders_left(), [PathBuf::from("/two"), "/one".into()]);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The window that was to be recorded has been closed: it says so, and
+/// nothing begins.
+#[test]
+fn a_window_that_is_gone_is_not_recorded() {
+    let mut u = User::new();
+    let area = record::Region::Area(10, 20, 640, 480);
+    let gone = crate::windows::Window { id: u64::MAX, title: "Gone".into(), area: (10, 20, 640, 480), away: false };
+    (u.a.rec_window, u.a.rec_settings.region) = (Some(gone.clone()), area);
+    u.a.begin_recording();
+    assert!(matches!(u.a.rec_state, RecState::Idle) && u.a.rec_at.is_none() && u.a.rec_window.is_none());
+    assert!(u.a.rec_dialog && u.a.error.as_ref().is_some_and(|e| e.contains("isn't there any more")));
+    // without the screen it doesn't matter
+    u.a.error = None;
+    (u.a.rec_window, u.a.rec_settings.record_screen) = (Some(gone), false);
+    u.a.begin_recording();
+    assert!(matches!(u.a.rec_state, RecState::Countdown(_)) && u.a.error.is_none());
+}

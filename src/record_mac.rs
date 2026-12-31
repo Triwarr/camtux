@@ -271,6 +271,16 @@ mod tests {
         // 0.2 s of a tone after 0.3 s
         let beep = dir.join("beep.wav");
         assert!(crate::media::ffmpeg().args(["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,0.3,0.5),0.5*sin(2*PI*880*t),0)':s=48000:d=0.8"]).arg(&beep).status().unwrap().success());
+        // the bar in the recording window
+        {
+            let ear = crate::record::Ear::listen("default").expect("a microphone");
+            std::thread::sleep(Duration::from_millis(1500));
+            let quiet = ear.level();
+            let _ = crate::proc::command("afplay").arg(&beep).status();
+            let loud = ear.level();
+            eprintln!("REC level {quiet:?}, then {loud:?}");
+            assert!(loud.is_some_and(|l| l > 0.05 && l > quiet.unwrap_or(0.0)));
+        }
         let s = RecordSettings { mic: Some("default".into()), system_audio: true, countdown: 0, fps: 30, region: Region::Area(100, 0, 640, 360), out_root: dir.clone(), ..Default::default() };
         let t0 = Instant::now();
         let mut r = crate::record::start(&s).expect("start");

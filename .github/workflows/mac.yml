@@ -90,6 +90,14 @@ jobs:
           ok=$good
           screencapture -x shots/after-rec.png || true
           exit $ok
+      - name: Recording, as a user does it
+        if: always()
+        timeout-minutes: 20
+        run: |
+          cargo build --release
+          python3 packaging/try-record.py target/release/camtux && ok=0 || ok=$?
+          mv try-*.png shots/ || true
+          exit $ok
       - name: Everything
         if: always()
         timeout-minutes: 30

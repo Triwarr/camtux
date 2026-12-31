@@ -6,6 +6,7 @@ mod edit;
 mod exporting;
 mod files;
 mod frame;
+mod hearing;
 mod area;
 mod guard;
 mod presets;
@@ -358,6 +359,14 @@ pub struct App {
     /// The frame and the timer on the screen. (Some(None): there is nothing
     /// to show this time.)
     marks: Option<Option<crate::marks::Marks>>,
+    /// The one window that is recorded: `rec_settings.region` is where it is.
+    rec_window: Option<crate::windows::Window>,
+    /// It was brought out of the taskbar just now.
+    rec_brought: bool,
+    /// The windows there are, and when that was looked up.
+    windows: (Vec<crate::windows::Window>, Option<Instant>),
+    /// How loud the microphone is, while the recording window is open.
+    hearing: hearing::Hearing,
     rec_looked: Instant,
     /// What went wrong while it ran.
     rec_troubles: Vec<String>,
@@ -685,6 +694,10 @@ impl App {
             rec_ready: None,
             rec_gone: None,
             marks: None,
+            rec_window: None,
+            rec_brought: false,
+            windows: Default::default(),
+            hearing: Default::default(),
             rec_looked: Instant::now(),
             rec_troubles: vec![],
             rec_report: vec![],

@@ -46,6 +46,7 @@ unsafe extern "C" {
     fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
     #[cfg(test)]
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
     #[cfg(test)]
@@ -93,6 +94,64 @@ pub fn screen_scale(n: usize) -> f64 {
         CGDisplayModeRelease(mode);
         let k = px / CGDisplayBounds(d).size.x.max(1.0);
         if k.is_finite() && k >= 0.5 { k } else { 1.0 }
+    }
+}
+
+/// A window: its number, its title, where it is in points, and whether it is
+/// in the Dock or on another desktop.
+pub type MacWindow = (u64, String, (i32, i32, u32, u32), bool);
+
+/// What macOS says about windows (`shown`: those on the screen now, the one in
+/// front first): the window, and whose it is.
+fn window_list(shown: bool) -> Vec<(MacWindow, i32)> {
+    // SAFETY: the list is ours to release (a CFArray of CFDictionaries, which
+    // are an NSArray and NSDictionaries too); its keys have numbers and texts
+    // as Apple documents them, and one that is missing gives null, to which
+    // every message answers 0.
+    unsafe {
+        let Some(list) = Retained::from_raw(CGWindowListCopyWindowInfo(16 | shown as u32, 0)) else { return vec![] };
+        let n: usize = msg_send![&*list, count];
+        let get = |d: &AnyObject, key: &str| -> Option<Retained<AnyObject>> { msg_send![d, objectForKey: &*NSString::from_str(key)] };
+        let number = |d: &AnyObject, key: &str| -> f64 { get(d, key).map_or(0.0, |v| msg_send![&*v, doubleValue]) };
+        let text = |d: &AnyObject, key: &str| -> String {
+            let Some(v) = get(d, key) else { return String::new() };
+            let s: Option<Retained<NSString>> = msg_send![&*v, description];
+            s.map(|s| s.to_string()).unwrap_or_default()
+        };
+        let one = |i: usize| {
+            let d: Retained<AnyObject> = msg_send![&*list, objectAtIndex: i];
+            // (0: ordinary windows; menus, the Dock and such are above them)
+            if number(&d, "kCGWindowLayer") != 0.0 || number(&d, "kCGWindowAlpha") == 0.0 {
+                return None;
+            }
+            let b = get(&d, "kCGWindowBounds")?;
+            let area = (number(&b, "X") as i32, number(&b, "Y") as i32, number(&b, "Width").max(0.0) as u32, number(&b, "Height").max(0.0) as u32);
+            let (app, name) = (text(&d, "kCGWindowOwnerName"), text(&d, "kCGWindowName"));
+            let title = if name.is_empty() || name == app { app } else { format!("{app}: {name}") };
+            Some(((number(&d, "kCGWindowNumber") as u64, title, area, !shown), number(&d, "kCGWindowOwnerPID") as i32))
+        };
+        (0..n).filter_map(one).collect()
+    }
+}
+
+/// The windows of other programs, the one in front first.
+pub fn windows() -> Vec<MacWindow> {
+    let me = std::process::id() as i32;
+    let mut v = window_list(true);
+    let rest: Vec<_> = window_list(false).into_iter().filter(|w| v.iter().all(|x| x.0.0 != w.0.0)).collect();
+    v.extend(rest);
+    v.into_iter().filter(|w| w.1 != me).map(|w| w.0).collect()
+}
+
+/// The program that window belongs to comes to the front, with it.
+pub fn raise_window(id: u64) {
+    let Some(pid) = [true, false].into_iter().flat_map(window_list).find(|w| w.0.0 == id).map(|w| w.1) else { return };
+    // SAFETY: documented calls; a program that has ended gives null.
+    unsafe {
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+        if let Some(app) = app {
+            let _: bool = msg_send![&*app, activateWithOptions: 2usize];
+        }
     }
 }
 

@@ -18,7 +18,7 @@ jobs:
         timeout-minutes: 12
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb pulseaudio pulseaudio-utils fonts-noto-cjk libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+          sudo apt-get install -y ffmpeg xvfb openbox pulseaudio pulseaudio-utils fonts-noto-cjk libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -27,6 +27,10 @@ jobs:
         run: cargo clippy --release --all-targets -- -D warnings
       - name: Tests
         run: xvfb-run -a -s "-screen 0 1600x1000x24 -noreset" env XDG_SESSION_TYPE=x11 CAMTUX_REC_TEST=1 cargo test --release
+      - name: Recording, as a user does it
+        run: |
+          cargo build --release
+          xvfb-run -a -s "-screen 0 1440x900x24 -noreset" env XDG_SESSION_TYPE=x11 bash -c 'openbox & sleep 2; python3 packaging/try-record.py target/release/camtux'
 
   windows:
     runs-on: windows-latest
@@ -72,6 +76,10 @@ jobs:
       - name: An area can be chosen on the screen
         shell: pwsh
         run: ./packaging/windows/try-area.ps1 ./target/release/camtux.exe
+      - name: Recording, as a user does it
+        if: always()
+        shell: pwsh
+        run: python packaging/try-record.py ./target/release/camtux.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:

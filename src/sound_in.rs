@@ -94,8 +94,11 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
             }
         }
         let frames = wav.samples / ch;
-        if frames > 0 && last_report.elapsed() >= Duration::from_millis(100) {
+        if frames > 0 && last_report.elapsed() >= Duration::from_millis(if wav.file.is_none() { 40 } else { 100 }) {
             last_report = Instant::now();
+            if wav.file.is_none() {
+                let _ = writeln!(progress, "level={:.5}", std::mem::take(&mut wav.loudest) as f32 / 32768.0);
+            }
             let _ = writeln!(progress, "out_time_us={}", frames * 1_000_000 / rate + EARLIER.load(Ordering::SeqCst));
         }
         if last_header.elapsed() >= Duration::from_secs(1) {
@@ -115,9 +118,15 @@ pub fn record_loop(rx: &Receiver<Vec<i16>>, stop: &AtomicBool, wav: &mut WavWrit
     Ok(())
 }
 
+/// Instead of a file: nothing is kept, only how loud it is is told.
+pub const NOWHERE: &str = "-";
+
 /// A 16-bit PCM WAV file written as it grows.
 pub struct WavWriter {
-    file: std::io::BufWriter<std::fs::File>,
+    /// (None: somebody only wants to know how loud it is, see [`NOWHERE`])
+    file: Option<std::io::BufWriter<std::fs::File>>,
+    /// The loudest since that was last told.
+    loudest: u16,
     /// Samples written (all channels).
     pub samples: u64,
     rate: u32,
@@ -153,41 +162,53 @@ impl WavWriter {
     }
 
     pub fn create(path: &Path, rate: u32, channels: u16) -> Result<Self> {
+        let channels = channels.max(1);
+        let mut w = WavWriter { file: None, loudest: 0, samples: 0, rate, channels, from: channels, array: false };
+        if path == Path::new(NOWHERE) {
+            return Ok(w);
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mut w = WavWriter { file: std::io::BufWriter::new(std::fs::File::create(path)?), samples: 0, rate, channels: channels.max(1), from: channels.max(1), array: false };
-        w.file.write_all(&wav_header(rate, w.channels, 0))?;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        f.write_all(&wav_header(rate, channels, 0))?;
+        w.file = Some(f);
         Ok(w)
     }
 
     pub fn write(&mut self, s: &[i16]) -> Result<()> {
+        self.samples += s.len() as u64;
+        let Some(file) = &mut self.file else {
+            self.loudest = s.iter().map(|v| v.unsigned_abs()).fold(self.loudest, u16::max);
+            return Ok(());
+        };
         let mut bytes = Vec::with_capacity(s.len() * 2);
         for v in s {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
-        self.file.write_all(&bytes)?;
-        self.samples += s.len() as u64;
+        file.write_all(&bytes)?;
         Ok(())
     }
 
     fn write_silence(&mut self, n: u64) -> Result<()> {
+        self.samples += n;
+        let Some(file) = &mut self.file else { return Ok(()) };
         let zeros = vec![0u8; (n as usize).min(1 << 22) * 2];
         let mut left = n;
         while left > 0 {
             let k = left.min(zeros.len() as u64 / 2);
-            self.file.write_all(&zeros[..k as usize * 2])?;
+            file.write_all(&zeros[..k as usize * 2])?;
             left -= k;
         }
-        self.samples += n;
         Ok(())
     }
 
     pub fn update_header(&mut self) -> Result<()> {
         use std::io::Seek;
-        self.file.flush()?;
+        let Some(file) = &mut self.file else { return Ok(()) };
+        file.flush()?;
         let data = (self.samples * 2).min(u32::MAX as u64 - 36) as u32;
-        let f = self.file.get_mut();
+        let f = file.get_mut();
         f.seek(std::io::SeekFrom::Start(0))?;
         f.write_all(&wav_header(self.rate, self.channels, data))?;
         f.seek(std::io::SeekFrom::End(0))?;
@@ -482,6 +503,26 @@ mod tests {
         let _ = std::fs::remove_file(&f);
     }
 
+    /// Only listened to: it says how loud it is, and writes no file.
+    #[test]
+    fn the_loudest_is_told() {
+        let mut wav = WavWriter::create(Path::new(NOWHERE), 8000, 1).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for v in [0i16, 0, -16384, 0, i16::MIN] {
+                let _ = tx.send(vec![v; 480]);
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        });
+        let mut said = vec![];
+        record_loop(&rx, &AtomicBool::new(false), &mut wav, None, &mut said).unwrap();
+        wav.update_header().unwrap();
+        let said = String::from_utf8(said).unwrap();
+        let v: Vec<f32> = said.lines().filter_map(|l| l.strip_prefix("level=")?.parse().ok()).collect();
+        assert!(v.contains(&0.0) && v.contains(&0.5) && v.contains(&1.0), "{said}");
+        assert!(!Path::new(NOWHERE).exists());
+    }
+
     /// With a sound server of our own: what plays after a silence is found
     /// at its place, also when the output is changed in between, and a
     /// microphone that goes away isn't replaced by something else.
@@ -532,6 +573,19 @@ mod tests {
             c.args(["-d", sink, "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20"]).arg(dir.join("tone.raw"));
             assert!(c.status().unwrap().success());
         };
+        // the bar in the recording window: silence, then a voice
+        {
+            let ear = crate::record::Ear::listen("mic").unwrap();
+            let hear = |ear: &crate::record::Ear| {
+                std::thread::sleep(Duration::from_millis(600));
+                ear.level()
+            };
+            std::thread::sleep(Duration::from_millis(1200));
+            ear.level();
+            assert!(hear(&ear).is_some_and(|l| l < 0.001));
+            play("voice");
+            assert!(hear(&ear).is_some_and(|l| (0.3..0.45).contains(&l)));
+        }
         // where the sound begins after a silence, in seconds
         // the other way round: what CamTux plays is heard on time
         {
