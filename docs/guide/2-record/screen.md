@@ -72,6 +72,8 @@ Do you often record in the same way? Set everything as you like it, click **Save
 
 Click **Pause** beside the red button, or press **Ctrl+Shift+F10** in any program (on a Mac **Option+Cmd+2**). Nothing is recorded until you click **Go on** or press it again: no picture, no sound, no keys. In the video there is no gap.
 
+Going on takes a moment. Wait until the dot beside the time is red again before you speak.
+
 <img src="../images/paused.png" alt="The Stop and Go on buttons while a recording is paused" width="620">
 
 ## Where are my recordings?

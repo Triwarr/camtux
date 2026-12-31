@@ -17,6 +17,11 @@
 - **Vertical, filled:** an upright photo fills the picture, too, like an upright video already did
 - Deleting a selected part says so when a track is locked and stays as it is
 - **Mac:** pasting twice quickly from the menu pastes twice. A key that is held still pastes once
+- **CamTux stays out of the picture** at the beginning and the end of a recording, on a slow computer too: it waits until
+  its own window is gone, and comes back after the last picture
+- Part of an area lies outside the screen? What is on the screen is recorded, in that size
+- The sound no longer goes on for a moment over a black picture at the end of a recording
+- **Linux with X11:** after a hiccup the recorder no longer takes a burst of pictures that only cost time
 - Esc while the next recording waits to begin says that there won't be one
 - **Wayland:** closing a minimised CamTux never loses a number you were still typing: the question waits in the window
 
