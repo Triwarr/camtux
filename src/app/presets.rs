@@ -310,7 +310,15 @@ impl App {
 
     /// The first row of the recording window.
     pub(super) fn presets_ui(&mut self, ui: &mut egui::Ui) {
-        let r = row(ui, "rec-preset", &mut self.rec_presets, &mut self.rec_naming, &self.rec_settings, (&[], false), "Full HD 60 fps");
+        // (a window is gone tomorrow: its place is what can be kept)
+        let set = if self.rec_window.is_some() { self.to_record() } else { self.rec_settings.clone() };
+        let mut r = row(ui, "rec-preset", &mut self.rec_presets, &mut self.rec_naming, &set, (&[], false), "Full HD 60 fps");
+        if let Some(Ok(what)) = &mut r.said
+            && self.rec_window.is_some()
+            && !what.starts_with("Deleted")
+        {
+            what.push_str(". It keeps the place of the window, not the window itself");
+        }
         self.presets_said(r.said);
         if let Some(n) = r.wear {
             self.use_preset(&n);

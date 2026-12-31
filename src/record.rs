@@ -117,6 +117,22 @@ impl Region {
     }
 }
 
+/// What of an area lies on the desktop: that is recorded. (One that lies
+/// outside of it altogether, on a screen that is gone, is moved to its edge.)
+pub fn on_the_desktop(area: (i32, i32, u32, u32), screens: &[crate::system::Screen]) -> (i32, i32, u32, u32) {
+    let Some((l, t, w, h)) = whole_desktop(screens) else { return area };
+    let one = |at: i32, long: u32, from: i32, all: u32| {
+        let (end, to) = (at.saturating_add_unsigned(long), from + all as i32);
+        if end - 16 < from || at > to - 16 {
+            let at = at.clamp(from, (to - long.min(all) as i32).max(from));
+            return (at, long.min(all) & !1);
+        }
+        (at.max(from), (end.min(to) - at.max(from)) as u32 & !1)
+    };
+    let ((x, w), (y, h)) = (one(area.0, area.2, l, w), one(area.1, area.3, t, h));
+    (x, y, w.max(16), h.max(16))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     Screen,
@@ -483,6 +499,8 @@ impl Proc {
 }
 
 pub struct Recording {
+    /// See [`Recording::when_off`].
+    off: Option<std::sync::mpsc::Sender<()>>,
     procs: Vec<Proc>,
     #[cfg(target_os = "linux")]
     portal: Option<Portal>,
@@ -606,6 +624,7 @@ fn begin(settings: &RecordSettings, dir: PathBuf, mut procs: Vec<Proc>, mut plan
     }
     let fatal = check_started(&mut procs, &mut warnings);
     let mut rec = Recording {
+        off: None,
         procs,
         #[cfg(target_os = "linux")]
         portal: None,
@@ -1408,7 +1427,7 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
                     .args(["-i", &format!("{display}+{x},{y}")])
                     // (when it was held up, x11grab catches up with a burst of
                     // pictures of the same moment: they only cost time)
-                    .args(["-vf", &format!("select='isnan(prev_selected_t)+gte(t-prev_selected_t,{:.4})',{}", 0.4 / fps as f64, enc.filter())])
+                    .args(["-vf", &format!("select='isnan(prev_selected_t)+gt(round(t*{fps}),round(prev_selected_t*{fps}))',{}", enc.filter())])
                     .args(&enc.args)
                     .args(["-flush_packets", "1", "-movflags", mp4_flags()])
                     .arg(out);
@@ -1605,6 +1624,9 @@ fn waited_enough(s: Option<Source>, for_: Duration) -> bool {
     for_ > Duration::from_secs(if s == Some(Source::Screen) { 10 } else { 6 })
 }
 
+/// A recorder that needs longer than this to end isn't waited for.
+pub const SCREEN_ENDS: Duration = Duration::from_millis(1500);
+
 impl Recording {
     /// Does everything really run: is there a picture, and does the
     /// microphone hear something? (Or it isn't going to, by the look of it.)
@@ -1628,6 +1650,19 @@ impl Recording {
         // (should CamTux end now, that is known)
         self.noted = None;
         self.note_times();
+    }
+
+    /// Has the screen's recorder ended? Until then what appears on the screen
+    /// is in the video.
+    pub fn screen_is_off(&mut self) -> bool {
+        self.procs.iter_mut().filter(|p| p.source == Some(Source::Screen)).all(|p| !matches!(p.child.try_wait(), Ok(None)))
+    }
+
+    /// Tells when that is so, once it is stopped.
+    pub fn when_off(&mut self) -> Receiver<()> {
+        let (tx, rx) = channel();
+        self.off = Some(tx);
+        rx
     }
 
     /// It begins at that moment, if it was to begin earlier.
@@ -1842,6 +1877,14 @@ impl Recording {
         }
         for p in self.procs.iter_mut().filter(|p| !p.over) {
             p.ask_to_stop();
+        }
+        // (whoever wants to show a window waits for this)
+        let t0 = Instant::now();
+        while t0.elapsed() < SCREEN_ENDS && !self.screen_is_off() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(tx) = self.off.take() {
+            let _ = tx.send(());
         }
         self.reap();
         // files their recorder has finished properly

@@ -64,7 +64,10 @@ pub fn places(part: Option<Part>, screens: &[Screen], hidden: bool, big: f32) ->
     // next to the area, else on a screen that isn't recorded, else (when
     // nobody can see it there) on the recorded one
     let away = out + 4;
-    let beside = [(x - out, y - away - h), (x - out, y + ph + away), (x + pw + away, y - out), (x - away - w, y - out)].map(|(x, y)| (x, y, tw, th));
+    // (an area at the edge of the screen: not beyond that edge)
+    let s = on.map_or(p, |s| s.area);
+    let (ax, ay) = ((x - out).clamp(s.0, (s.0 + s.2 as i32 - w).max(s.0)), (y - out).clamp(s.1, (s.1 + s.3 as i32 - h).max(s.1)));
+    let beside = [(ax, y - away - h), (ax, y + ph + away), (x + pw + away, ay), (x - away - w, ay)].map(|(x, y)| (x, y, tw, th));
     let free = |t: &Part| !meet(*t, p) && screens.iter().any(|s| within(*t, s.area));
     let timer = (if whole { None } else { beside.into_iter().find(free) })
         .or_else(|| screens.iter().filter(|s| !meet(s.area, p)).map(corner).find(free))
@@ -260,7 +263,7 @@ fn can_hide() -> bool {
 fn run(p: &Places, rx: &Receiver<Option<Time>>) -> Result<(), String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateSolidBrush, DIB_RGB_COLORS, GetDC, ReleaseDC, SetDIBitsToDevice};
+    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, GetDC, ReleaseDC, SetDIBitsToDevice};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe extern "system" fn each(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
         // SAFETY: the usual answer to everything.
@@ -276,7 +279,10 @@ fn run(p: &Places, rx: &Receiver<Option<Time>>) -> Result<(), String> {
             k.lpfnWndProc = Some(each);
             k.lpszClassName = class.as_ptr();
             k.hbrBackground = CreateSolidBrush(c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16);
-            RegisterClassW(&k);
+            if RegisterClassW(&k) == 0 {
+                // (it is there from the last time, with its own brush)
+                DeleteObject(k.hbrBackground);
+            }
             // (above everything, not in the taskbar, and the mouse goes
             // through it)
             let w = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, class.as_ptr(), wide("CamTux is recording").as_ptr(), WS_POPUP, r.0, r.1, r.2 as i32, r.3 as i32, null_mut(), null_mut(), null_mut(), null());
@@ -500,6 +506,18 @@ mod tests {
         // around an area, with the time above it
         let got = places(Some((400, 300, 640, 480)), &one, false, 1.0);
         assert_eq!((got.frame.len(), got.timer), (4, Some((394, 262, 92, 28))));
+        // at the left edge, with room only below it
+        let small = [screen((0, 0, 1440, 900), true)];
+        assert_eq!(places(Some((0, 0, 1440, 800)), &small, false, 1.0).timer, Some((0, 810, 92, 28)));
+        // typed half outside the screen: what is recorded has the frame
+        for typed in [(-50, 100, 400, 320), (1300, 700, 400, 320), (-50, -50, 300, 300), (5000, 5000, 640, 480), (-900, 0, 640, 480)] {
+            let real = crate::record::on_the_desktop(typed, &small);
+            assert!(within(real, small[0].area) && real.2 >= 16 && real.3 >= 16, "{typed:?}: {real:?}");
+            let got = places(Some(real), &small, false, 1.0);
+            assert!(got.frame.len() == 4 && got.frame.iter().chain(&got.timer).all(|r| !meet(*r, real)), "{typed:?}: {got:?}");
+        }
+        assert_eq!(crate::record::on_the_desktop((-50, 100, 400, 320), &small), (0, 100, 350, 320));
+        assert_eq!(crate::record::on_the_desktop((5000, 5000, 640, 480), &small), (800, 420, 640, 480));
         // the whole of one screen: no frame, and the time on the other
         let got = places(Some((0, 0, 1920, 1080)), &two, false, 1.0);
         assert!(got.frame.is_empty() && got.timer.is_some_and(|t| t.0 > 1920));

@@ -44,9 +44,15 @@ const AHEAD: std::time::Duration = std::time::Duration::from_millis(2200);
 
 const ON_SCREEN: &str = if cfg!(windows) {
     "A red frame around the area, and how long you have been recording. Neither is in the video."
+} else if cfg!(target_os = "macos") {
+    "A red frame around the area, and how long you have been recording. Neither is in the video: they are next to what you record. Recording all of your only screen? Then there is no room for them."
 } else {
     "A red frame around the area, and how long you have been recording. Neither is in the video: they are next to what you record. Recording all of your only screen? Then the time is in the taskbar."
 };
+
+/// A window that is still there after this doesn't go: some desktops don't
+/// minimise.
+const GOES_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// So long a window that is minimised can still be seen on its way.
 const SHRINKS: std::time::Duration = std::time::Duration::from_millis(350);
@@ -57,6 +63,8 @@ const SOON: &str = "Starting in a moment… (Esc: rather not)";
 const WINDOW_GONE: &str = "The window you chose to record isn't there any more. Choose another one in the recording window.";
 
 const WINDOW_STAYS: &str = "The window you chose to record didn't come out of the taskbar. Open it, and start again.";
+
+const WINDOW_OFF: &str = "The window you chose to record lies outside the screen. Move it back, and start again.";
 
 pub(super) const WINDOW_MOVED: &str = "The window was moved: counting once more";
 
@@ -69,14 +77,16 @@ pub(super) struct OneWindow {
     /// It was brought out of the taskbar just now.
     brought: bool,
     looked: Instant,
-    /// It counted once more already, because the window was moved.
-    moved: bool,
+    /// How often it counted once more, because the window was moved.
+    moved: u8,
+    /// It has been closed since it was chosen.
+    gone: bool,
 }
 
 #[cfg(test)]
 impl OneWindow {
     pub(super) fn at(id: u64, part: crate::windows::Part) -> Self {
-        Self { id, title: "A window".into(), part, brought: false, looked: Instant::now(), moved: false }
+        Self { id, title: "A window".into(), part, brought: false, looked: Instant::now(), moved: 0, gone: false }
     }
 }
 
@@ -93,8 +103,11 @@ fn before(goes: bool, screen: bool) -> std::time::Duration {
 /// What can be recorded of that window, where it is now.
 fn place_of(id: u64) -> Result<crate::windows::Part, &'static str> {
     let w = crate::windows::find(id).ok_or(WINDOW_GONE)?;
+    if w.away {
+        return Err(WINDOW_STAYS);
+    }
     let screens: Vec<_> = crate::system::screens().iter().map(|s| s.area).collect();
-    let part = crate::windows::recordable(w.area, &screens).filter(|_| !w.away).ok_or(WINDOW_STAYS)?;
+    let part = crate::windows::recordable(w.area, &screens).ok_or(WINDOW_OFF)?;
     #[cfg(target_os = "macos")]
     let part = super::area::on_one_screen(part, &screens);
     Ok(part)
@@ -124,8 +137,9 @@ impl App {
         self.want_devices = true;
         self.screens = if record::is_wayland() { vec![] } else { crate::system::screens() };
         self.rec_dialog = true;
+        self.rec_opened += 1;
         if let Some(w) = &mut self.rec_window {
-            w.moved = false;
+            w.moved = 0;
         }
         record::prepare(&self.to_record());
         #[cfg(target_os = "macos")]
@@ -192,7 +206,7 @@ impl App {
         {
             let found = crate::windows::all().into_iter().find(|w| w.title.contains(&t));
             crate::log::note(format!("the window to record: {found:?}"));
-            self.rec_window = found.map(|w| OneWindow { id: w.id, title: w.title, part: w.area, brought: false, looked: Instant::now(), moved: false });
+            self.rec_window = found.map(|w| OneWindow { id: w.id, title: w.title, part: w.area, brought: false, looked: Instant::now(), moved: 0, gone: false });
         }
         let mut moment = std::time::Duration::ZERO;
         if self.rec_settings.record_screen
@@ -205,7 +219,7 @@ impl App {
                 Some(now) if now.away => {
                     // (it takes a moment to come out of the taskbar)
                     crate::windows::raise(id);
-                    w.brought = true;
+                    (w.brought, w.looked) = (true, Instant::now());
                     moment = std::time::Duration::from_millis(700);
                 }
                 Some(_) => _ = self.follow_window(),
@@ -232,9 +246,14 @@ impl App {
     /// The settings with the place of the chosen window in them.
     pub(super) fn to_record(&self) -> RecordSettings {
         let mut s = self.rec_settings.clone();
-        if let Some(w) = &self.rec_window {
-            s.region = record::Region::Area(w.part.0, w.part.1, w.part.2, w.part.3);
-        }
+        // (what is typed can lie half outside the screens: the frame has to
+        // be around what is really recorded)
+        let part = match (&self.rec_window, s.region) {
+            (Some(w), _) => w.part,
+            (None, record::Region::Area(x, y, w, h)) => record::on_the_desktop((x, y, w, h), &crate::system::screens()),
+            _ => return s,
+        };
+        s.region = record::Region::Area(part.0, part.1, part.2, part.3);
         s
     }
 
@@ -266,23 +285,32 @@ impl App {
     fn window_ready(&mut self, runs: bool) -> bool {
         let Some(w) = self.rec_window.as_mut().filter(|_| self.rec_settings.record_screen) else { return true };
         if !runs {
-            // (when it came out of the taskbar it lies on the countdown)
-            self.restore_window |= std::mem::take(&mut w.brought);
-            if let Err(why) = self.follow_window() {
-                self.call_off();
-                self.no_window(why);
-                return false;
+            let (brought, long) = (w.brought, w.looked.elapsed().as_secs() >= 3);
+            match self.follow_window() {
+                Ok(()) => {}
+                // (it is still on its way out of the taskbar)
+                Err(WINDOW_STAYS) if brought && !long => {
+                    self.rec_at = Some(Instant::now() + std::time::Duration::from_millis(150));
+                    return false;
+                }
+                Err(why) => {
+                    self.call_off();
+                    self.no_window(why);
+                    return false;
+                }
             }
+            // (when it came out of the taskbar it lies on the countdown)
+            self.restore_window |= self.rec_window.as_mut().is_some_and(|w| std::mem::take(&mut w.brought));
             return true;
         }
         let again = match place_of(w.id) {
             // (one that never stands still is recorded where it was)
-            Ok(p) if p == w.part || w.moved => {
-                w.moved = false;
+            Ok(p) if p == w.part || w.moved >= 5 => {
+                w.moved = 0;
                 return true;
             }
             Ok(_) => {
-                w.moved = true;
+                w.moved += 1;
                 true
             }
             Err(why) => {
@@ -321,7 +349,7 @@ impl App {
         if let Some(w) = new
             && let Some(part) = crate::windows::recordable(w.area, &screens)
         {
-            self.rec_window = Some(OneWindow { id: w.id, title: w.title, part, brought: false, looked: Instant::now(), moved: false });
+            self.rec_window = Some(OneWindow { id: w.id, title: w.title, part, brought: false, looked: Instant::now(), moved: 0, gone: false });
         }
     }
 
@@ -377,7 +405,7 @@ impl App {
             let (tx, rx) = channel();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(crate::windows::wait_until_gone(std::time::Duration::from_secs(6)));
+                let _ = tx.send(crate::windows::wait_until_gone(GOES_WITHIN));
                 ctx.request_repaint();
             });
             self.rec_clear = Some(rx);
@@ -437,14 +465,15 @@ impl App {
                 if self.error.as_ref().is_some_and(|e| e.starts_with("CamTux is recording")) {
                     self.error = None;
                 }
-                let RecState::Recording(r) = std::mem::replace(&mut self.rec_state, RecState::Stopping) else { unreachable!() };
+                let RecState::Recording(mut r) = std::mem::replace(&mut self.rec_state, RecState::Stopping) else { unreachable!() };
+                self.rec_off = (!self.close_after_stop).then(|| r.when_off());
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
                     let _ = tx.send(r.stop());
                 });
                 self.stop_rx = Some(rx);
-                // back at once: it shows that the recording is being finished
-                self.restore_window = !self.close_after_stop;
+                // (CamTux comes back as soon as it isn't in the last pictures
+                // any more, and shows that the recording is being finished)
             }
             RecState::Countdown(_) | RecState::Starting => self.call_off(),
             // just going on: as soon as it runs
@@ -459,9 +488,7 @@ impl App {
         if !r.paused() {
             r.pause();
             crate::log::note("recording paused");
-            // (nothing is recorded now, so the window may be seen: it shows
-            // that the recording waits)
-            self.restore_window = true;
+            self.rec_paused = Some(Instant::now());
             return;
         }
         let RecState::Recording(mut r) = std::mem::replace(&mut self.rec_state, RecState::Resuming) else { unreachable!() };
@@ -478,9 +505,13 @@ impl App {
         }
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let stays = self.rec_stays;
         std::thread::spawn(move || {
             if goes {
-                crate::windows::wait_until_gone(std::time::Duration::from_secs(3));
+                // (a desktop that didn't minimise it before won't now)
+                if !stays {
+                    crate::windows::wait_until_gone(GOES_WITHIN);
+                }
                 std::thread::sleep(SHRINKS);
             }
             r.resume();
@@ -492,6 +523,9 @@ impl App {
 
     /// Esc: call off a recording that is about to begin.
     pub(super) fn cancel_recording(&mut self) -> bool {
+        if let Some(w) = &mut self.rec_window {
+            w.moved = 0;
+        }
         match &self.rec_state {
             RecState::Countdown(_) | RecState::Starting => self.call_off(),
             RecState::Recording(r) if r.waits() => self.call_off(),
@@ -781,10 +815,36 @@ impl App {
         if matches!(self.rec_state, RecState::Stopping) || self.importing > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        if let Some(rx) = &self.rec_off {
+            if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(20));
+            } else {
+                self.rec_off = None;
+                self.restore_window = true;
+            }
+        }
+        // (nothing is recorded in a pause, so the window may be seen: it shows
+        // that the recording waits)
+        if let Some(t) = self.rec_paused {
+            let paused = if let RecState::Recording(r) = &mut self.rec_state { r.paused().then(|| r.screen_is_off()) } else { None };
+            if paused == Some(false) && t.elapsed() < record::SCREEN_ENDS {
+                ctx.request_repaint_after(std::time::Duration::from_millis(20));
+            } else {
+                self.restore_window |= paused.is_some();
+                self.rec_paused = None;
+            }
+        }
         if let RecState::Recording(r) = &mut self.rec_state
             && let Some(t) = self.rec_clear.as_ref().and_then(|rx| rx.try_recv().ok())
         {
             self.rec_clear = None;
+            self.rec_stays = t.is_none();
+            #[cfg(target_os = "macos")]
+            if let Some(w) = &self.rec_window
+                && let Some(other) = crate::mac::lies_over(w.id)
+            {
+                self.rec_troubles.push(format!("Another window of the same program lay over the one you chose: \"{other}\". A Mac brings only the program to the front: click the window once before you record it."));
+            }
             if let Some(t) = t
                 && r.go_not_before(t + SHRINKS)
             {
@@ -811,9 +871,10 @@ impl App {
             self.marks = None;
             return;
         }
-        let part = self.to_record().region.area();
-        let marks = self.marks.get_or_insert_with(|| Marks::show(part, big));
-        if let (Some(m), RecState::Recording(r)) = (marks, &self.rec_state) {
+        if self.marks.is_none() {
+            self.marks = Some(Marks::show(self.to_record().region.area(), big));
+        }
+        if let (Some(Some(m)), RecState::Recording(r)) = (&mut self.marks, &self.rec_state) {
             m.tell((!r.waits() || r.shown_length().as_secs() > 0).then(|| Time { secs: r.shown_length().as_secs(), paused: r.paused() }));
         }
     }
@@ -1017,9 +1078,11 @@ impl App {
             self.spawn_assets(m);
         }
         // the recorders don't stop in the same instant: what is heard after the
-        // last picture would be heard with a black screen
+        // last picture would be heard with a black screen. (Not on Wayland: a
+        // screen where nothing moves gives a picture only now and then there)
         let end = |c: &&Clip| c.link == link && screens.contains(&c.id);
-        if let Some(e) = self.project.tracks.iter().flat_map(|t| &t.clips).filter(end).map(|c| c.end()).reduce(f64::max) {
+        let e = self.project.tracks.iter().flat_map(|t| &t.clips).filter(end).map(|c| c.end()).reduce(f64::max);
+        if let Some(e) = e.filter(|_| !record::is_wayland()) {
             for c in self.project.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.link == link && !screens.contains(&c.id)) {
                 if c.start + 0.05 < e && (e..e + 0.6).contains(&c.end()) {
                     c.duration = e - c.start;
@@ -1101,12 +1164,18 @@ impl App {
                     if let Some(w) = &mut self.rec_window {
                         if w.looked.elapsed().as_millis() > 500 {
                             w.looked = Instant::now();
-                            // (whether it is still there is asked when it begins)
-                            let _ = self.follow_window();
+                            let gone = self.follow_window() == Err(WINDOW_GONE);
+                            if let Some(w) = &mut self.rec_window {
+                                w.gone = gone;
+                            }
                         }
                         let size = self.rec_window.as_ref().map(|w| format!("{} × {}. ", w.part.2, w.part.3)).unwrap_or_default();
                         ui.set_max_width(260.0);
-                        ui.label(RichText::new(format!("{size}It comes to the front when the recording begins. Leave it in its place then: that part of the screen is recorded.")).small().weak());
+                        if self.rec_window.as_ref().is_some_and(|w| w.gone) {
+                            ui.label(RichText::new("It isn't there any more: choose another one.").small().color(Color32::from_rgb(232, 176, 60)));
+                        } else {
+                            ui.label(RichText::new(format!("{size}It comes to the front when the recording begins. Leave it in its place then: that part of the screen is recorded.")).small().weak());
+                        }
                     } else {
                         self.area_ui(ui);
                     }
