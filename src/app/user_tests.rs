@@ -2240,15 +2240,31 @@ fn the_old_working_folder_is_remembered() {
 #[test]
 fn a_window_that_is_gone_is_not_recorded() {
     let mut u = User::new();
-    let area = record::Region::Area(10, 20, 640, 480);
-    let gone = crate::windows::Window { id: u64::MAX, title: "Gone".into(), area: (10, 20, 640, 480), away: false };
-    (u.a.rec_window, u.a.rec_settings.region) = (Some(gone.clone()), area);
+    let gone = || Some(super::recording::OneWindow::at(u64::MAX, (10, 20, 640, 480)));
+    u.a.rec_window = gone();
     u.a.begin_recording();
     assert!(matches!(u.a.rec_state, RecState::Idle) && u.a.rec_at.is_none() && u.a.rec_window.is_none());
     assert!(u.a.rec_dialog && u.a.error.as_ref().is_some_and(|e| e.contains("isn't there any more")));
     // without the screen it doesn't matter
     u.a.error = None;
-    (u.a.rec_window, u.a.rec_settings.record_screen) = (Some(gone), false);
+    (u.a.rec_window, u.a.rec_settings.record_screen) = (gone(), false);
     u.a.begin_recording();
     assert!(matches!(u.a.rec_state, RecState::Countdown(_)) && u.a.error.is_none());
+    u.key(Key::Escape, NONE);
+    // closed while it counts: nothing is recorded, and it says so
+    u.a.error = None;
+    (u.a.rec_settings.record_screen, u.a.rec_dialog) = (true, false);
+    u.a.rec_state = RecState::Countdown(Instant::now() + std::time::Duration::from_secs(3));
+    u.a.rec_window = gone();
+    u.a.rec_at = Some(Instant::now());
+    u.wait(1);
+    assert!(matches!(u.a.rec_state, RecState::Idle) && u.a.rec_rx.is_none() && u.a.error.is_some() && u.a.rec_dialog);
+    // a preset says itself what is recorded
+    u.a.rec_window = gone();
+    u.a.rec_settings.region = record::Region::Screen(0);
+    let s = u.a.rec_settings.clone();
+    u.a.rec_presets.keep("Full", &s).unwrap();
+    assert!(u.a.to_record().region == record::Region::Area(10, 20, 640, 480) && u.a.rec_settings.region == record::Region::Screen(0));
+    u.a.use_preset("Full");
+    assert_eq!(u.a.to_record().region, record::Region::Screen(0));
 }

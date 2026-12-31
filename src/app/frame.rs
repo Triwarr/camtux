@@ -71,12 +71,14 @@ impl eframe::App for App {
         } else if self.close_again.is_some_and(|t| t.elapsed().as_millis() > 1200) {
             // (some desktops don't say that it is minimised, and then nothing
             // is drawn: what was typed isn't lost, the question waits there)
-            self.close_again = None;
-            if self.recording_busy() || self.exporting() {
+            let busy = self.recording_busy() || self.exporting();
+            // (nothing is unsaved but perhaps that: as soon as it is drawn)
+            self.close_again = (!busy && !self.dirty()).then(|| Instant::now() + std::time::Duration::from_secs(3600));
+            if busy {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 self.stop_playback();
-                self.pending = Some(Pending::Quit);
+                self.pending = self.dirty().then_some(Pending::Quit);
                 self.restore_window = true;
             }
         }

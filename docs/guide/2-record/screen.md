@@ -24,11 +24,11 @@ in them. Think of that when you give such a file to someone; an export doesn't h
 
 ## While it records
 
-A **red frame** shows which part of the screen is recorded, and beside it you see **how long** you have been recording. Neither is in the video.
+A **red frame** shows which area or window is recorded, and beside it you see **how long** you have been recording. Neither is in the video.
 
 <img src="../images/one-window.png" alt="A window with a red frame around it, and the time above it" width="600">
 
-- You record all of your only screen? Then there is no room beside it. On Windows you see the time anyway (from Windows 10, version 2004 on), elsewhere it is in the taskbar.
+- You record all of your only screen? Then there is no frame, and no room for the time beside it. On Windows you see the time anyway (from Windows 10, version 2004 on), elsewhere it is in the taskbar.
 - You don't want it? Switch off **On screen: Red frame and timer** in the recording window.
 - On Linux with Wayland a program can't put anything over the others, so there is no frame and no time.
 
@@ -38,7 +38,7 @@ A **red frame** shows which part of the screen is recorded, and beside it you se
 2. In the recording window, click **What** and choose it from the list under **One window**.
 3. Click **Start recording**. The window comes to the front by itself, also out of the taskbar.
 
-CamTux records the place where the window is when it begins. So leave it there, keep its size, and don't put other windows over it.
+CamTux records the place where the window is when it begins. So leave it there, keep its size, and don't put other windows over it. You move it during the countdown? Then CamTux counts once more.
 
 On Linux with Wayland your desktop asks which window you mean, after you click **Start recording**.
 
