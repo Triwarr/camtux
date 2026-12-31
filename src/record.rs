@@ -1426,8 +1426,11 @@ fn start_with(settings: &RecordSettings, safe: bool) -> Result<Recording> {
                     .args(["-video_size", &format!("{}x{}", w & !1, h & !1)])
                     .args(["-i", &format!("{display}+{x},{y}")])
                     // (when it was held up, x11grab catches up with a burst of
-                    // pictures of the same moment: they only cost time)
-                    .args(["-vf", &format!("select='isnan(prev_selected_t)+gt(round(t*{fps}),round(prev_selected_t*{fps}))',{}", enc.filter())])
+                    // pictures of the same moment: they only cost time. One for
+                    // each moment, or nearly that long after the last: its
+                    // clock and ours drift apart, and then two can come at the
+                    // two ends of one moment)
+                    .args(["-vf", &format!("select='isnan(prev_selected_t)+gt(round(t*{fps}),round(prev_selected_t*{fps}))+gte(t-prev_selected_t,{:.5})',{}", 0.7 / fps as f64, enc.filter())])
                     .args(&enc.args)
                     .args(["-flush_packets", "1", "-movflags", mp4_flags()])
                     .arg(out);
