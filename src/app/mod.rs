@@ -361,6 +361,14 @@ pub struct App {
     marks: Option<Option<crate::marks::Marks>>,
     /// When CamTux's own window was gone from the screen.
     rec_clear: Option<Receiver<Option<Instant>>>,
+    /// The last picture has been taken: CamTux may be seen again.
+    rec_off: Option<Receiver<()>>,
+    /// The recording was paused then, and CamTux isn't back yet.
+    rec_paused: Option<Instant>,
+    /// How often the recording window was opened.
+    rec_opened: u32,
+    /// This desktop doesn't minimise it.
+    rec_stays: bool,
     /// The one window that is recorded instead of `rec_settings.region`.
     rec_window: Option<recording::OneWindow>,
     /// The windows there are, and when that was looked up.
@@ -696,6 +704,10 @@ impl App {
             marks: None,
             rec_window: None,
             rec_clear: None,
+            rec_stays: false,
+            rec_off: None,
+            rec_paused: None,
+            rec_opened: 0,
             windows: Default::default(),
             hearing: Default::default(),
             rec_looked: Instant::now(),

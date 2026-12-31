@@ -143,6 +143,15 @@ pub fn windows() -> Vec<MacWindow> {
     v.into_iter().filter(|w| w.1 != me).map(|w| w.0).collect()
 }
 
+/// Another window of the same program that lies over this one: its title.
+pub fn lies_over(id: u64) -> Option<String> {
+    let all = window_list(true);
+    let me = all.iter().position(|w| w.0.0 == id)?;
+    let (a, pid) = (all[me].0.2, all[me].1);
+    let meets = |b: (i32, i32, u32, u32)| b.2 > 40 && b.3 > 40 && a.0 < b.0 + b.2 as i32 && b.0 < a.0 + a.2 as i32 && a.1 < b.1 + b.3 as i32 && b.1 < a.1 + a.3 as i32;
+    all[..me].iter().find(|w| w.1 == pid && meets(w.0.2)).map(|w| w.0.1.clone())
+}
+
 /// Is a window of CamTux to be seen, other than the frame and the timer (which
 /// are above the ordinary ones)?
 pub fn own_window_shown() -> bool {

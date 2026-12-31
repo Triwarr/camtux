@@ -159,12 +159,14 @@ impl App {
         // (a message comes first: it would lie behind this)
         if self.rec_dialog && self.error.is_none() {
             let mut open = true;
-            egui::Window::new("New recording").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+            // (in the middle each time, and as large as it has to be)
+            egui::Window::new("New recording").id(egui::Id::unique(("new recording", self.rec_opened))).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
                 let room = (ctx.content_rect().height() - 160.0).max(160.0);
-                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                let r = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
                     self.help_mark(ui, "2-record/screen");
                     self.record_dialog_ui(ui)
                 });
+                ui.set_max_width(r.content_size.x);
                 self.record_button(ui);
             });
             if !open {
