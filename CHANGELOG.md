@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0 — not released yet
+## 0.20.0 — 2026-12-31
 
 **Recording: see what you record.** ([#15](https://github.com/Triwarr/camtux/issues/15), [#16](https://github.com/Triwarr/camtux/issues/16))
 

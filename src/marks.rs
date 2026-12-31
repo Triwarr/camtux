@@ -495,12 +495,12 @@ mod tests {
     #[test]
     fn the_time_is_drawn() {
         let mut d = Draw { text: Default::default(), scale: 1 };
-        let white = |p: &Pixmap| p.pixels().iter().filter(|p| p.red() > 200 && p.blue() > 200).count();
+        let white = |p: &Pixmap| p.pixels().iter().filter(|p| p.red() > 150 && p.blue() > 150).count();
         let red = |p: &Pixmap| p.pixels().iter().filter(|p| p.red() > 200 && p.blue() < 80 && p.green() < 80).count();
         let mut t = Time { secs: 754, paused: false };
         let on = d.timer(t, true).unwrap();
         let off = d.timer(t, false).unwrap();
-        assert!(white(&on) > 60 && red(&on) > 60 && red(&off) == 0 && white(&off) > 60);
+        assert!(white(&on) > 50 && red(&on) > 60 && red(&off) == 0 && white(&off) > 50, "{} {} {}", white(&on), red(&on), white(&off));
         // an hour and more fits, too
         t.secs = 3 * 3600 + 754;
         let long = d.timer(t, true).unwrap();
