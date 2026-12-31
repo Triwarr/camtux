@@ -58,7 +58,7 @@ const WINDOW_GONE: &str = "The window you chose to record isn't there any more. 
 
 const WINDOW_STAYS: &str = "The window you chose to record didn't come out of the taskbar. Open it, and start again.";
 
-const WINDOW_MOVED: &str = "The window was moved: counting once more";
+pub(super) const WINDOW_MOVED: &str = "The window was moved: counting once more";
 
 /// A window that was chosen to be recorded.
 pub(super) struct OneWindow {
